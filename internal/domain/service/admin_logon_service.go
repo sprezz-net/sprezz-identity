@@ -150,24 +150,33 @@ func (s *AdminLogonService) InitiateAdminLogout(ctx context.Context, cmd port.Ad
 		return "", nil
 	}
 
-	// The stored tokens have done their job once the user signs out, whatever happens next.
-	defer func() {
-		if delErr := s.storage.DeleteFederatedSession(ctx, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()); delErr != nil {
-			slog.Error("admin_logon: failed to forget the upstream session", "session_id", cmd.SessionID, "err", delErr)
-		}
-	}()
+	// The stored tokens have done their job once the user signs out, whatever the outcome below: the local session is
+	// revoked in the same request, so no retry can use them again, and an ID token must not outlive its purpose. They
+	// are therefore forgotten on every path from here on, after the URL is built because it needs them.
+	target, err := s.endSessionURL(ctx, cmd, federated)
+	if delErr := s.storage.DeleteFederatedSession(ctx, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()); delErr != nil {
+		slog.Error("admin_logon: failed to forget the upstream session", "session_id", cmd.SessionID, "err", delErr)
+	}
+	return target, err
+}
 
+// endSessionURL builds the provider's end-session URL for a stored upstream session. It returns an empty URL when
+// there is nothing to end at the provider: single logout is off, or no endpoint or ID token is known.
+func (s *AdminLogonService) endSessionURL(ctx context.Context, cmd port.AdminLogoutCommand, federated *model.FederatedSession) (string, error) {
 	provider, err := s.storage.GetIdentityProviderByUUID(ctx, cmd.TenantID, federated.IdentityProviderID)
-	if err != nil || provider == nil {
+	if err != nil {
+		return "", fmt.Errorf("admin_logon: the provider of the session could not be loaded: %w", err)
+	}
+	if provider == nil {
 		return "", fmt.Errorf("admin_logon: the provider of the session could not be loaded: %w", port.ErrIdentityProviderNotFound)
 	}
 	if !provider.Config.SLOEnabled || provider.Config.EndSessionEndpoint == "" || federated.UpstreamIDToken == "" {
 		return "", nil
 	}
 
-	endpoint, err := url.Parse(provider.Config.EndSessionEndpoint)
-	if err != nil || endpoint.Host == "" || (endpoint.Scheme != model.SchemeHttps && endpoint.Scheme != model.SchemeHttp) {
-		return "", fmt.Errorf("admin_logon: the end-session endpoint of the provider is not a usable URL: %w", port.ErrInvalidRequest)
+	endpoint, err := s.parseEndSessionEndpoint(provider.Config.EndSessionEndpoint)
+	if err != nil {
+		return "", err
 	}
 
 	query := endpoint.Query()
@@ -177,6 +186,17 @@ func (s *AdminLogonService) InitiateAdminLogout(ctx context.Context, cmd port.Ad
 	}
 	endpoint.RawQuery = query.Encode()
 	return endpoint.String(), nil
+}
+
+// parseEndSessionEndpoint accepts only an absolute https URL; plain http is allowed in the local environment alone,
+// because the browser carries the ID token to this address.
+func (s *AdminLogonService) parseEndSessionEndpoint(raw string) (*url.URL, error) {
+	endpoint, err := url.Parse(raw)
+	schemeAllowed := err == nil && (endpoint.Scheme == model.SchemeHttps || (endpoint.Scheme == model.SchemeHttp && s.appEnv == "local"))
+	if !schemeAllowed || endpoint.Host == "" {
+		return nil, fmt.Errorf("admin_logon: the end-session endpoint of the provider is not a usable URL: %w", port.ErrInvalidRequest)
+	}
+	return endpoint, nil
 }
 
 // provisionViaSoftwareStatement generates short-lived platform tokens and executes direct DCR on-demand registrations.

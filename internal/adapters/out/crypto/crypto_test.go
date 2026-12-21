@@ -791,11 +791,47 @@ func signedTokenFor(t *testing.T, signer *JWTSigner, issuedAgo, expiredAgo time.
 	return token
 }
 
+func signedIDTokenFor(t *testing.T, signer *JWTSigner, issuedAgo, expiredAgo time.Duration) string {
+	t.Helper()
+	now := time.Now().UTC()
+	token, err := signer.SignIDToken(context.Background(), model.OIDCTokenClaims{
+		BaseTokenClaims: model.BaseTokenClaims{
+			TokenID: "hint", Issuer: "https://auth.example.com", TenantID: uuid.New(), Subject: "user-sub", ClientID: "c",
+			IssuedAt: now.Add(-issuedAgo).Unix(), ExpiresAt: now.Add(-expiredAgo).Unix(),
+		},
+	}, []string{"openid"}, model.AlgRS256)
+	require.NoError(t, err)
+	return token
+}
+
+// The signer signs access tokens and logout tokens with the same keys as ID tokens, so a valid signature alone does
+// not make a token an id_token_hint: it would let any access token end a session.
+func TestJWTSigner_VerifyLogoutHint_RefusesTokensThatAreNotIDTokens(t *testing.T) {
+	signer := newTestSigner(t)
+
+	t.Run("an access token", func(t *testing.T) {
+		_, err := signer.VerifyLogoutHint(signedTokenFor(t, signer, 2*time.Hour, time.Hour))
+
+		require.ErrorContains(t, err, "not an ID token")
+	})
+
+	t.Run("a logout token", func(t *testing.T) {
+		logout, err := signer.SignLogoutToken(context.Background(), model.LogoutTokenClaims{
+			Issuer: "https://auth.example.com", Subject: "user-sub", Audience: "c", IssuedAt: time.Now().Unix(), TokenID: "j", SessionID: "sid",
+		}, model.AlgRS256)
+		require.NoError(t, err)
+
+		_, err = signer.VerifyLogoutHint(logout)
+
+		require.ErrorContains(t, err, "not an ID token")
+	})
+}
+
 // OpenID Connect RP-Initiated Logout: a provider accepts an expired ID token as a hint, because people sign out long
 // after the token was issued.
 func TestJWTSigner_VerifyLogoutHint_AcceptsAnExpiredToken(t *testing.T) {
 	signer := newTestSigner(t)
-	expired := signedTokenFor(t, signer, 2*time.Hour, time.Hour)
+	expired := signedIDTokenFor(t, signer, 2*time.Hour, time.Hour)
 
 	_, strictErr := signer.VerifyToken(expired)
 	require.Error(t, strictErr, "the strict check still refuses an expired token")
@@ -812,7 +848,7 @@ func TestJWTSigner_VerifyLogoutHint_StillRefusesAnythingThatIsNotOurs(t *testing
 
 	t.Run("a token signed by somebody else's key", func(t *testing.T) {
 		other := newTestSigner(t) // another keyring, another keys
-		foreign := signedTokenFor(t, other, 2*time.Hour, time.Hour)
+		foreign := signedIDTokenFor(t, other, 2*time.Hour, time.Hour)
 
 		_, err := signer.VerifyLogoutHint(foreign)
 
@@ -820,7 +856,7 @@ func TestJWTSigner_VerifyLogoutHint_StillRefusesAnythingThatIsNotOurs(t *testing
 	})
 
 	t.Run("a token with a tampered payload", func(t *testing.T) {
-		token := signedTokenFor(t, signer, 2*time.Hour, time.Hour)
+		token := signedIDTokenFor(t, signer, 2*time.Hour, time.Hour)
 		parts := strings.Split(token, ".")
 		require.Len(t, parts, 3)
 		tampered := parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"admin","sid":"someone-elses-session"}`)) + "." + parts[2]

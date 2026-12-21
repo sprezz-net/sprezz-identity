@@ -222,6 +222,9 @@ func (s *JWTSigner) SignAccessToken(ctx context.Context, claims model.TokenClaim
 	return token.SignedString(privateKey)
 }
 
+// idTokenType is the "typ" header of an ID token, which VerifyLogoutHint insists on.
+const idTokenType = "JWT"
+
 // SignIDToken signs OIDC identity statements while enforcing scope-dependent user privacy gates.
 func (s *JWTSigner) SignIDToken(ctx context.Context, claims model.OIDCTokenClaims, grantedScopes []string, alg model.SignatureAlgorithm) (string, error) {
 	if alg != model.AlgRS256 && alg != model.AlgES256 {
@@ -252,7 +255,7 @@ func (s *JWTSigner) SignIDToken(ctx context.Context, claims model.OIDCTokenClaim
 	// Passes the structured domain object directly into the library claims pipeline
 	token := jwt.NewWithClaims(s.mapAlgorithm(alg), &oidcTokenClaimsWrapper{OIDCTokenClaims: filteredClaims})
 	token.Header["kid"] = kid
-	token.Header["typ"] = "JWT"
+	token.Header["typ"] = idTokenType
 
 	return token.SignedString(privateKey)
 }
@@ -314,8 +317,10 @@ func (s *JWTSigner) VerifyToken(tokenStr string) (map[string]any, error) {
 }
 
 // VerifyLogoutHint verifies an id_token_hint of this server for the end-session endpoint. It waives the time-based
-// claims (the user signs out long after the token was issued), but the signature, the algorithm and the key are
-// checked exactly as VerifyToken does, so a forged or foreign token is still refused.
+// claims (exp, nbf, iat), because the user signs out long after the token was issued. The signature, the algorithm
+// and the key are checked exactly as VerifyToken does, so a forged or foreign token is still refused, and the token
+// must be an ID token by its "typ" header: access tokens (at+jwt) and logout tokens (logout+jwt), which this server
+// signs with the same keys, are refused.
 func (s *JWTSigner) VerifyLogoutHint(tokenStr string) (map[string]any, error) {
 	return s.verifyOwnToken(tokenStr, true)
 }
@@ -342,7 +347,7 @@ func (s *JWTSigner) verifyOwnToken(tokenStr string, allowExpired bool) (map[stri
 	parseOptions := []jwt.ParserOption{}
 	if allowExpired {
 		// Only the time-based claims (exp, nbf, iat) are waived; the signature, the algorithm and the key are still
-		// verified by the key function above, before the claims are looked at.
+		// verified by the key function below, and the token type is checked after parsing.
 		parseOptions = append(parseOptions, jwt.WithoutClaimsValidation())
 	}
 	token, err := jwt.ParseWithClaims(tokenStr, &mapClaims, func(t *jwt.Token) (any, error) {
@@ -379,6 +384,11 @@ func (s *JWTSigner) verifyOwnToken(tokenStr string, allowExpired bool) (map[stri
 
 	if err != nil || !token.Valid {
 		return nil, fmt.Errorf("crypto: validation failure: %w", err)
+	}
+	if allowExpired {
+		if typ, _ := token.Header["typ"].(string); typ != idTokenType {
+			return nil, fmt.Errorf("crypto: the token is not an ID token (typ %q)", typ)
+		}
 	}
 
 	// Implicitly maps jwt.MapClaims straight into map[string]any natively with zero overhead

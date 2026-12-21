@@ -476,3 +476,48 @@ func TestAdminLogonService_InitiateAdminLogout_AnUnloadableProviderIsReportedAnd
 
 	require.ErrorIs(t, err, port.ErrIdentityProviderNotFound)
 }
+
+func TestAdminLogonService_InitiateAdminLogout_AProviderStorageFailureKeepsItsCause(t *testing.T) {
+	svc, storage, cmd, _ := newLogoutLookupFixture(t)
+	dbDown := errors.New("db down")
+	storage.GetIdentityProviderByUUIDMock.Return(nil, dbDown)
+	storage.DeleteFederatedSessionMock.Return(nil)
+
+	_, err := svc.InitiateAdminLogout(context.Background(), cmd)
+
+	require.ErrorIs(t, err, dbDown, "an outage must not be reported as a missing provider")
+	assert.NotErrorIs(t, err, port.ErrIdentityProviderNotFound)
+}
+
+func TestAdminLogonService_InitiateAdminLogout_AMissingProviderIsReportedAndTheTokensAreForgotten(t *testing.T) {
+	svc, storage, cmd, _ := newLogoutLookupFixture(t)
+	storage.GetIdentityProviderByUUIDMock.Return(nil, nil) // a misbehaving adapter must not cause a nil dereference
+	storage.DeleteFederatedSessionMock.Expect(minimock.AnyContext, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()).Return(nil)
+
+	_, err := svc.InitiateAdminLogout(context.Background(), cmd)
+
+	require.ErrorIs(t, err, port.ErrIdentityProviderNotFound)
+}
+
+func TestAdminLogonService_InitiateAdminLogout_PlainHTTPIsLocalOnly(t *testing.T) {
+	for appEnv, wantErr := range map[string]bool{"local": false, "production": true} {
+		t.Run(appEnv, func(t *testing.T) {
+			svc, storage, cmd, federated := newLogoutLookupFixture(t)
+			svc.appEnv = appEnv
+			storage.GetIdentityProviderByUUIDMock.Return(adminSSOWith(federated.IdentityProviderID, func(p *model.IdentityProvider) {
+				p.Config.EndSessionEndpoint = "http://admin.com/oauth/logout"
+			}), nil)
+			storage.DeleteFederatedSessionMock.Return(nil)
+
+			target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+
+			if wantErr {
+				require.ErrorIs(t, err, port.ErrInvalidRequest, "the ID token would travel in clear text")
+				assert.Empty(t, target)
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, target, "http://admin.com/oauth/logout?")
+		})
+	}
+}
