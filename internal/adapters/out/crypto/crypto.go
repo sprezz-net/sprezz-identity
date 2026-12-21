@@ -307,9 +307,22 @@ func (s *JWTSigner) SignLogoutToken(ctx context.Context, claims model.LogoutToke
 // VERIFICATION HOT-PATHS (FULLY OPTIMIZED)
 // ============================================================================
 
-// VerifyToken decodes signatures and transforms third-party maps into clean Go primitives
-// to satisfy your decoupled pure domain port definitions seamlessly.
+// VerifyToken verifies a token issued by this server: signature, algorithm, key and every registered claim,
+// including expiry.
 func (s *JWTSigner) VerifyToken(tokenStr string) (map[string]any, error) {
+	return s.verifyOwnToken(tokenStr, false)
+}
+
+// VerifyLogoutHint verifies an id_token_hint of this server for the end-session endpoint. It waives the time-based
+// claims (the user signs out long after the token was issued), but the signature, the algorithm and the key are
+// checked exactly as VerifyToken does, so a forged or foreign token is still refused.
+func (s *JWTSigner) VerifyLogoutHint(tokenStr string) (map[string]any, error) {
+	return s.verifyOwnToken(tokenStr, true)
+}
+
+// verifyOwnToken decodes signatures and transforms third-party maps into clean Go primitives
+// to satisfy your decoupled pure domain port definitions seamlessly.
+func (s *JWTSigner) verifyOwnToken(tokenStr string, allowExpired bool) (map[string]any, error) {
 	// 1. Unverified parse to safely extract issuer for keyring warm-up
 	var unverifiedClaims jwt.MapClaims
 	parser := jwt.NewParser()
@@ -326,6 +339,12 @@ func (s *JWTSigner) VerifyToken(tokenStr string) (map[string]any, error) {
 	}
 
 	var mapClaims jwt.MapClaims
+	parseOptions := []jwt.ParserOption{}
+	if allowExpired {
+		// Only the time-based claims (exp, nbf, iat) are waived; the signature, the algorithm and the key are still
+		// verified by the key function above, before the claims are looked at.
+		parseOptions = append(parseOptions, jwt.WithoutClaimsValidation())
+	}
 	token, err := jwt.ParseWithClaims(tokenStr, &mapClaims, func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
 		if kid == "" {
@@ -356,7 +375,7 @@ func (s *JWTSigner) VerifyToken(tokenStr string) (map[string]any, error) {
 		default:
 			return nil, fmt.Errorf("unsupported key type family format mapped inside cache")
 		}
-	})
+	}, parseOptions...)
 
 	if err != nil || !token.Valid {
 		return nil, fmt.Errorf("crypto: validation failure: %w", err)

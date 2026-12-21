@@ -217,13 +217,57 @@ func TestIntegration_Migration00033AppliesToCleanDataAndRollsBack(t *testing.T) 
 	db := stdlib.OpenDBFromPool(pool)
 	goose.SetBaseFS(embedMigrations)
 	require.NoError(t, goose.SetDialect("postgres"))
-	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
+	// Test this migration alone: later migrations are not its business.
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 33))
 
 	var constraints int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint WHERE conname = 'uq_identity_providers_tenant_alias'`).Scan(&constraints))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE c.conname = 'uq_identity_providers_tenant_alias' AND n.nspname = current_schema()`).Scan(&constraints))
 	assert.Equal(t, 1, constraints)
 
 	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 32))
-	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint WHERE conname = 'uq_identity_providers_tenant_alias'`).Scan(&constraints))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE c.conname = 'uq_identity_providers_tenant_alias' AND n.nspname = current_schema()`).Scan(&constraints))
 	assert.Equal(t, 0, constraints, "the rollback removes the tenant-wide key")
+}
+
+// Migration 00034 turns single logout on for the admin-sso providers that existed before the setting did, and
+// derives their end-session endpoint from the discovery document they already hold.
+func TestIntegration_Migration00034EnablesSingleLogoutOnExistingAdminSSOProviders(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 33))
+
+	_, err := pool.Exec(ctx, `INSERT INTO tenants (name, domain_name) VALUES ('T', 't.example.com')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO partitions (tenant_id, name, alias_name) SELECT id, 'Admin', 'sprezz_admin' FROM tenants`)
+	require.NoError(t, err)
+	insert := func(alias, idpType, config string) {
+		_, err := pool.Exec(ctx, `
+			INSERT INTO identity_providers (tenant_id, idp_type, alias_name, name, partition_id, config, enabled)
+			SELECT t.id, $1, $2, $2, p.id, $3::jsonb, TRUE FROM tenants t JOIN partitions p ON p.tenant_id = t.id`, idpType, alias, config)
+		require.NoError(t, err)
+	}
+	insert("admin-sso", "oidc", `{"discovery_endpoint": "http://localhost:8100/.well-known/openid-configuration"}`)
+	insert("corp", "oidc", `{"discovery_endpoint": "https://idp.example.com/.well-known/openid-configuration"}`)
+
+	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
+
+	read := func(alias, key string) string {
+		var value *string
+		require.NoError(t, pool.QueryRow(ctx, `SELECT config->>$2 FROM identity_providers WHERE alias_name = $1`, alias, key).Scan(&value))
+		if value == nil {
+			return ""
+		}
+		return *value
+	}
+	assert.Equal(t, "true", read("admin-sso", "slo_enabled"))
+	assert.Equal(t, "http://localhost:8100/oauth/logout", read("admin-sso", "end_session_endpoint"))
+	assert.Equal(t, "http://localhost:8100/.well-known/openid-configuration", read("admin-sso", "discovery_endpoint"), "the rest of the config is kept")
+	assert.Empty(t, read("corp", "slo_enabled"), "only the console's provider is changed")
+	assert.Empty(t, read("corp", "end_session_endpoint"))
 }

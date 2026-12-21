@@ -93,9 +93,24 @@ func (h *AdminHandler) Routes(r chi.Router) {
 
 // HandleAdminLogoutRequest ends the administrative session: the server-side record is revoked, so a copied cookie
 // is worthless afterwards, and the cookie is evicted from the browser.
-// It detects and supports both OIDC front-channel iframe sweeps and manual user clicks.
+//
+// Two callers use it. The identity provider loads it in a hidden frame when its own session ends (front-channel
+// logout); that gets a plain 200 and must not be redirected, or it would loop. A person clicking Sign Out is sent on to
+// the identity provider the console signed in through, to end the session there too, because that provider would
+// otherwise sign the browser straight back in.
 func (h *AdminHandler) HandleAdminLogoutRequest(w http.ResponseWriter, r *http.Request) {
-	cookieName, isSecure := h.revokeAdminSession(r)
+	framed := r.URL.Query().Get("state") != "" || r.Header.Get("Sec-Fetch-Dest") == "iframe"
+
+	session, cookieName, isSecure := h.adminSessionToEnd(r)
+
+	// The provider's logout URL is built first: it needs the upstream tokens stored under this session.
+	providerLogout := ""
+	if session != nil && !framed {
+		providerLogout = h.providerLogoutURL(r, session)
+	}
+	if session != nil {
+		h.revokeSession(r, session)
+	}
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
@@ -106,20 +121,40 @@ func (h *AdminHandler) HandleAdminLogoutRequest(w http.ResponseWriter, r *http.R
 		Secure:   isSecure,
 		SameSite: http.SameSiteLaxMode,
 	})
+	w.Header().Set("Cache-Control", "no-store")
 
-	// ADAPTIVE RESPONSE PATHWAY:
-	// If the request contains an OIDC 'state' or 'id_token_hint' query parameter, or if the
-	// User-Agent/Headers indicate a background iframe fetch, satisfy the OIDC spec with a 200 OK.
-	if r.URL.Query().Get("state") != "" || r.Header.Get("Sec-Fetch-Dest") == "iframe" {
+	if framed {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("OK"))
 		return
 	}
 
-	// MANUAL CLICK FALLBACK:
-	// If an admin manually clicked "Sign Out" from within the admin dashboard,
-	// send them directly to the clean unauthenticated admin login wall route.
+	if providerLogout != "" {
+		http.Redirect(w, r, providerLogout, http.StatusFound)
+		return
+	}
+	// Nothing to end at a provider: the clean unauthenticated console, which starts a new sign-in.
 	http.Redirect(w, r, port.RouteAdmin, http.StatusFound)
+}
+
+// providerLogoutURL asks the domain where to send the browser to end the session at the identity provider. A failure
+// never blocks the sign-out: the console session still ends, and the operator sees the reason in the log.
+func (h *AdminHandler) providerLogoutURL(r *http.Request, session *model.SSOSession) string {
+	tenant, ok := TenantFromContext(r.Context())
+	if !ok {
+		return ""
+	}
+	url, err := h.adminLogonUseCase.InitiateAdminLogout(r.Context(), port.AdminLogoutCommand{
+		TenantID:      tenant.ID,
+		PartitionID:   session.PartitionID,
+		SessionID:     session.ID,
+		PostLogoutURI: tenant.GetBaseURI() + port.RouteAdmin,
+	})
+	if err != nil {
+		slog.Error("admin logout: the session at the identity provider could not be ended", "tenant_id", tenant.ID, "session_id", session.ID, "err", err)
+		return ""
+	}
+	return url
 }
 
 // adminDashboardView renders the landing page. The session has already been verified by requireAdminSession.
@@ -199,30 +234,32 @@ func (h *HttpAdapter) renderError(w http.ResponseWriter, r *http.Request, status
 	_ = component.Render(r.Context(), w)
 }
 
-// revokeAdminSession ends the server-side session behind the administrative cookie, when there is one, and returns
-// the cookie name and Secure flag to evict. The name comes from the domain, so it carries the __Host- prefix in
-// production; the local name is the fallback when the tenant or partition cannot be resolved.
-func (h *AdminHandler) revokeAdminSession(r *http.Request) (string, bool) {
+// adminSessionToEnd finds the session behind the administrative cookie, if there is a live one, and returns the cookie
+// name and Secure flag to evict. The name comes from the domain, so it carries the __Host- prefix in production; the
+// local name is the fallback when the tenant or partition cannot be resolved.
+func (h *AdminHandler) adminSessionToEnd(r *http.Request) (*model.SSOSession, string, bool) {
 	cookieName, isSecure := sessionCookiePrefix+model.AdminPartitionAliasName, h.appEnv != "local"
 
 	tenant, ok := TenantFromContext(r.Context())
 	if !ok {
-		return cookieName, isSecure
+		return nil, cookieName, isSecure
 	}
 	partition, err := h.storagePort.GetPartitionByAlias(r.Context(), tenant.ID, model.AdminPartitionAliasName)
 	if err != nil {
-		return cookieName, isSecure
+		return nil, cookieName, isSecure
 	}
 	spec, err := sessionCookieName(r, h.ssoUseCase, tenant.ID, partition.ID)
 	if err != nil {
-		return cookieName, isSecure
+		return nil, cookieName, isSecure
 	}
 	cookieName, isSecure = spec.CookieName, spec.Secure
 
-	if session := sessionFromCookie(r, h.ssoUseCase, tenant.ID, cookieName); session != nil {
-		if err := h.ssoUseCase.RevokeSession(r.Context(), tenant.ID, session.ID); err != nil {
-			slog.Error("admin logout: failed to revoke the session", "session_id", session.ID, "err", err)
-		}
+	return sessionFromCookie(r, h.ssoUseCase, tenant.ID, cookieName), cookieName, isSecure
+}
+
+// revokeSession ends the server-side session, so the cookie is worthless afterwards.
+func (h *AdminHandler) revokeSession(r *http.Request, session *model.SSOSession) {
+	if err := h.ssoUseCase.RevokeSession(r.Context(), session.TenantID, session.ID); err != nil {
+		slog.Error("admin logout: failed to revoke the session", "session_id", session.ID, "err", err)
 	}
-	return cookieName, isSecure
 }

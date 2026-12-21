@@ -2,7 +2,10 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"time"
 
 	"sprezz-identity/internal/domain/model"
@@ -80,6 +83,7 @@ func (s *AdminLogonService) InitiateAdminLogon(ctx context.Context, localTenantI
 		adminOidcProvider.Config.AuthorizationEndpoint = metadata.AuthorizationEndpoint
 		adminOidcProvider.Config.TokenEndpoint = metadata.TokenEndpoint
 		adminOidcProvider.Config.JwksURI = metadata.JwksURI
+		adminOidcProvider.Config.EndSessionEndpoint = metadata.EndSessionEndpoint
 		adminOidcProvider.Issuer = metadata.Issuer
 
 		// Persist the discovered metadata permanently to the database so callbacks can load them
@@ -125,6 +129,54 @@ func (s *AdminLogonService) resolveAdminSSOProvider(ctx context.Context, tenantI
 		return nil, fmt.Errorf("admin_logon: the %s provider must live in the %s partition: %w", model.AdminSSOAliasName, model.AdminPartitionAliasName, port.ErrInvalidRequest)
 	}
 	return provider, nil
+}
+
+// InitiateAdminLogout builds the URL that ends the session at the identity provider the console signed in through.
+//
+// The console's own sign-out only ends its own session. The provider keeps the session it created when the user
+// signed in there, and it signs the browser straight back in the next time the console starts a sign-in (silent SSO),
+// so without this the user stays signed in after clicking sign out. The provider's end_session_endpoint ends its
+// session (and, through its front-channel logout, those of the applications that share it) and sends the browser back.
+func (s *AdminLogonService) InitiateAdminLogout(ctx context.Context, cmd port.AdminLogoutCommand) (string, error) {
+	// Signing out only reduces access, so an inactive tenant can still do it: no tenant gate here.
+	federated, err := s.storage.GetFederatedSessionByLocalSessionID(ctx, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String())
+	if errors.Is(err, port.ErrSessionNotFound) {
+		return "", nil // nothing was stored for this session: the console was entered another way
+	}
+	if err != nil {
+		return "", fmt.Errorf("admin_logon: could not read the upstream session: %w", err)
+	}
+	if federated == nil {
+		return "", nil
+	}
+
+	// The stored tokens have done their job once the user signs out, whatever happens next.
+	defer func() {
+		if delErr := s.storage.DeleteFederatedSession(ctx, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()); delErr != nil {
+			slog.Error("admin_logon: failed to forget the upstream session", "session_id", cmd.SessionID, "err", delErr)
+		}
+	}()
+
+	provider, err := s.storage.GetIdentityProviderByUUID(ctx, cmd.TenantID, federated.IdentityProviderID)
+	if err != nil || provider == nil {
+		return "", fmt.Errorf("admin_logon: the provider of the session could not be loaded: %w", port.ErrIdentityProviderNotFound)
+	}
+	if !provider.Config.SLOEnabled || provider.Config.EndSessionEndpoint == "" || federated.UpstreamIDToken == "" {
+		return "", nil
+	}
+
+	endpoint, err := url.Parse(provider.Config.EndSessionEndpoint)
+	if err != nil || endpoint.Host == "" || (endpoint.Scheme != model.SchemeHttps && endpoint.Scheme != model.SchemeHttp) {
+		return "", fmt.Errorf("admin_logon: the end-session endpoint of the provider is not a usable URL: %w", port.ErrInvalidRequest)
+	}
+
+	query := endpoint.Query()
+	query.Set("id_token_hint", federated.UpstreamIDToken)
+	if cmd.PostLogoutURI != "" {
+		query.Set("post_logout_redirect_uri", cmd.PostLogoutURI)
+	}
+	endpoint.RawQuery = query.Encode()
+	return endpoint.String(), nil
 }
 
 // provisionViaSoftwareStatement generates short-lived platform tokens and executes direct DCR on-demand registrations.

@@ -42,6 +42,9 @@ var exemptEntryPoints = map[string]map[string]string{
 		"RevokeSession":           "ending a session only reduces access, and people must always be able to sign out",
 		"RevokeUserSessions":      "ending sessions only reduces access",
 	},
+	"AdminLogonUseCase": {
+		"InitiateAdminLogout": "signing out only reduces access, and people must always be able to do it",
+	},
 	"TenantUseCase": {
 		"ResolveTenantContext": "refuses inactive tenants itself (TestResolveTenantContext_RefusesInactiveTenants)",
 		"CreateTenant":         "operator action on the platform, not a request to a tenant",

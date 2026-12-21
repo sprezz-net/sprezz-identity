@@ -97,10 +97,14 @@ func (s *TenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantC
 		AuthorizationEndpoint: adminIssuerURL + port.RouteAuthorize,
 		TokenEndpoint:         adminIssuerURL + port.RouteToken,
 		JwksURI:               adminIssuerURL + port.RouteWellKnownKeys,
-		DCRMode:               model.DCRModeSoftwareStatement,
-		Scopes:                []string{"openid", "profile", "email"},
-		AutoProvisionUser:     true,
-		AutoVerifyEmail:       true,
+		EndSessionEndpoint:    adminIssuerURL + port.RouteLogout,
+		// Signing out of the console has to end the session at the admin tenant too, or its silent SSO signs the
+		// browser straight back in.
+		SLOEnabled:        true,
+		DCRMode:           model.DCRModeSoftwareStatement,
+		Scopes:            []string{"openid", "profile", "email"},
+		AutoProvisionUser: true,
+		AutoVerifyEmail:   true,
 	}
 
 	idp := model.IdentityProvider{

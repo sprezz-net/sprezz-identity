@@ -14,6 +14,8 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestJWTSigner_SignAccessToken_Success(t *testing.T) {
@@ -774,4 +776,90 @@ func TestNewJWTSignerMasterKeyParsing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func signedTokenFor(t *testing.T, signer *JWTSigner, issuedAgo, expiredAgo time.Duration) string {
+	t.Helper()
+	now := time.Now().UTC()
+	token, err := signer.SignAccessToken(context.Background(), model.TokenClaims{
+		BaseTokenClaims: model.BaseTokenClaims{
+			TokenID: "hint", Issuer: "https://auth.example.com", TenantID: uuid.New(), Subject: "user-sub", ClientID: "c",
+			IssuedAt: now.Add(-issuedAgo).Unix(), ExpiresAt: now.Add(-expiredAgo).Unix(),
+		},
+	}, model.AlgRS256)
+	require.NoError(t, err)
+	return token
+}
+
+// OpenID Connect RP-Initiated Logout: a provider accepts an expired ID token as a hint, because people sign out long
+// after the token was issued.
+func TestJWTSigner_VerifyLogoutHint_AcceptsAnExpiredToken(t *testing.T) {
+	signer := newTestSigner(t)
+	expired := signedTokenFor(t, signer, 2*time.Hour, time.Hour)
+
+	_, strictErr := signer.VerifyToken(expired)
+	require.Error(t, strictErr, "the strict check still refuses an expired token")
+
+	claims, err := signer.VerifyLogoutHint(expired)
+
+	require.NoError(t, err)
+	assert.Equal(t, "user-sub", claims["sub"])
+}
+
+func TestJWTSigner_VerifyLogoutHint_StillRefusesAnythingThatIsNotOurs(t *testing.T) {
+	signer := newTestSigner(t)
+	ctx := context.Background()
+
+	t.Run("a token signed by somebody else's key", func(t *testing.T) {
+		other := newTestSigner(t) // another keyring, another keys
+		foreign := signedTokenFor(t, other, 2*time.Hour, time.Hour)
+
+		_, err := signer.VerifyLogoutHint(foreign)
+
+		require.Error(t, err, "expiry is waived, never the signature")
+	})
+
+	t.Run("a token with a tampered payload", func(t *testing.T) {
+		token := signedTokenFor(t, signer, 2*time.Hour, time.Hour)
+		parts := strings.Split(token, ".")
+		require.Len(t, parts, 3)
+		tampered := parts[0] + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"admin","sid":"someone-elses-session"}`)) + "." + parts[2]
+
+		_, err := signer.VerifyLogoutHint(tampered)
+
+		require.Error(t, err)
+	})
+
+	t.Run("an HMAC token", func(t *testing.T) {
+		hmac, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": "x"}).SignedString([]byte("secret"))
+
+		_, err := signer.VerifyLogoutHint(hmac)
+
+		require.Error(t, err)
+	})
+
+	t.Run("an unsigned token", func(t *testing.T) {
+		unsigned, _ := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{"sub": "x"}).SignedString(jwt.UnsafeAllowNoneSignatureType)
+
+		_, err := signer.VerifyLogoutHint(unsigned)
+
+		require.Error(t, err)
+	})
+
+	t.Run("a token without a key id", func(t *testing.T) {
+		keyring, err := signer.getOrCreateKeyring(ctx, "auth.example.com", "https://auth.example.com")
+		require.NoError(t, err)
+		key := keyring.Keys[keyring.ActiveKids[model.AlgRS256]]
+		noKid, _ := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{"sub": "x"}).SignedString(key)
+
+		_, err = signer.VerifyLogoutHint(noKid)
+
+		require.Error(t, err)
+	})
+
+	t.Run("garbage", func(t *testing.T) {
+		_, err := signer.VerifyLogoutHint("not-a-token")
+
+		require.Error(t, err)
+	})
 }

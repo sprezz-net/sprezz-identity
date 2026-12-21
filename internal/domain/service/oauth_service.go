@@ -1066,7 +1066,9 @@ func (s *OAuthService) resolveLogoutTarget(cmd port.LogoutRequestCommand) logout
 	if cmd.IDTokenHint == "" {
 		return target
 	}
-	claims, err := s.crypto.VerifyToken(cmd.IDTokenHint)
+	// The hint is an ID token this server issued, often long ago (the user signs out hours after signing in), so an
+	// expired one is accepted; the signature and the key are still checked.
+	claims, err := s.crypto.VerifyLogoutHint(cmd.IDTokenHint)
 	if err != nil {
 		return target
 	}

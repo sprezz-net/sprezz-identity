@@ -23,6 +23,11 @@ type Crypto interface {
 
 	// --- Inbound Token Verification & Validation Layers ---
 	VerifyToken(tokenStr string) (map[string]any, error)
+	// VerifyLogoutHint verifies an id_token_hint presented to the end-session endpoint. The signature and issuer must
+	// be ours, but the token may have expired: OpenID Connect RP-Initiated Logout 1.0 says a provider should accept
+	// an expired ID token as a hint, because the user signs out long after the token was issued. Use it for nothing
+	// else; VerifyToken is the strict check.
+	VerifyLogoutHint(tokenStr string) (map[string]any, error)
 	VerifyExternalTokenWithProvider(ctx context.Context, tokenStr string, jwksURI string, expectedIssuer string) (map[string]any, error)
 	// ParseAndVerifyExternalToken abstracts unverified inspection, dynamic JWKS lookups,
 	// and full cryptographic validation of an inbound third-party assertion token string.

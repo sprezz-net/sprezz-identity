@@ -20,10 +20,30 @@ import (
 )
 
 const (
-	e2eTenantHost   = "tenant.example.com"
-	e2eAdminHost    = "admin.example.com"
-	e2eUpstreamAuth = "https://admin.example.com/oauth/authorize"
+	e2eUpstreamIDToken = "upstream-id-token"
+	e2eTenantHost      = "tenant.example.com"
+	e2eAdminHost       = "admin.example.com"
+	e2eUpstreamAuth    = "https://admin.example.com/oauth/authorize"
 )
+
+// fakeUpstream stands in for the admin tenant acting as the identity provider. It keeps one session of its own,
+// which survives until the browser arrives at its end_session_endpoint with the ID token it issued: exactly what makes
+// silent sign-in possible after the console alone has signed out.
+type fakeUpstream struct {
+	sessionOpen bool
+}
+
+func (u *fakeUpstream) endSession(idTokenHint string) {
+	if idTokenHint == e2eUpstreamIDToken {
+		u.sessionOpen = false
+	}
+}
+
+func (u *fakeUpstream) hasSession() bool { return u.sessionOpen }
+
+// completesSilently reports whether an authorize request would be answered with a code without asking for
+// credentials, which is what a live session at the provider does.
+func (u *fakeUpstream) completesSilently() bool { return u.sessionOpen }
 
 // adminSignInWorld wires the real services over the in-memory store: a tenant created the way the platform creates
 // every tenant (with its fixed sprezz_admin partition and its admin-sso provider), the real federation, admin logon
@@ -37,6 +57,7 @@ type adminSignInWorld struct {
 	tenant    *model.Tenant
 	adminPart *model.Partition
 	clock     *portmock.MockClock
+	upstream  *fakeUpstream
 }
 
 func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
@@ -54,10 +75,10 @@ func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
 
 	fedClient := portmock.NewFederationClientMock(ctrl)
 	fedClient.FetchOIDCDiscoveryMetadataMock.Optional().Return(&model.OIDCDiscoveryMetadata{
-		Issuer: "https://" + e2eAdminHost, AuthorizationEndpoint: e2eUpstreamAuth, TokenEndpoint: "https://admin.example.com/oauth/token",
+		Issuer: "https://" + e2eAdminHost, AuthorizationEndpoint: e2eUpstreamAuth, EndSessionEndpoint: "https://" + e2eAdminHost + "/oauth/logout", TokenEndpoint: "https://admin.example.com/oauth/token",
 		JwksURI: "https://admin.example.com/.well-known/jwks.json",
 	}, nil)
-	fedClient.ExchangeAuthorizationCodeMock.Optional().Return(&port.UpstreamTokenSet{AccessToken: "at", IDToken: "idt", ExpiresIn: 900}, nil)
+	fedClient.ExchangeAuthorizationCodeMock.Optional().Return(&port.UpstreamTokenSet{AccessToken: "at", IDToken: e2eUpstreamIDToken, ExpiresIn: 900}, nil)
 
 	idpService := service.NewIdentityProviderService(storage, storage, crypto, clock, fedClient)
 	tenantService := service.NewTenantService(storage, storage, clock, idpService, "production", e2eAdminHost)
@@ -86,7 +107,7 @@ func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
 		portmock.NewUserProfileUseCaseMock(ctrl), portmock.NewUserRegistrationUseCaseMock(ctrl), portmock.NewLocalAuthUseCaseMock(ctrl),
 		nil, storage, nil, storage, crypto, "production", e2eAdminHost)
 
-	return &adminSignInWorld{t: t, storage: storage, sso: sso, handler: adapter.Router(), tenant: tenant, adminPart: adminPart, clock: clock}
+	return &adminSignInWorld{t: t, storage: storage, sso: sso, handler: adapter.Router(), tenant: tenant, adminPart: adminPart, clock: clock, upstream: &fakeUpstream{sessionOpen: true}}
 }
 
 // browser is a cookie jar that talks to the tenant host.
@@ -260,3 +281,15 @@ func TestAdminSignIn_AnExpiredPendingSessionIsReplacedByAFreshOne(t *testing.T) 
 
 	assert.NotEqual(t, dead, b.cookies[b.adminCookieName()], "a dead pending session is replaced")
 }
+
+// setSingleLogout switches single logout on or off for the admin-sso provider of the tenant.
+func (w *adminSignInWorld) setSingleLogout(on bool) {
+	w.t.Helper()
+	ctx := contextBackground()
+	p, err := w.storage.GetIdentityProviderByAlias(ctx, w.tenant.ID, model.AdminSSOAliasName)
+	require.NoError(w.t, err)
+	p.Config.SLOEnabled = on
+	require.NoError(w.t, w.storage.CreateIdentityProvider(ctx, w.tenant.ID, *p))
+}
+
+func contextBackground() context.Context { return context.Background() }

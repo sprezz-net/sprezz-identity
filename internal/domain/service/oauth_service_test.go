@@ -1128,3 +1128,85 @@ func TestOAuthService_ProcessAuthorizeRequest_FailsWhenTheSignInCannotBeStarted(
 
 	require.Error(t, err)
 }
+
+// logoutFixture is the end-session endpoint of a tenant whose console signed in through it.
+type logoutFixture struct {
+	svc      *OAuthService
+	storage  *portmock.StorageMock
+	sso      *portmock.SSOSessionUseCaseMock
+	crypto   *portmock.CryptoMock
+	tenantID uuid.UUID
+}
+
+func newLogoutFixture(t *testing.T) *logoutFixture {
+	t.Helper()
+	ctrl := minimock.NewController(t)
+	storage := portmock.NewStorageMock(ctrl)
+	sso := portmock.NewSSOSessionUseCaseMock(ctrl)
+	crypto := portmock.NewCryptoMock(ctrl)
+	clock := portmock.NewMockClock(time.Now())
+	idpService := NewIdentityProviderService(storage, portmock.NewAdminStorageMock(ctrl), crypto, clock, nil)
+	f := &logoutFixture{
+		svc:      NewOAuthService(storage, crypto, nil, nil, clock, sso, NewOAuthValidatorService(idpService)),
+		storage:  storage,
+		sso:      sso,
+		crypto:   crypto,
+		tenantID: uuid.New(),
+	}
+	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{
+		ID: f.tenantID, Domain: "idp.example.com", Scheme: "https", IsActive: true,
+		Config: model.TenantConfig{RedirectWhitelist: []string{"https://console.example.com/admin"}, DefaultRedirectURI: "https://idp.example.com"},
+	}, nil)
+	storage.GetApplicationsLogoutContextBySessionMock.Optional().Return([]model.Application{}, nil)
+	sso.BuildSessionCookieMock.Optional().Return(&port.CookieIntentResponse{CookieName: "spz_session_default", MaxAge: -1}, nil)
+	return f
+}
+
+// The end-session endpoint is called by a browser that carries the ID token the console was given, long after it was
+// issued. The session to end is the one named by the token's sid, whatever cookie the request carries.
+func TestOAuthService_ProcessLogoutRequest_AnExpiredIDTokenHintEndsTheSessionItNames(t *testing.T) {
+	f := newLogoutFixture(t)
+	sessionID := uuid.New()
+	f.crypto.VerifyLogoutHintMock.Expect("expired-but-genuine").Return(map[string]any{"sid": sessionID.String(), "sub": uuid.NewString()}, nil)
+	f.sso.RevokeSessionMock.Expect(minimock.AnyContext, f.tenantID, sessionID).Return(nil)
+
+	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
+		TenantID: f.tenantID, IDTokenHint: "expired-but-genuine", PostLogoutRedirectURI: "https://console.example.com/admin",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://console.example.com/admin", res.PostLogoutRedirectURI, "the browser goes back to the console")
+}
+
+func TestOAuthService_ProcessLogoutRequest_AForgedHintEndsNothing(t *testing.T) {
+	f := newLogoutFixture(t) // strict sso mock: no session may be revoked
+	f.crypto.VerifyLogoutHintMock.Return(nil, errors.New("signature invalid"))
+
+	_, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
+		TenantID: f.tenantID, IDTokenHint: "forged", PostLogoutRedirectURI: "https://console.example.com/admin",
+	})
+
+	require.NoError(t, err, "signing out of nothing is not an error, the browser is just sent on")
+}
+
+func TestOAuthService_ProcessLogoutRequest_AHintWithoutASessionIDEndsNothing(t *testing.T) {
+	f := newLogoutFixture(t)
+	f.crypto.VerifyLogoutHintMock.Return(map[string]any{"sub": uuid.NewString()}, nil)
+
+	_, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{TenantID: f.tenantID, IDTokenHint: "no-sid"})
+
+	require.NoError(t, err)
+}
+
+func TestOAuthService_ProcessLogoutRequest_APostLogoutURIThatIsNotListedIsReplacedByTheDefault(t *testing.T) {
+	f := newLogoutFixture(t)
+	f.crypto.VerifyLogoutHintMock.Return(map[string]any{"sid": uuid.NewString(), "sub": uuid.NewString()}, nil)
+	f.sso.RevokeSessionMock.Return(nil)
+
+	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
+		TenantID: f.tenantID, IDTokenHint: "hint", PostLogoutRedirectURI: "https://evil.example.org/phish",
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://idp.example.com", res.PostLogoutRedirectURI, "an open redirect through the logout endpoint is refused")
+}

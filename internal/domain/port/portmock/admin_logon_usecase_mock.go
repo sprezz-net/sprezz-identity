@@ -26,6 +26,13 @@ type AdminLogonUseCaseMock struct {
 	afterInitiateAdminLogonCounter  uint64
 	beforeInitiateAdminLogonCounter uint64
 	InitiateAdminLogonMock          mAdminLogonUseCaseMockInitiateAdminLogon
+
+	funcInitiateAdminLogout          func(ctx context.Context, cmd mm_port.AdminLogoutCommand) (s1 string, err error)
+	funcInitiateAdminLogoutOrigin    string
+	inspectFuncInitiateAdminLogout   func(ctx context.Context, cmd mm_port.AdminLogoutCommand)
+	afterInitiateAdminLogoutCounter  uint64
+	beforeInitiateAdminLogoutCounter uint64
+	InitiateAdminLogoutMock          mAdminLogonUseCaseMockInitiateAdminLogout
 }
 
 // NewAdminLogonUseCaseMock returns a mock for mm_port.AdminLogonUseCase
@@ -38,6 +45,9 @@ func NewAdminLogonUseCaseMock(t minimock.Tester) *AdminLogonUseCaseMock {
 
 	m.InitiateAdminLogonMock = mAdminLogonUseCaseMockInitiateAdminLogon{mock: m}
 	m.InitiateAdminLogonMock.callArgs = []*AdminLogonUseCaseMockInitiateAdminLogonParams{}
+
+	m.InitiateAdminLogoutMock = mAdminLogonUseCaseMockInitiateAdminLogout{mock: m}
+	m.InitiateAdminLogoutMock.callArgs = []*AdminLogonUseCaseMockInitiateAdminLogoutParams{}
 
 	t.Cleanup(m.MinimockFinish)
 
@@ -480,11 +490,356 @@ func (m *AdminLogonUseCaseMock) MinimockInitiateAdminLogonInspect() {
 	}
 }
 
+type mAdminLogonUseCaseMockInitiateAdminLogout struct {
+	optional           bool
+	mock               *AdminLogonUseCaseMock
+	defaultExpectation *AdminLogonUseCaseMockInitiateAdminLogoutExpectation
+	expectations       []*AdminLogonUseCaseMockInitiateAdminLogoutExpectation
+
+	callArgs []*AdminLogonUseCaseMockInitiateAdminLogoutParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// AdminLogonUseCaseMockInitiateAdminLogoutExpectation specifies expectation struct of the AdminLogonUseCase.InitiateAdminLogout
+type AdminLogonUseCaseMockInitiateAdminLogoutExpectation struct {
+	mock               *AdminLogonUseCaseMock
+	params             *AdminLogonUseCaseMockInitiateAdminLogoutParams
+	paramPtrs          *AdminLogonUseCaseMockInitiateAdminLogoutParamPtrs
+	expectationOrigins AdminLogonUseCaseMockInitiateAdminLogoutExpectationOrigins
+	results            *AdminLogonUseCaseMockInitiateAdminLogoutResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// AdminLogonUseCaseMockInitiateAdminLogoutParams contains parameters of the AdminLogonUseCase.InitiateAdminLogout
+type AdminLogonUseCaseMockInitiateAdminLogoutParams struct {
+	ctx context.Context
+	cmd mm_port.AdminLogoutCommand
+}
+
+// AdminLogonUseCaseMockInitiateAdminLogoutParamPtrs contains pointers to parameters of the AdminLogonUseCase.InitiateAdminLogout
+type AdminLogonUseCaseMockInitiateAdminLogoutParamPtrs struct {
+	ctx *context.Context
+	cmd *mm_port.AdminLogoutCommand
+}
+
+// AdminLogonUseCaseMockInitiateAdminLogoutResults contains results of the AdminLogonUseCase.InitiateAdminLogout
+type AdminLogonUseCaseMockInitiateAdminLogoutResults struct {
+	s1  string
+	err error
+}
+
+// AdminLogonUseCaseMockInitiateAdminLogoutOrigins contains origins of expectations of the AdminLogonUseCase.InitiateAdminLogout
+type AdminLogonUseCaseMockInitiateAdminLogoutExpectationOrigins struct {
+	origin    string
+	originCtx string
+	originCmd string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Optional() *mAdminLogonUseCaseMockInitiateAdminLogout {
+	mmInitiateAdminLogout.optional = true
+	return mmInitiateAdminLogout
+}
+
+// Expect sets up expected params for AdminLogonUseCase.InitiateAdminLogout
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Expect(ctx context.Context, cmd mm_port.AdminLogoutCommand) *mAdminLogonUseCaseMockInitiateAdminLogout {
+	if mmInitiateAdminLogout.mock.funcInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Set")
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation == nil {
+		mmInitiateAdminLogout.defaultExpectation = &AdminLogonUseCaseMockInitiateAdminLogoutExpectation{}
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation.paramPtrs != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by ExpectParams functions")
+	}
+
+	mmInitiateAdminLogout.defaultExpectation.params = &AdminLogonUseCaseMockInitiateAdminLogoutParams{ctx, cmd}
+	mmInitiateAdminLogout.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmInitiateAdminLogout.expectations {
+		if minimock.Equal(e.params, mmInitiateAdminLogout.defaultExpectation.params) {
+			mmInitiateAdminLogout.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmInitiateAdminLogout.defaultExpectation.params)
+		}
+	}
+
+	return mmInitiateAdminLogout
+}
+
+// ExpectCtxParam1 sets up expected param ctx for AdminLogonUseCase.InitiateAdminLogout
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) ExpectCtxParam1(ctx context.Context) *mAdminLogonUseCaseMockInitiateAdminLogout {
+	if mmInitiateAdminLogout.mock.funcInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Set")
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation == nil {
+		mmInitiateAdminLogout.defaultExpectation = &AdminLogonUseCaseMockInitiateAdminLogoutExpectation{}
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation.params != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Expect")
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation.paramPtrs == nil {
+		mmInitiateAdminLogout.defaultExpectation.paramPtrs = &AdminLogonUseCaseMockInitiateAdminLogoutParamPtrs{}
+	}
+	mmInitiateAdminLogout.defaultExpectation.paramPtrs.ctx = &ctx
+	mmInitiateAdminLogout.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmInitiateAdminLogout
+}
+
+// ExpectCmdParam2 sets up expected param cmd for AdminLogonUseCase.InitiateAdminLogout
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) ExpectCmdParam2(cmd mm_port.AdminLogoutCommand) *mAdminLogonUseCaseMockInitiateAdminLogout {
+	if mmInitiateAdminLogout.mock.funcInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Set")
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation == nil {
+		mmInitiateAdminLogout.defaultExpectation = &AdminLogonUseCaseMockInitiateAdminLogoutExpectation{}
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation.params != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Expect")
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation.paramPtrs == nil {
+		mmInitiateAdminLogout.defaultExpectation.paramPtrs = &AdminLogonUseCaseMockInitiateAdminLogoutParamPtrs{}
+	}
+	mmInitiateAdminLogout.defaultExpectation.paramPtrs.cmd = &cmd
+	mmInitiateAdminLogout.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
+
+	return mmInitiateAdminLogout
+}
+
+// Inspect accepts an inspector function that has same arguments as the AdminLogonUseCase.InitiateAdminLogout
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Inspect(f func(ctx context.Context, cmd mm_port.AdminLogoutCommand)) *mAdminLogonUseCaseMockInitiateAdminLogout {
+	if mmInitiateAdminLogout.mock.inspectFuncInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("Inspect function is already set for AdminLogonUseCaseMock.InitiateAdminLogout")
+	}
+
+	mmInitiateAdminLogout.mock.inspectFuncInitiateAdminLogout = f
+
+	return mmInitiateAdminLogout
+}
+
+// Return sets up results that will be returned by AdminLogonUseCase.InitiateAdminLogout
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Return(s1 string, err error) *AdminLogonUseCaseMock {
+	if mmInitiateAdminLogout.mock.funcInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Set")
+	}
+
+	if mmInitiateAdminLogout.defaultExpectation == nil {
+		mmInitiateAdminLogout.defaultExpectation = &AdminLogonUseCaseMockInitiateAdminLogoutExpectation{mock: mmInitiateAdminLogout.mock}
+	}
+	mmInitiateAdminLogout.defaultExpectation.results = &AdminLogonUseCaseMockInitiateAdminLogoutResults{s1, err}
+	mmInitiateAdminLogout.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmInitiateAdminLogout.mock
+}
+
+// Set uses given function f to mock the AdminLogonUseCase.InitiateAdminLogout method
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Set(f func(ctx context.Context, cmd mm_port.AdminLogoutCommand) (s1 string, err error)) *AdminLogonUseCaseMock {
+	if mmInitiateAdminLogout.defaultExpectation != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("Default expectation is already set for the AdminLogonUseCase.InitiateAdminLogout method")
+	}
+
+	if len(mmInitiateAdminLogout.expectations) > 0 {
+		mmInitiateAdminLogout.mock.t.Fatalf("Some expectations are already set for the AdminLogonUseCase.InitiateAdminLogout method")
+	}
+
+	mmInitiateAdminLogout.mock.funcInitiateAdminLogout = f
+	mmInitiateAdminLogout.mock.funcInitiateAdminLogoutOrigin = minimock.CallerInfo(1)
+	return mmInitiateAdminLogout.mock
+}
+
+// When sets expectation for the AdminLogonUseCase.InitiateAdminLogout which will trigger the result defined by the following
+// Then helper
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) When(ctx context.Context, cmd mm_port.AdminLogoutCommand) *AdminLogonUseCaseMockInitiateAdminLogoutExpectation {
+	if mmInitiateAdminLogout.mock.funcInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.mock.t.Fatalf("AdminLogonUseCaseMock.InitiateAdminLogout mock is already set by Set")
+	}
+
+	expectation := &AdminLogonUseCaseMockInitiateAdminLogoutExpectation{
+		mock:               mmInitiateAdminLogout.mock,
+		params:             &AdminLogonUseCaseMockInitiateAdminLogoutParams{ctx, cmd},
+		expectationOrigins: AdminLogonUseCaseMockInitiateAdminLogoutExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmInitiateAdminLogout.expectations = append(mmInitiateAdminLogout.expectations, expectation)
+	return expectation
+}
+
+// Then sets up AdminLogonUseCase.InitiateAdminLogout return parameters for the expectation previously defined by the When method
+func (e *AdminLogonUseCaseMockInitiateAdminLogoutExpectation) Then(s1 string, err error) *AdminLogonUseCaseMock {
+	e.results = &AdminLogonUseCaseMockInitiateAdminLogoutResults{s1, err}
+	return e.mock
+}
+
+// Times sets number of times AdminLogonUseCase.InitiateAdminLogout should be invoked
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Times(n uint64) *mAdminLogonUseCaseMockInitiateAdminLogout {
+	if n == 0 {
+		mmInitiateAdminLogout.mock.t.Fatalf("Times of AdminLogonUseCaseMock.InitiateAdminLogout mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmInitiateAdminLogout.expectedInvocations, n)
+	mmInitiateAdminLogout.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmInitiateAdminLogout
+}
+
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) invocationsDone() bool {
+	if len(mmInitiateAdminLogout.expectations) == 0 && mmInitiateAdminLogout.defaultExpectation == nil && mmInitiateAdminLogout.mock.funcInitiateAdminLogout == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmInitiateAdminLogout.mock.afterInitiateAdminLogoutCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmInitiateAdminLogout.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// InitiateAdminLogout implements mm_port.AdminLogonUseCase
+func (mmInitiateAdminLogout *AdminLogonUseCaseMock) InitiateAdminLogout(ctx context.Context, cmd mm_port.AdminLogoutCommand) (s1 string, err error) {
+	mm_atomic.AddUint64(&mmInitiateAdminLogout.beforeInitiateAdminLogoutCounter, 1)
+	defer mm_atomic.AddUint64(&mmInitiateAdminLogout.afterInitiateAdminLogoutCounter, 1)
+
+	mmInitiateAdminLogout.t.Helper()
+
+	if mmInitiateAdminLogout.inspectFuncInitiateAdminLogout != nil {
+		mmInitiateAdminLogout.inspectFuncInitiateAdminLogout(ctx, cmd)
+	}
+
+	mm_params := AdminLogonUseCaseMockInitiateAdminLogoutParams{ctx, cmd}
+
+	// Record call args
+	mmInitiateAdminLogout.InitiateAdminLogoutMock.mutex.Lock()
+	mmInitiateAdminLogout.InitiateAdminLogoutMock.callArgs = append(mmInitiateAdminLogout.InitiateAdminLogoutMock.callArgs, &mm_params)
+	mmInitiateAdminLogout.InitiateAdminLogoutMock.mutex.Unlock()
+
+	for _, e := range mmInitiateAdminLogout.InitiateAdminLogoutMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.s1, e.results.err
+		}
+	}
+
+	if mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.Counter, 1)
+		mm_want := mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.params
+		mm_want_ptrs := mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.paramPtrs
+
+		mm_got := AdminLogonUseCaseMockInitiateAdminLogoutParams{ctx, cmd}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmInitiateAdminLogout.t.Errorf("AdminLogonUseCaseMock.InitiateAdminLogout got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmInitiateAdminLogout.t.Errorf("AdminLogonUseCaseMock.InitiateAdminLogout got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmInitiateAdminLogout.t.Errorf("AdminLogonUseCaseMock.InitiateAdminLogout got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmInitiateAdminLogout.InitiateAdminLogoutMock.defaultExpectation.results
+		if mm_results == nil {
+			mmInitiateAdminLogout.t.Fatal("No results are set for the AdminLogonUseCaseMock.InitiateAdminLogout")
+		}
+		return (*mm_results).s1, (*mm_results).err
+	}
+	if mmInitiateAdminLogout.funcInitiateAdminLogout != nil {
+		return mmInitiateAdminLogout.funcInitiateAdminLogout(ctx, cmd)
+	}
+	mmInitiateAdminLogout.t.Fatalf("Unexpected call to AdminLogonUseCaseMock.InitiateAdminLogout. %v %v", ctx, cmd)
+	return
+}
+
+// InitiateAdminLogoutAfterCounter returns a count of finished AdminLogonUseCaseMock.InitiateAdminLogout invocations
+func (mmInitiateAdminLogout *AdminLogonUseCaseMock) InitiateAdminLogoutAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmInitiateAdminLogout.afterInitiateAdminLogoutCounter)
+}
+
+// InitiateAdminLogoutBeforeCounter returns a count of AdminLogonUseCaseMock.InitiateAdminLogout invocations
+func (mmInitiateAdminLogout *AdminLogonUseCaseMock) InitiateAdminLogoutBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmInitiateAdminLogout.beforeInitiateAdminLogoutCounter)
+}
+
+// Calls returns a list of arguments used in each call to AdminLogonUseCaseMock.InitiateAdminLogout.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmInitiateAdminLogout *mAdminLogonUseCaseMockInitiateAdminLogout) Calls() []*AdminLogonUseCaseMockInitiateAdminLogoutParams {
+	mmInitiateAdminLogout.mutex.RLock()
+
+	argCopy := make([]*AdminLogonUseCaseMockInitiateAdminLogoutParams, len(mmInitiateAdminLogout.callArgs))
+	copy(argCopy, mmInitiateAdminLogout.callArgs)
+
+	mmInitiateAdminLogout.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockInitiateAdminLogoutDone returns true if the count of the InitiateAdminLogout invocations corresponds
+// the number of defined expectations
+func (m *AdminLogonUseCaseMock) MinimockInitiateAdminLogoutDone() bool {
+	if m.InitiateAdminLogoutMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.InitiateAdminLogoutMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.InitiateAdminLogoutMock.invocationsDone()
+}
+
+// MinimockInitiateAdminLogoutInspect logs each unmet expectation
+func (m *AdminLogonUseCaseMock) MinimockInitiateAdminLogoutInspect() {
+	for _, e := range m.InitiateAdminLogoutMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to AdminLogonUseCaseMock.InitiateAdminLogout at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterInitiateAdminLogoutCounter := mm_atomic.LoadUint64(&m.afterInitiateAdminLogoutCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.InitiateAdminLogoutMock.defaultExpectation != nil && afterInitiateAdminLogoutCounter < 1 {
+		if m.InitiateAdminLogoutMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to AdminLogonUseCaseMock.InitiateAdminLogout at\n%s", m.InitiateAdminLogoutMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to AdminLogonUseCaseMock.InitiateAdminLogout at\n%s with params: %#v", m.InitiateAdminLogoutMock.defaultExpectation.expectationOrigins.origin, *m.InitiateAdminLogoutMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcInitiateAdminLogout != nil && afterInitiateAdminLogoutCounter < 1 {
+		m.t.Errorf("Expected call to AdminLogonUseCaseMock.InitiateAdminLogout at\n%s", m.funcInitiateAdminLogoutOrigin)
+	}
+
+	if !m.InitiateAdminLogoutMock.invocationsDone() && afterInitiateAdminLogoutCounter > 0 {
+		m.t.Errorf("Expected %d calls to AdminLogonUseCaseMock.InitiateAdminLogout at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.InitiateAdminLogoutMock.expectedInvocations), m.InitiateAdminLogoutMock.expectedInvocationsOrigin, afterInitiateAdminLogoutCounter)
+	}
+}
+
 // MinimockFinish checks that all mocked methods have been called the expected number of times
 func (m *AdminLogonUseCaseMock) MinimockFinish() {
 	m.finishOnce.Do(func() {
 		if !m.minimockDone() {
 			m.MinimockInitiateAdminLogonInspect()
+
+			m.MinimockInitiateAdminLogoutInspect()
 		}
 	})
 }
@@ -508,5 +863,6 @@ func (m *AdminLogonUseCaseMock) MinimockWait(timeout mm_time.Duration) {
 func (m *AdminLogonUseCaseMock) minimockDone() bool {
 	done := true
 	return done &&
-		m.MinimockInitiateAdminLogonDone()
+		m.MinimockInitiateAdminLogonDone() &&
+		m.MinimockInitiateAdminLogoutDone()
 }

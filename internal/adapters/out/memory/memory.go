@@ -39,6 +39,7 @@ type Storage struct {
 	dpopProofs          map[string]time.Time
 	refreshTokens       map[string]model.RefreshToken
 	ssoSessions         map[string]model.SSOSession // keyed by hex of the token hash
+	federatedSessions   map[string]model.FederatedSession
 	partitions          map[string]map[int64]model.Partition
 	deks                map[uuid.UUID][]byte
 	nonces              map[uuid.UUID][]byte
@@ -66,6 +67,7 @@ func NewStorage(appEnv string) *Storage {
 		dpopProofs:          make(map[string]time.Time),
 		refreshTokens:       make(map[string]model.RefreshToken),
 		ssoSessions:         make(map[string]model.SSOSession),
+		federatedSessions:   make(map[string]model.FederatedSession),
 		partitions:          make(map[string]map[int64]model.Partition),
 		deks:                make(map[uuid.UUID][]byte),
 		nonces:              make(map[uuid.UUID][]byte),
@@ -109,6 +111,7 @@ func (s *Storage) InTransaction(ctx context.Context, fn func(txRepo port.Storage
 		dpopProofs:          make(map[string]time.Time, len(s.dpopProofs)),
 		refreshTokens:       make(map[string]model.RefreshToken, len(s.refreshTokens)),
 		ssoSessions:         make(map[string]model.SSOSession, len(s.ssoSessions)),
+		federatedSessions:   make(map[string]model.FederatedSession, len(s.federatedSessions)),
 		partitions:          make(map[string]map[int64]model.Partition, len(s.partitions)),
 		deks:                make(map[uuid.UUID][]byte, len(s.deks)),
 		nonces:              make(map[uuid.UUID][]byte, len(s.nonces)),
@@ -164,6 +167,9 @@ func (s *Storage) InTransaction(ctx context.Context, fn func(txRepo port.Storage
 	}
 	for k, v := range s.ssoSessions {
 		txStorage.ssoSessions[k] = v
+	}
+	for k, v := range s.federatedSessions {
+		txStorage.federatedSessions[k] = v
 	}
 	for k, v := range s.deks {
 		txStorage.deks[k] = v
@@ -222,6 +228,7 @@ func (s *Storage) InTransaction(ctx context.Context, fn func(txRepo port.Storage
 	s.dpopProofs = txStorage.dpopProofs
 	s.refreshTokens = txStorage.refreshTokens
 	s.ssoSessions = txStorage.ssoSessions
+	s.federatedSessions = txStorage.federatedSessions
 	s.partitions = txStorage.partitions
 	s.deks = txStorage.deks
 	s.nonces = txStorage.nonces
@@ -1615,24 +1622,62 @@ func (s *Storage) CreatePartition(ctx context.Context, tenantID uuid.UUID, name,
 	return &p, nil
 }
 
+// Federated sessions hold the tokens of the upstream provider, keyed by the SSO session they belong to.
+func federatedKey(tenantID uuid.UUID, partitionID int64, sessionID string) string {
+	return fmt.Sprintf("%s|%d|%s", tenantID, partitionID, sessionID)
+}
+
 func (s *Storage) SaveFederatedSession(ctx context.Context, session model.FederatedSession) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.federatedSessions[federatedKey(session.TenantUUID, session.PartitionID, session.SessionID)] = session
 	return nil
 }
 
+// GetFederatedSessionByLocalSessionID returns the upstream tokens of an SSO session, or ErrSessionNotFound.
 func (s *Storage) GetFederatedSessionByLocalSessionID(ctx context.Context, tenantUUID uuid.UUID, partitionID int64, sessionID string) (*model.FederatedSession, error) {
-	return nil, nil
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	session, ok := s.federatedSessions[federatedKey(tenantUUID, partitionID, sessionID)]
+	if !ok {
+		return nil, port.ErrSessionNotFound
+	}
+	return &session, nil
 }
 
 func (s *Storage) FindFederatedSessionByUpstreamSubject(ctx context.Context, tenantUUID uuid.UUID, idpID uuid.UUID, upstreamSub string) (*model.FederatedSession, error) {
-	return nil, nil
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for _, session := range s.federatedSessions {
+		if session.TenantUUID == tenantUUID && session.IdentityProviderID == idpID && session.UpstreamSubject == upstreamSub {
+			clone := session
+			return &clone, nil
+		}
+	}
+	return nil, port.ErrSessionNotFound
 }
 
 func (s *Storage) DeleteFederatedSession(ctx context.Context, tenantUUID uuid.UUID, partitionID int64, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.federatedSessions, federatedKey(tenantUUID, partitionID, sessionID))
 	return nil
 }
 
 func (s *Storage) PruneExpiredFederatedSessions(ctx context.Context, now time.Time) (int64, error) {
-	return 0, nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var removed int64
+	for key, session := range s.federatedSessions {
+		if !session.ExpiresAt.After(now) {
+			delete(s.federatedSessions, key)
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 func (s *Storage) GetApplicationsLogoutContextBySession(ctx context.Context, tenantUUID uuid.UUID, sessionID string) ([]model.Application, error) {

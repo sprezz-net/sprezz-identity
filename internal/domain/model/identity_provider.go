@@ -66,11 +66,13 @@ type IdentityProviderConfig struct {
 	PasswordBlockedTime        int    `json:"password_blocked_time"` // In seconds
 
 	// OIDC-specific configurations
-	DiscoveryEndpoint           string              `json:"discovery_endpoint,omitempty"`
-	AuthorizationEndpoint       string              `json:"authorization_endpoint,omitempty"`
-	TokenEndpoint               string              `json:"token_endpoint,omitempty"`
-	UserinfoEndpoint            string              `json:"userinfo_endpoint,omitempty"`
-	JwksURI                     string              `json:"jwks_uri,omitempty"`
+	DiscoveryEndpoint     string `json:"discovery_endpoint,omitempty"`
+	AuthorizationEndpoint string `json:"authorization_endpoint,omitempty"`
+	TokenEndpoint         string `json:"token_endpoint,omitempty"`
+	UserinfoEndpoint      string `json:"userinfo_endpoint,omitempty"`
+	JwksURI               string `json:"jwks_uri,omitempty"`
+	// EndSessionEndpoint is where the browser is sent to end the session at the provider (RP-initiated logout).
+	EndSessionEndpoint          string              `json:"end_session_endpoint,omitempty"`
 	PushedAuthorizationEndpoint string              `json:"pushed_authorization_request_endpoint,omitempty"`
 	RegistrationEndpoint        string              `json:"registration_endpoint,omitempty"`
 	ClientID                    string              `json:"client_id,omitempty"`

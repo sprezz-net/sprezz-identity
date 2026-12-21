@@ -125,6 +125,13 @@ type CryptoMock struct {
 	beforeVerifyExternalTokenWithProviderCounter uint64
 	VerifyExternalTokenWithProviderMock          mCryptoMockVerifyExternalTokenWithProvider
 
+	funcVerifyLogoutHint          func(tokenStr string) (m1 map[string]any, err error)
+	funcVerifyLogoutHintOrigin    string
+	inspectFuncVerifyLogoutHint   func(tokenStr string)
+	afterVerifyLogoutHintCounter  uint64
+	beforeVerifyLogoutHintCounter uint64
+	VerifyLogoutHintMock          mCryptoMockVerifyLogoutHint
+
 	funcVerifyToken          func(tokenStr string) (m1 map[string]any, err error)
 	funcVerifyTokenOrigin    string
 	inspectFuncVerifyToken   func(tokenStr string)
@@ -185,6 +192,9 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 
 	m.VerifyExternalTokenWithProviderMock = mCryptoMockVerifyExternalTokenWithProvider{mock: m}
 	m.VerifyExternalTokenWithProviderMock.callArgs = []*CryptoMockVerifyExternalTokenWithProviderParams{}
+
+	m.VerifyLogoutHintMock = mCryptoMockVerifyLogoutHint{mock: m}
+	m.VerifyLogoutHintMock.callArgs = []*CryptoMockVerifyLogoutHintParams{}
 
 	m.VerifyTokenMock = mCryptoMockVerifyToken{mock: m}
 	m.VerifyTokenMock.callArgs = []*CryptoMockVerifyTokenParams{}
@@ -5743,6 +5753,318 @@ func (m *CryptoMock) MinimockVerifyExternalTokenWithProviderInspect() {
 	}
 }
 
+type mCryptoMockVerifyLogoutHint struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockVerifyLogoutHintExpectation
+	expectations       []*CryptoMockVerifyLogoutHintExpectation
+
+	callArgs []*CryptoMockVerifyLogoutHintParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockVerifyLogoutHintExpectation specifies expectation struct of the Crypto.VerifyLogoutHint
+type CryptoMockVerifyLogoutHintExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockVerifyLogoutHintParams
+	paramPtrs          *CryptoMockVerifyLogoutHintParamPtrs
+	expectationOrigins CryptoMockVerifyLogoutHintExpectationOrigins
+	results            *CryptoMockVerifyLogoutHintResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockVerifyLogoutHintParams contains parameters of the Crypto.VerifyLogoutHint
+type CryptoMockVerifyLogoutHintParams struct {
+	tokenStr string
+}
+
+// CryptoMockVerifyLogoutHintParamPtrs contains pointers to parameters of the Crypto.VerifyLogoutHint
+type CryptoMockVerifyLogoutHintParamPtrs struct {
+	tokenStr *string
+}
+
+// CryptoMockVerifyLogoutHintResults contains results of the Crypto.VerifyLogoutHint
+type CryptoMockVerifyLogoutHintResults struct {
+	m1  map[string]any
+	err error
+}
+
+// CryptoMockVerifyLogoutHintOrigins contains origins of expectations of the Crypto.VerifyLogoutHint
+type CryptoMockVerifyLogoutHintExpectationOrigins struct {
+	origin         string
+	originTokenStr string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Optional() *mCryptoMockVerifyLogoutHint {
+	mmVerifyLogoutHint.optional = true
+	return mmVerifyLogoutHint
+}
+
+// Expect sets up expected params for Crypto.VerifyLogoutHint
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Expect(tokenStr string) *mCryptoMockVerifyLogoutHint {
+	if mmVerifyLogoutHint.mock.funcVerifyLogoutHint != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("CryptoMock.VerifyLogoutHint mock is already set by Set")
+	}
+
+	if mmVerifyLogoutHint.defaultExpectation == nil {
+		mmVerifyLogoutHint.defaultExpectation = &CryptoMockVerifyLogoutHintExpectation{}
+	}
+
+	if mmVerifyLogoutHint.defaultExpectation.paramPtrs != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("CryptoMock.VerifyLogoutHint mock is already set by ExpectParams functions")
+	}
+
+	mmVerifyLogoutHint.defaultExpectation.params = &CryptoMockVerifyLogoutHintParams{tokenStr}
+	mmVerifyLogoutHint.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmVerifyLogoutHint.expectations {
+		if minimock.Equal(e.params, mmVerifyLogoutHint.defaultExpectation.params) {
+			mmVerifyLogoutHint.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmVerifyLogoutHint.defaultExpectation.params)
+		}
+	}
+
+	return mmVerifyLogoutHint
+}
+
+// ExpectTokenStrParam1 sets up expected param tokenStr for Crypto.VerifyLogoutHint
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) ExpectTokenStrParam1(tokenStr string) *mCryptoMockVerifyLogoutHint {
+	if mmVerifyLogoutHint.mock.funcVerifyLogoutHint != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("CryptoMock.VerifyLogoutHint mock is already set by Set")
+	}
+
+	if mmVerifyLogoutHint.defaultExpectation == nil {
+		mmVerifyLogoutHint.defaultExpectation = &CryptoMockVerifyLogoutHintExpectation{}
+	}
+
+	if mmVerifyLogoutHint.defaultExpectation.params != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("CryptoMock.VerifyLogoutHint mock is already set by Expect")
+	}
+
+	if mmVerifyLogoutHint.defaultExpectation.paramPtrs == nil {
+		mmVerifyLogoutHint.defaultExpectation.paramPtrs = &CryptoMockVerifyLogoutHintParamPtrs{}
+	}
+	mmVerifyLogoutHint.defaultExpectation.paramPtrs.tokenStr = &tokenStr
+	mmVerifyLogoutHint.defaultExpectation.expectationOrigins.originTokenStr = minimock.CallerInfo(1)
+
+	return mmVerifyLogoutHint
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.VerifyLogoutHint
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Inspect(f func(tokenStr string)) *mCryptoMockVerifyLogoutHint {
+	if mmVerifyLogoutHint.mock.inspectFuncVerifyLogoutHint != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("Inspect function is already set for CryptoMock.VerifyLogoutHint")
+	}
+
+	mmVerifyLogoutHint.mock.inspectFuncVerifyLogoutHint = f
+
+	return mmVerifyLogoutHint
+}
+
+// Return sets up results that will be returned by Crypto.VerifyLogoutHint
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Return(m1 map[string]any, err error) *CryptoMock {
+	if mmVerifyLogoutHint.mock.funcVerifyLogoutHint != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("CryptoMock.VerifyLogoutHint mock is already set by Set")
+	}
+
+	if mmVerifyLogoutHint.defaultExpectation == nil {
+		mmVerifyLogoutHint.defaultExpectation = &CryptoMockVerifyLogoutHintExpectation{mock: mmVerifyLogoutHint.mock}
+	}
+	mmVerifyLogoutHint.defaultExpectation.results = &CryptoMockVerifyLogoutHintResults{m1, err}
+	mmVerifyLogoutHint.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmVerifyLogoutHint.mock
+}
+
+// Set uses given function f to mock the Crypto.VerifyLogoutHint method
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Set(f func(tokenStr string) (m1 map[string]any, err error)) *CryptoMock {
+	if mmVerifyLogoutHint.defaultExpectation != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("Default expectation is already set for the Crypto.VerifyLogoutHint method")
+	}
+
+	if len(mmVerifyLogoutHint.expectations) > 0 {
+		mmVerifyLogoutHint.mock.t.Fatalf("Some expectations are already set for the Crypto.VerifyLogoutHint method")
+	}
+
+	mmVerifyLogoutHint.mock.funcVerifyLogoutHint = f
+	mmVerifyLogoutHint.mock.funcVerifyLogoutHintOrigin = minimock.CallerInfo(1)
+	return mmVerifyLogoutHint.mock
+}
+
+// When sets expectation for the Crypto.VerifyLogoutHint which will trigger the result defined by the following
+// Then helper
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) When(tokenStr string) *CryptoMockVerifyLogoutHintExpectation {
+	if mmVerifyLogoutHint.mock.funcVerifyLogoutHint != nil {
+		mmVerifyLogoutHint.mock.t.Fatalf("CryptoMock.VerifyLogoutHint mock is already set by Set")
+	}
+
+	expectation := &CryptoMockVerifyLogoutHintExpectation{
+		mock:               mmVerifyLogoutHint.mock,
+		params:             &CryptoMockVerifyLogoutHintParams{tokenStr},
+		expectationOrigins: CryptoMockVerifyLogoutHintExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmVerifyLogoutHint.expectations = append(mmVerifyLogoutHint.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.VerifyLogoutHint return parameters for the expectation previously defined by the When method
+func (e *CryptoMockVerifyLogoutHintExpectation) Then(m1 map[string]any, err error) *CryptoMock {
+	e.results = &CryptoMockVerifyLogoutHintResults{m1, err}
+	return e.mock
+}
+
+// Times sets number of times Crypto.VerifyLogoutHint should be invoked
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Times(n uint64) *mCryptoMockVerifyLogoutHint {
+	if n == 0 {
+		mmVerifyLogoutHint.mock.t.Fatalf("Times of CryptoMock.VerifyLogoutHint mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmVerifyLogoutHint.expectedInvocations, n)
+	mmVerifyLogoutHint.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmVerifyLogoutHint
+}
+
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) invocationsDone() bool {
+	if len(mmVerifyLogoutHint.expectations) == 0 && mmVerifyLogoutHint.defaultExpectation == nil && mmVerifyLogoutHint.mock.funcVerifyLogoutHint == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmVerifyLogoutHint.mock.afterVerifyLogoutHintCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmVerifyLogoutHint.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// VerifyLogoutHint implements mm_port.Crypto
+func (mmVerifyLogoutHint *CryptoMock) VerifyLogoutHint(tokenStr string) (m1 map[string]any, err error) {
+	mm_atomic.AddUint64(&mmVerifyLogoutHint.beforeVerifyLogoutHintCounter, 1)
+	defer mm_atomic.AddUint64(&mmVerifyLogoutHint.afterVerifyLogoutHintCounter, 1)
+
+	mmVerifyLogoutHint.t.Helper()
+
+	if mmVerifyLogoutHint.inspectFuncVerifyLogoutHint != nil {
+		mmVerifyLogoutHint.inspectFuncVerifyLogoutHint(tokenStr)
+	}
+
+	mm_params := CryptoMockVerifyLogoutHintParams{tokenStr}
+
+	// Record call args
+	mmVerifyLogoutHint.VerifyLogoutHintMock.mutex.Lock()
+	mmVerifyLogoutHint.VerifyLogoutHintMock.callArgs = append(mmVerifyLogoutHint.VerifyLogoutHintMock.callArgs, &mm_params)
+	mmVerifyLogoutHint.VerifyLogoutHintMock.mutex.Unlock()
+
+	for _, e := range mmVerifyLogoutHint.VerifyLogoutHintMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.m1, e.results.err
+		}
+	}
+
+	if mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation.Counter, 1)
+		mm_want := mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation.params
+		mm_want_ptrs := mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockVerifyLogoutHintParams{tokenStr}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.tokenStr != nil && !minimock.Equal(*mm_want_ptrs.tokenStr, mm_got.tokenStr) {
+				mmVerifyLogoutHint.t.Errorf("CryptoMock.VerifyLogoutHint got unexpected parameter tokenStr, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation.expectationOrigins.originTokenStr, *mm_want_ptrs.tokenStr, mm_got.tokenStr, minimock.Diff(*mm_want_ptrs.tokenStr, mm_got.tokenStr))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmVerifyLogoutHint.t.Errorf("CryptoMock.VerifyLogoutHint got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmVerifyLogoutHint.VerifyLogoutHintMock.defaultExpectation.results
+		if mm_results == nil {
+			mmVerifyLogoutHint.t.Fatal("No results are set for the CryptoMock.VerifyLogoutHint")
+		}
+		return (*mm_results).m1, (*mm_results).err
+	}
+	if mmVerifyLogoutHint.funcVerifyLogoutHint != nil {
+		return mmVerifyLogoutHint.funcVerifyLogoutHint(tokenStr)
+	}
+	mmVerifyLogoutHint.t.Fatalf("Unexpected call to CryptoMock.VerifyLogoutHint. %v", tokenStr)
+	return
+}
+
+// VerifyLogoutHintAfterCounter returns a count of finished CryptoMock.VerifyLogoutHint invocations
+func (mmVerifyLogoutHint *CryptoMock) VerifyLogoutHintAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmVerifyLogoutHint.afterVerifyLogoutHintCounter)
+}
+
+// VerifyLogoutHintBeforeCounter returns a count of CryptoMock.VerifyLogoutHint invocations
+func (mmVerifyLogoutHint *CryptoMock) VerifyLogoutHintBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmVerifyLogoutHint.beforeVerifyLogoutHintCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.VerifyLogoutHint.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmVerifyLogoutHint *mCryptoMockVerifyLogoutHint) Calls() []*CryptoMockVerifyLogoutHintParams {
+	mmVerifyLogoutHint.mutex.RLock()
+
+	argCopy := make([]*CryptoMockVerifyLogoutHintParams, len(mmVerifyLogoutHint.callArgs))
+	copy(argCopy, mmVerifyLogoutHint.callArgs)
+
+	mmVerifyLogoutHint.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockVerifyLogoutHintDone returns true if the count of the VerifyLogoutHint invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockVerifyLogoutHintDone() bool {
+	if m.VerifyLogoutHintMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.VerifyLogoutHintMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.VerifyLogoutHintMock.invocationsDone()
+}
+
+// MinimockVerifyLogoutHintInspect logs each unmet expectation
+func (m *CryptoMock) MinimockVerifyLogoutHintInspect() {
+	for _, e := range m.VerifyLogoutHintMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.VerifyLogoutHint at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterVerifyLogoutHintCounter := mm_atomic.LoadUint64(&m.afterVerifyLogoutHintCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.VerifyLogoutHintMock.defaultExpectation != nil && afterVerifyLogoutHintCounter < 1 {
+		if m.VerifyLogoutHintMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.VerifyLogoutHint at\n%s", m.VerifyLogoutHintMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.VerifyLogoutHint at\n%s with params: %#v", m.VerifyLogoutHintMock.defaultExpectation.expectationOrigins.origin, *m.VerifyLogoutHintMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcVerifyLogoutHint != nil && afterVerifyLogoutHintCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.VerifyLogoutHint at\n%s", m.funcVerifyLogoutHintOrigin)
+	}
+
+	if !m.VerifyLogoutHintMock.invocationsDone() && afterVerifyLogoutHintCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.VerifyLogoutHint at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.VerifyLogoutHintMock.expectedInvocations), m.VerifyLogoutHintMock.expectedInvocationsOrigin, afterVerifyLogoutHintCounter)
+	}
+}
+
 type mCryptoMockVerifyToken struct {
 	optional           bool
 	mock               *CryptoMock
@@ -6089,6 +6411,8 @@ func (m *CryptoMock) MinimockFinish() {
 
 			m.MinimockVerifyExternalTokenWithProviderInspect()
 
+			m.MinimockVerifyLogoutHintInspect()
+
 			m.MinimockVerifyTokenInspect()
 		}
 	})
@@ -6128,5 +6452,6 @@ func (m *CryptoMock) minimockDone() bool {
 		m.MinimockSignLogoutTokenDone() &&
 		m.MinimockSignSoftwareStatementDone() &&
 		m.MinimockVerifyExternalTokenWithProviderDone() &&
+		m.MinimockVerifyLogoutHintDone() &&
 		m.MinimockVerifyTokenDone()
 }
