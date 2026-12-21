@@ -15,9 +15,12 @@ const (
 )
 
 const (
-	AdminUIProfileName      = "sprezz_admin_ui_profile"
-	AdminUIGroupName        = "sprezz_admin_ui_group"
-	LocalAdminUIGroupName   = "sprezz_local_admin_group"
+	AdminUIProfileName    = "sprezz_admin_ui_profile"
+	AdminUIGroupName      = "sprezz_admin_ui_group"
+	LocalAdminUIGroupName = "sprezz_local_admin_group"
+	// ConsoleGroupPrefix starts the name of the application group, in the administrative tenant, that holds the console
+	// client of one tenant (see ConsoleGroupName).
+	ConsoleGroupPrefix      = "sprezz_admin_console_"
 	AdminPartitionAliasName = "sprezz_admin"
 	// AdminSSOAliasName is the alias of the system provider that points every tenant's console at the admin tenant.
 	// Provider aliases are unique per tenant (idp_hint resolves by alias alone), so no other provider can take it.

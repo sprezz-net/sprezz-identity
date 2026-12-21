@@ -437,6 +437,35 @@ WHERE g.id = @id::uuid
   AND g.tenant_id = tenant.id
   AND g.is_system = FALSE;
 
+-- name: DeleteApplicationsOfGroupByName :exec
+-- DeleteApplicationsOfGroupByName removes every application bound to the named group of a tenant.
+WITH tenant AS (
+    SELECT id
+    FROM tenants
+    WHERE tenant_uuid = @tenant_uuid::uuid
+    LIMIT 1
+)
+DELETE FROM applications a
+USING application_groups g, tenant
+WHERE g.group_name = @group_name
+  AND g.tenant_id = tenant.id
+  AND a.group_id = g.id
+  AND a.tenant_id = tenant.id;
+
+-- name: DeleteApplicationGroupByName :exec
+-- DeleteApplicationGroupByName removes the named group of a tenant whatever its system flag. Its identity provider
+-- bindings cascade; applications must be removed first.
+WITH tenant AS (
+    SELECT id
+    FROM tenants
+    WHERE tenant_uuid = @tenant_uuid::uuid
+    LIMIT 1
+)
+DELETE FROM application_groups g
+USING tenant
+WHERE g.group_name = @group_name
+  AND g.tenant_id = tenant.id;
+
 -- name: DeleteApplicationProfile :execrows
 -- DeleteApplicationProfile removes a non-system profile.
 WITH tenant AS (

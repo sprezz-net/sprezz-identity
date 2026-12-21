@@ -126,6 +126,12 @@ func (s *TenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantC
 		return nil, fmt.Errorf("failed to broker secure administrative idp configuration: %w", err)
 	}
 
+	// 7. The console of the new tenant signs in through the administrative tenant, as a client registered in a group of
+	// its own that holds the exact URIs of this tenant.
+	if err := ensureConsoleGroup(ctx, s.storage, s.adminStorage, s.adminDomain, newTenant, s.clock.Now()); err != nil {
+		return nil, err
+	}
+
 	return s.storage.ResolveTenantByUUID(ctx, newTenant.ID)
 }
 
@@ -225,10 +231,21 @@ func (s *TenantService) DeleteTenant(ctx context.Context, cmd port.DeleteTenantC
 		"acting_user", cmd.ActingUserID,
 	)
 
+	// The console client of this tenant lives in the administrative tenant, which the delete below does not reach.
+	// Both steps can be repeated, so a failure of either leaves a state the next attempt completes.
+	if err := removeConsoleGroup(ctx, s.storage, s.adminStorage, s.adminDomain, cmd.TenantID); err != nil {
+		return fmt.Errorf("tenant_service: failed to remove the console client of the tenant: %w", err)
+	}
+
 	if err := s.adminStorage.DeleteTenant(ctx, cmd.TenantID); err != nil {
 		return fmt.Errorf("tenant_service: failed to delete tenant: %w", err)
 	}
 	return nil
+}
+
+// FollowDomainChange points the console group of a tenant, in the administrative tenant, at the tenant's new domain.
+func (s *TenantService) FollowDomainChange(ctx context.Context, tenant model.Tenant) error {
+	return moveConsoleGroupURIs(ctx, s.storage, s.adminStorage, s.adminDomain, tenant, s.clock.Now())
 }
 
 func (s *TenantService) UpdateTenant(ctx context.Context, id uuid.UUID, name, domain string, config model.TenantConfig) (*model.Tenant, error) {

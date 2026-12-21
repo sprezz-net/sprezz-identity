@@ -276,6 +276,7 @@ func TenantRedirectsCard(t model.Tenant, result SectionResult) templ.Component {
 				Default:      t.Config.DefaultRedirectURI,
 				Error:        result.FieldErr("redirect_whitelist"),
 				DefaultError: result.FieldErr("default_redirect_uri"),
+				Hint:         "Exact URLs, or patterns with * such as https://*.example.com/callback: this list is the ceiling for what clients may register. The default is used when a client does not send a redirect URI. Plain http is only accepted for localhost.",
 			}).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
@@ -285,7 +286,7 @@ func TenantRedirectsCard(t model.Tenant, result SectionResult) templ.Component {
 				return templ_7745c5c3_Err
 			}
 			if t.IsSystem {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<p class=\"text-xs text-amber-700\">The administrative tenant must keep the console and federation callback URIs.</p>")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 17, "<p class=\"text-xs text-amber-700\">The administrative tenant must keep its console and callback URIs and the console patterns of the other tenants.</p>")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}
@@ -357,7 +358,7 @@ func TenantScopesCard(t model.Tenant, result SectionResult) templ.Component {
 			var templ_7745c5c3_Var16 string
 			templ_7745c5c3_Var16, templ_7745c5c3_Err = templ.ResolveAttributeValue(joinSpaces(t.Config.PredefinedScopes))
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/views/admin/tenant_cards.templ`, Line: 84, Col: 120}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/views/admin/tenant_cards.templ`, Line: 85, Col: 120}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var16)
 			if templ_7745c5c3_Err != nil {

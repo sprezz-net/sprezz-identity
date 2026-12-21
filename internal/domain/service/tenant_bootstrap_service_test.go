@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestTenantBootstrapService_BootstrapAdminTenant_InitialCreation(t *testing.T) {
@@ -286,4 +287,14 @@ func TestTenantBootstrapService_BootstrapAdminTenant_GroupMatchesLocalIDP(t *tes
 	if err != nil {
 		t.Fatalf("unexpected error during bootstrap: %v", err)
 	}
+}
+
+func TestWithRequiredRedirects_AddsOnlyWhatIsMissing(t *testing.T) {
+	merged, changed := withRequiredRedirects([]string{"https://a/x", "https://b/y"}, []string{"https://b/y", "https://c/z"})
+
+	assert.True(t, changed)
+	assert.Equal(t, []string{"https://a/x", "https://b/y", "https://c/z"}, merged, "operator entries stay, nothing is duplicated")
+
+	_, changed = withRequiredRedirects(merged, []string{"https://c/z"})
+	assert.False(t, changed, "nothing to add means nothing to save")
 }

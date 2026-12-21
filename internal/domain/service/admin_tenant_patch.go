@@ -42,7 +42,18 @@ func (s *AdminTenantService) PatchTenant(ctx context.Context, cmd port.PatchTena
 	if verr.HasErrors() {
 		return verr
 	}
-	return s.save(ctx, updated)
+	if err := s.save(ctx, updated); err != nil {
+		return err
+	}
+	return s.followDomainChange(ctx, *tenant, updated)
+}
+
+// followDomainChange points the console group of a tenant at its new domain: the URIs it holds are derived from it.
+func (s *AdminTenantService) followDomainChange(ctx context.Context, before, after model.Tenant) error {
+	if before.Domain == after.Domain {
+		return nil
+	}
+	return s.tenants.FollowDomainChange(ctx, after)
 }
 
 func (s *AdminTenantService) save(ctx context.Context, t model.Tenant) error {
@@ -94,10 +105,10 @@ func (s *AdminTenantService) ensureDomainFree(ctx context.Context, domain string
 // overlayRedirects replaces the redirect whitelist and the default. Entries are exact URIs; the default must be one
 // of them. The system tenant must keep the two URIs the admin console itself relies on.
 func overlayRedirects(t *model.Tenant, cmd port.PatchTenantCommand, verr *port.ValidationError) {
-	whitelist := validateURIList(cmd.RedirectWhitelist, "redirect_whitelist", false, verr)
+	whitelist := validateWhitelist(cmd.RedirectWhitelist, "redirect_whitelist", verr)
 	def := resolveDefaultRedirect(cmd.DefaultRedirectURI, whitelist, verr)
 	if t.IsSystem {
-		for _, required := range systemRedirects(*t) {
+		for _, required := range adminRedirects(*t) {
 			if !slices.Contains(whitelist, required) {
 				verr.Add("redirect_whitelist", "the administrative tenant must keep "+required)
 			}
@@ -109,9 +120,23 @@ func overlayRedirects(t *model.Tenant, cmd port.PatchTenantCommand, verr *port.V
 	t.Config.RedirectWhitelist, t.Config.DefaultRedirectURI = whitelist, def
 }
 
-func systemRedirects(t model.Tenant) []string {
+// adminRedirects are the entries the whitelist of the administrative tenant must always hold: its own console, and the
+// patterns that let the consoles of the other tenants (which sign in through it) pass its ceiling. The exact URIs of
+// those consoles are registered in their own groups, and those decide.
+func adminRedirects(t model.Tenant) []string {
 	base := t.GetBaseURI()
-	return []string{base + port.RouteAdmin, base + port.RouteFederationCallback}
+	return append([]string{base + port.RouteAdmin, base + port.RouteFederationCallback}, consoleRedirectPatterns(t.Scheme)...)
+}
+
+// withRequiredRedirects adds the required entries that a whitelist lacks, keeping everything else as it is.
+func withRequiredRedirects(whitelist, required []string) ([]string, bool) {
+	merged, changed := append([]string{}, whitelist...), false
+	for _, entry := range required {
+		if !slices.Contains(merged, entry) {
+			merged, changed = append(merged, entry), true
+		}
+	}
+	return merged, changed
 }
 
 // overlayScopes replaces the scope and audience lists the tenant offers.

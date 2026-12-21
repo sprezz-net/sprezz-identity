@@ -46,6 +46,7 @@ func (h *LogoutHandler) HandleLogoutRequest(w http.ResponseWriter, r *http.Reque
 		TenantID:              tenantUUID,
 		ActiveSession:         activeSession,
 		IDTokenHint:           r.URL.Query().Get("id_token_hint"),
+		ClientID:              r.URL.Query().Get("client_id"),
 		PostLogoutRedirectURI: r.URL.Query().Get("post_logout_redirect_uri"),
 		State:                 r.URL.Query().Get("state"),
 		RequestHost:           r.Host,

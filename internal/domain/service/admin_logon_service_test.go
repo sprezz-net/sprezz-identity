@@ -111,7 +111,7 @@ func TestAdminLogonService_InitiateAdminLogon_OnDemandDCR_Success(t *testing.T) 
 	}, nil)
 
 	crypto.SignSoftwareStatementMock.Set(func(ctx context.Context, issuer string, audience string, claims model.SoftwareStatementClaims, issuedAt time.Time, expiresAt time.Time, notBefore time.Time) (string, error) {
-		expectedSoftwareID := model.AdminUIProfileName + ";" + model.LocalAdminUIGroupName
+		expectedSoftwareID := model.AdminUIProfileName + ";" + model.ConsoleGroupName(tenantUUID)
 		if claims.SoftwareID != expectedSoftwareID {
 			t.Errorf("expected software ID '%s', got '%s'", expectedSoftwareID, claims.SoftwareID)
 		}
@@ -520,4 +520,75 @@ func TestAdminLogonService_InitiateAdminLogout_PlainHTTPIsLocalOnly(t *testing.T
 			assert.Contains(t, target, "http://admin.com/oauth/logout?")
 		})
 	}
+}
+
+// The case the e2e world used to hide by provisioning the client: a tenant that has just been created opens its
+// console for the first time. The client registers in the group the tenant got when it was created.
+func TestConsoleFirstSignIn_RegistersTheClientInTheGroupOfItsOwnTenant(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	s := newConsoleSignIn(t, w)
+
+	require.NoError(t, s.signIn(acme, "https://acme.example.com/oauth/federation/callback"))
+
+	require.NotNil(t, s.signed)
+	assert.Equal(t, model.AdminUIProfileName+";"+model.ConsoleGroupName(acme.ID), s.signed.SoftwareID, "the statement names the group of this tenant")
+	provider, err := w.storage.GetIdentityProviderByAlias(context.Background(), acme.ID, model.AdminSSOAliasName)
+	require.NoError(t, err)
+	require.NotEmpty(t, provider.Config.ClientID, "the provider now holds the registered client")
+	_, _, group, err := w.storage.GetApplicationByClientID(context.Background(), w.admin.ID, provider.Config.ClientID)
+	require.NoError(t, err, "the client lives in the administrative tenant, which is the identity provider")
+	assert.Equal(t, model.ConsoleGroupName(acme.ID), group.GroupName)
+}
+
+// A console can only register the callback of its own tenant: another tenant's callback is not in its group.
+func TestConsoleFirstSignIn_ACallbackOfAnotherTenantIsRefused(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	w.createTenant(t, "globex.example.com")
+	s := newConsoleSignIn(t, w)
+
+	err := s.signIn(acme, "https://globex.example.com/oauth/federation/callback")
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, "deviates from group whitelists")
+	provider, perr := w.storage.GetIdentityProviderByAlias(context.Background(), acme.ID, model.AdminSSOAliasName)
+	require.NoError(t, perr)
+	assert.Empty(t, provider.Config.ClientID, "nothing was registered")
+}
+
+// Two tenants register separately and end up in separate groups.
+func TestConsoleFirstSignIn_EachTenantRegistersInItsOwnGroup(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	globex := w.createTenant(t, "globex.example.com")
+	s := newConsoleSignIn(t, w)
+
+	require.NoError(t, s.signIn(acme, "https://acme.example.com/oauth/federation/callback"))
+	require.NoError(t, s.signIn(globex, "https://globex.example.com/oauth/federation/callback"))
+
+	ctx := context.Background()
+	acmeProvider, err := w.storage.GetIdentityProviderByAlias(ctx, acme.ID, model.AdminSSOAliasName)
+	require.NoError(t, err)
+	globexProvider, err := w.storage.GetIdentityProviderByAlias(ctx, globex.ID, model.AdminSSOAliasName)
+	require.NoError(t, err)
+	_, _, acmeGroup, err := w.storage.GetApplicationByClientID(ctx, w.admin.ID, acmeProvider.Config.ClientID)
+	require.NoError(t, err)
+	_, _, globexGroup, err := w.storage.GetApplicationByClientID(ctx, w.admin.ID, globexProvider.Config.ClientID)
+	require.NoError(t, err)
+	assert.NotEqual(t, acmeGroup.ID, globexGroup.ID)
+}
+
+// If the group is missing (a tenant created before the administrative tenant, or by hand), registration fails loudly
+// and says which group is missing, instead of registering into a shared group.
+func TestConsoleFirstSignIn_AMissingGroupFailsLoudly(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	require.NoError(t, w.storage.DeleteApplicationGroupWithApplications(context.Background(), w.admin.ID, model.ConsoleGroupName(acme.ID)))
+	s := newConsoleSignIn(t, w)
+
+	err := s.signIn(acme, "https://acme.example.com/oauth/federation/callback")
+
+	require.Error(t, err)
+	assert.ErrorContains(t, err, model.ConsoleGroupName(acme.ID))
 }

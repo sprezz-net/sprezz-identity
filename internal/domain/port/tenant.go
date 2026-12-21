@@ -40,4 +40,8 @@ type TenantUseCase interface {
 	// DeleteTenant permanently removes a tenant and everything it owns. The administrative (system) tenant can never be
 	// deleted, and the caller must echo the tenant's domain as a typed confirmation.
 	DeleteTenant(ctx context.Context, cmd DeleteTenantCommand) error
+
+	// FollowDomainChange brings what is derived from a tenant's domain in line with its new one: the URIs of the
+	// group its administrative console is registered in. The tenant is the one just saved with the new domain.
+	FollowDomainChange(ctx context.Context, tenant model.Tenant) error
 }

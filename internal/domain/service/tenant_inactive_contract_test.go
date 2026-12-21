@@ -51,6 +51,7 @@ var exemptEntryPoints = map[string]map[string]string{
 		"ToggleSignup":         "operator action; used by the status change",
 		"UpdateTenant":         "operator action",
 		"DeleteTenant":         "operator action; an inactive tenant must still be deletable",
+		"FollowDomainChange":   "operator action; an inactive tenant can still be renamed, and its console group must follow",
 	},
 	"AdminApplicationUseCase": {"*": "operator console, reached only through the console's own active tenant (admin_tenant_service.actor)"},
 	"IdentityProviderUseCase": {"*": "operator console; the sign-in methods of the identity provider service are listed in gatedEntryPoints under their own names"},

@@ -6,19 +6,21 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"sprezz-identity/internal/domain/model"
 )
 
 var (
-	ErrRedirectNotAllowed        = errors.New("redirect URI is not allowed")
-	ErrClientRedirectNotAllowed  = errors.New("redirect_uri not allowed")
-	ErrInvalidRedirectURI        = errors.New("invalid redirect URI format")
-	ErrScopesNotAllowed          = errors.New("requested scopes are not predefined/allowed by the tenant")
-	ErrClientScopesNotAllowed    = errors.New("requested scopes are not allowed for this client")
-	ErrAudiencesNotAllowed       = errors.New("requested allowed_audiences are not predefined/allowed by the tenant")
-	ErrClientAudiencesNotAllowed = errors.New("requested audiences are not allowed for this client")
+	ErrRedirectNotAllowed           = errors.New("redirect URI is not allowed")
+	ErrClientRedirectNotAllowed     = errors.New("redirect_uri not allowed")
+	ErrInvalidRedirectURI           = errors.New("invalid redirect URI format")
+	ErrPostLogoutRedirectNotAllowed = errors.New("post_logout_redirect_uri is not registered for this client")
+	ErrScopesNotAllowed             = errors.New("requested scopes are not predefined/allowed by the tenant")
+	ErrClientScopesNotAllowed       = errors.New("requested scopes are not allowed for this client")
+	ErrAudiencesNotAllowed          = errors.New("requested allowed_audiences are not predefined/allowed by the tenant")
+	ErrClientAudiencesNotAllowed    = errors.New("requested audiences are not allowed for this client")
 )
 
 type OAuthValidatorService struct {
@@ -33,17 +35,8 @@ func NewOAuthValidatorService(idpService *IdentityProviderService) *OAuthValidat
 
 // ValidateRedirect checks if the redirectURL is allowed under the client and matches the tenant's redirect whitelist.
 func (s *OAuthValidatorService) ValidateRedirect(ctx context.Context, tenant *model.Tenant, group *model.ApplicationGroup, redirectURL string) error {
-	if redirectURL == "" {
-		return ErrInvalidRedirectURI
-	}
-
-	if strings.Contains(redirectURL, "/../") || strings.Contains(redirectURL, "..") || strings.Contains(redirectURL, "#") {
-		return ErrInvalidRedirectURI
-	}
-
-	_, err := url.Parse(redirectURL)
-	if err != nil {
-		return ErrInvalidRedirectURI
+	if err := checkRedirectFormat(redirectURL); err != nil {
+		return err
 	}
 
 	if err := s.validateClientRedirect(group, redirectURL); err != nil {
@@ -51,6 +44,35 @@ func (s *OAuthValidatorService) ValidateRedirect(ctx context.Context, tenant *mo
 	}
 
 	return s.validateTenantRedirect(tenant, redirectURL)
+}
+
+// ValidatePostLogoutRedirect checks where the end-session endpoint may send the browser after a sign-out. A client
+// registers the exact URIs it wants in its group, so the URI has to be one of them; the tenant whitelist is a ceiling on
+// top of that. Without a known client (no group) nothing is acceptable: the caller falls back to the tenant default.
+func (s *OAuthValidatorService) ValidatePostLogoutRedirect(ctx context.Context, tenant *model.Tenant, group *model.ApplicationGroup, redirectURL string) error {
+	if err := checkRedirectFormat(redirectURL); err != nil {
+		return err
+	}
+	if group == nil || !slices.Contains(group.PostLogoutRedirectURIs, redirectURL) {
+		return ErrPostLogoutRedirectNotAllowed
+	}
+	return s.validateTenantRedirect(tenant, redirectURL)
+}
+
+// checkRedirectFormat rejects redirect targets that are empty, malformed, carry a fragment or try to traverse paths.
+func checkRedirectFormat(redirectURL string) error {
+	if redirectURL == "" {
+		return ErrInvalidRedirectURI
+	}
+
+	if strings.Contains(redirectURL, "..") || strings.Contains(redirectURL, "#") {
+		return ErrInvalidRedirectURI
+	}
+
+	if _, err := url.Parse(redirectURL); err != nil {
+		return ErrInvalidRedirectURI
+	}
+	return nil
 }
 
 // validateClientRedirect isolates white-listed redirection checks against application group configurations.

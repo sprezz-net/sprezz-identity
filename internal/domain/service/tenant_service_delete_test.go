@@ -25,6 +25,8 @@ func newTenantDeleteFixture(t *testing.T, tenant *model.Tenant) (*TenantService,
 	storage.ResolveTenantByUUIDMock.Set(func(ctx context.Context, id uuid.UUID) (*model.Tenant, error) {
 		return tenant, nil
 	})
+	// no administrative tenant: there is no console group to remove
+	storage.ResolveTenantByDomainMock.Optional().Return(nil, port.ErrTenantNotFound)
 
 	svc := NewTenantService(storage, adminStorage, clock, nil, "unittest", "admin.example.com")
 	return svc, adminStorage
@@ -132,4 +134,41 @@ func TestTenantService_DeleteTenant_UnknownTenant(t *testing.T) {
 
 	err := svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{TenantID: uuid.New()})
 	assert.ErrorIs(t, err, port.ErrTenantNotFound)
+}
+
+// Deleting a tenant also removes what it left in the administrative tenant: the group, and the console client
+// registered in it. Another tenant's group stays.
+func TestDeleteTenant_RemovesItsConsoleGroupAndClientFromTheAdministrativeTenant(t *testing.T) {
+	w := newConsoleWorld(t)
+	ctx := context.Background()
+	acme := w.createTenant(t, "acme.example.com")
+	globex := w.createTenant(t, "globex.example.com")
+	group, err := w.consoleGroup(t, acme)
+	require.NoError(t, err)
+	profile, err := w.storage.GetProfileByName(ctx, w.admin.ID, model.AdminUIProfileName)
+	require.NoError(t, err)
+	require.NoError(t, w.storage.RegisterApplication(ctx, model.Application{
+		ID: uuid.New(), TenantID: w.admin.ID, ProfileID: profile.ID, GroupID: group.ID, ClientID: "dyn_acme", ApplicationName: "acme console", IsEnabled: true,
+	}))
+
+	err = w.svc.DeleteTenant(ctx, port.DeleteTenantCommand{TenantID: acme.ID, Confirmation: acme.Domain, ActingTenantID: w.admin.ID})
+
+	require.NoError(t, err)
+	_, err = w.consoleGroup(t, acme)
+	assert.ErrorIs(t, err, port.ErrGroupNotFound, "the group is gone")
+	_, _, _, err = w.storage.GetApplicationByClientID(ctx, w.admin.ID, "dyn_acme")
+	assert.ErrorIs(t, err, port.ErrApplicationNotFound, "and so is the client registered in it")
+	_, err = w.consoleGroup(t, globex)
+	assert.NoError(t, err, "the group of another tenant is untouched")
+}
+
+func TestDeleteTenant_ATenantWithoutAConsoleGroupIsStillDeleted(t *testing.T) {
+	w := newConsoleWorld(t)
+	ctx := context.Background()
+	acme := w.createTenant(t, "acme.example.com")
+	require.NoError(t, w.storage.DeleteApplicationGroupWithApplications(ctx, w.admin.ID, model.ConsoleGroupName(acme.ID)))
+
+	err := w.svc.DeleteTenant(ctx, port.DeleteTenantCommand{TenantID: acme.ID, Confirmation: acme.Domain, ActingTenantID: w.admin.ID})
+
+	assert.NoError(t, err, "removing what is not there is not an error")
 }

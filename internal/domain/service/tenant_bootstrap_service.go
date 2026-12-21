@@ -78,7 +78,10 @@ func (s *TenantBootstrapService) bootstrapExistingTenant(ctx context.Context, te
 	if tenant.Config.DefaultRedirectURI != expectedRedirect {
 		needsSave = true
 		tenant.Config.DefaultRedirectURI = expectedRedirect
-		tenant.Config.RedirectWhitelist = []string{baseURL + port.RouteAdmin, baseURL + port.RouteFederationCallback}
+	}
+	if whitelist, changed := withRequiredRedirects(tenant.Config.RedirectWhitelist, adminRedirects(*tenant)); changed {
+		needsSave = true
+		tenant.Config.RedirectWhitelist = whitelist
 	}
 
 	if needsSave {
@@ -128,10 +131,7 @@ func (s *TenantBootstrapService) bootstrapNewTenant(ctx context.Context, domain 
 	createdTenant.IsSystem = true
 	createdTenant.Config.AllowSignup = true
 	createdTenant.Config.DefaultRedirectURI = createdTenant.GetBaseURI() + port.RouteAdmin
-	createdTenant.Config.RedirectWhitelist = []string{
-		createdTenant.GetBaseURI() + port.RouteAdmin,
-		createdTenant.GetBaseURI() + port.RouteFederationCallback,
-	}
+	createdTenant.Config.RedirectWhitelist = adminRedirects(*createdTenant)
 	createdTenant.Config.DCRMode = model.DCRModeSoftwareStatement
 	createdTenant.Config.PublicSoftwareStatement = model.AdminUIProfileName + ";" + model.LocalAdminUIGroupName
 

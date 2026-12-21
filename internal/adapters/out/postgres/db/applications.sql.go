@@ -293,6 +293,31 @@ func (q *Queries) DeleteApplicationGroup(ctx context.Context, arg DeleteApplicat
 	return result.RowsAffected(), nil
 }
 
+const deleteApplicationGroupByName = `-- name: DeleteApplicationGroupByName :exec
+WITH tenant AS (
+    SELECT id
+    FROM tenants
+    WHERE tenant_uuid = $2::uuid
+    LIMIT 1
+)
+DELETE FROM application_groups g
+USING tenant
+WHERE g.group_name = $1
+  AND g.tenant_id = tenant.id
+`
+
+type DeleteApplicationGroupByNameParams struct {
+	GroupName  string      `json:"group_name"`
+	TenantUuid pgtype.UUID `json:"tenant_uuid"`
+}
+
+// DeleteApplicationGroupByName removes the named group of a tenant whatever its system flag. Its identity provider
+// bindings cascade; applications must be removed first.
+func (q *Queries) DeleteApplicationGroupByName(ctx context.Context, arg DeleteApplicationGroupByNameParams) error {
+	_, err := q.db.Exec(ctx, deleteApplicationGroupByName, arg.GroupName, arg.TenantUuid)
+	return err
+}
+
 const deleteApplicationProfile = `-- name: DeleteApplicationProfile :execrows
 WITH tenant AS (
     SELECT id
@@ -319,6 +344,32 @@ func (q *Queries) DeleteApplicationProfile(ctx context.Context, arg DeleteApplic
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteApplicationsOfGroupByName = `-- name: DeleteApplicationsOfGroupByName :exec
+WITH tenant AS (
+    SELECT id
+    FROM tenants
+    WHERE tenant_uuid = $2::uuid
+    LIMIT 1
+)
+DELETE FROM applications a
+USING application_groups g, tenant
+WHERE g.group_name = $1
+  AND g.tenant_id = tenant.id
+  AND a.group_id = g.id
+  AND a.tenant_id = tenant.id
+`
+
+type DeleteApplicationsOfGroupByNameParams struct {
+	GroupName  string      `json:"group_name"`
+	TenantUuid pgtype.UUID `json:"tenant_uuid"`
+}
+
+// DeleteApplicationsOfGroupByName removes every application bound to the named group of a tenant.
+func (q *Queries) DeleteApplicationsOfGroupByName(ctx context.Context, arg DeleteApplicationsOfGroupByNameParams) error {
+	_, err := q.db.Exec(ctx, deleteApplicationsOfGroupByName, arg.GroupName, arg.TenantUuid)
+	return err
 }
 
 const getApplicationByClientID = `-- name: GetApplicationByClientID :one

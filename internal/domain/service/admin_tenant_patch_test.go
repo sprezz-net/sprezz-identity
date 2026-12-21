@@ -42,6 +42,7 @@ func TestPatchTenant_EverySectionKeepsWhatItDoesNotShow(t *testing.T) {
 func TestPatchTenant_SectionFieldsLandWhereExpected(t *testing.T) {
 	f := newTenantFixture(t)
 	f.storage.ResolveTenantByDomainMock.Optional().Return(nil, port.ErrTenantNotFound)
+	f.tenants.FollowDomainChangeMock.Optional().Return(nil) // the first section changes the domain
 	saved := f.captureSave()
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
@@ -64,12 +65,15 @@ func TestPatchTenant_Validation(t *testing.T) {
 		cmd   port.PatchTenantCommand
 		field string
 	}{
-		"empty name":            {port.PatchTenantCommand{Section: port.TenantSectionGeneral, Domain: "acme.example.com"}, "name"},
-		"domain with a scheme":  {port.PatchTenantCommand{Section: port.TenantSectionGeneral, Name: "A", Domain: "https://acme.example.com"}, "domain"},
-		"scopes without openid": {port.PatchTenantCommand{Section: port.TenantSectionScopes, PredefinedScopes: []string{"email"}}, "predefined_scopes"},
-		"relative audience":     {port.PatchTenantCommand{Section: port.TenantSectionScopes, PredefinedScopes: []string{"openid"}, PredefinedAudiences: []string{"api"}}, "predefined_audiences"},
-		"wildcard redirect":     {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"https://*.example.com/cb"}}, "redirect_whitelist"},
-		"plain http redirect":   {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"http://example.com/cb"}}, "redirect_whitelist"},
+		"empty name":                  {port.PatchTenantCommand{Section: port.TenantSectionGeneral, Domain: "acme.example.com"}, "name"},
+		"domain with a scheme":        {port.PatchTenantCommand{Section: port.TenantSectionGeneral, Name: "A", Domain: "https://acme.example.com"}, "domain"},
+		"scopes without openid":       {port.PatchTenantCommand{Section: port.TenantSectionScopes, PredefinedScopes: []string{"email"}}, "predefined_scopes"},
+		"relative audience":           {port.PatchTenantCommand{Section: port.TenantSectionScopes, PredefinedScopes: []string{"openid"}, PredefinedAudiences: []string{"api"}}, "predefined_audiences"},
+		"pattern without a scheme":    {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"*.example.com/cb"}}, "redirect_whitelist"},
+		"pattern with traversal":      {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"https://*.example.com/../cb"}}, "redirect_whitelist"},
+		"pattern with a fragment":     {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"https://*.example.com/cb#x"}}, "redirect_whitelist"},
+		"pattern for a custom scheme": {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"com.app*://cb"}}, "redirect_whitelist"},
+		"plain http redirect":         {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"http://example.com/cb"}}, "redirect_whitelist"},
 		"default outside list": {port.PatchTenantCommand{Section: port.TenantSectionRedirects, RedirectWhitelist: []string{"https://acme.example.com/cb"},
 			DefaultRedirectURI: "https://other.example.com/cb"}, "default_redirect_uri"},
 		"unknown section": {port.PatchTenantCommand{Section: "bogus"}, "section"},
@@ -85,4 +89,51 @@ func TestPatchTenant_Validation(t *testing.T) {
 			assert.Contains(t, verr.Fields, tc.field)
 		})
 	}
+}
+
+// The console group of a tenant holds URIs derived from its domain, so a changed domain has to reach the tenant
+// service that owns those groups. The admin tenant service only reports the change; it does not know where they live.
+func TestPatchTenant_AChangedDomainIsReportedToTheTenantService(t *testing.T) {
+	f := newTenantFixture(t)
+	f.storage.ResolveTenantByDomainMock.Optional().Return(nil, port.ErrTenantNotFound)
+	saved := f.captureSave()
+	var followed model.Tenant
+	f.tenants.FollowDomainChangeMock.Set(func(_ context.Context, tenant model.Tenant) error {
+		followed = tenant
+		return nil
+	})
+
+	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
+		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme", Domain: "acme.example.net",
+	}))
+
+	assert.Equal(t, "acme.example.net", saved.Domain, "the new domain is saved first")
+	assert.Equal(t, f.acme.ID, followed.ID)
+	assert.Equal(t, "acme.example.net", followed.Domain, "and what is reported is the tenant as saved")
+}
+
+func TestPatchTenant_AnUnchangedDomainReportsNothing(t *testing.T) {
+	f := newTenantFixture(t)
+	f.captureSave()
+	f.tenants.FollowDomainChangeMock.Optional().Set(func(context.Context, model.Tenant) error {
+		t.Error("nothing derived from the domain has to move when the domain stays")
+		return nil
+	})
+
+	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
+		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme Corp", Domain: "acme.example.com",
+	}))
+}
+
+func TestPatchTenant_AFailureToMoveTheConsoleGroupIsReported(t *testing.T) {
+	f := newTenantFixture(t)
+	f.storage.ResolveTenantByDomainMock.Optional().Return(nil, port.ErrTenantNotFound)
+	f.captureSave()
+	f.tenants.FollowDomainChangeMock.Return(port.ErrGroupNotFound)
+
+	err := f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
+		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme", Domain: "acme.example.net",
+	})
+
+	assert.ErrorIs(t, err, port.ErrGroupNotFound, "the operator learns that the console group still points at the old domain")
 }

@@ -112,6 +112,7 @@ type LogoutRequestCommand struct {
 	State                 string
 	RequestHost           string
 	IDTokenHint           string
+	ClientID              string // optional client_id of the end-session request; names the client when there is no usable hint
 }
 
 type AuthorizeActionType string

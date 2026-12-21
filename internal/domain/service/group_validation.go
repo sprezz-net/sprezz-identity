@@ -96,6 +96,39 @@ func validateURIList(values []string, field string, allowPrivateScheme bool, ver
 	return cleaned
 }
 
+// validateWhitelist validates the redirect whitelist of a tenant. Unlike the URIs a client registers in its group, the
+// whitelist is a ceiling and may hold wildcard patterns (the administrative tenant needs them for the consoles of the
+// other tenants). Every other rule of an exact URI still applies.
+func validateWhitelist(values []string, field string, verr *port.ValidationError) []string {
+	cleaned := cleanUnique(values)
+	for _, raw := range cleaned {
+		if msg := checkWhitelistEntry(raw); msg != "" {
+			verr.Add(field, fmt.Sprintf("%s: %s", raw, msg))
+			break
+		}
+	}
+	return cleaned
+}
+
+// checkWhitelistEntry accepts what checkURI accepts, and patterns with a wildcard in a http(s) URI. A pattern may not
+// begin with a wildcard, so its scheme is always fixed.
+func checkWhitelistEntry(raw string) string {
+	if !strings.Contains(raw, "*") {
+		return checkURI(raw, false)
+	}
+	if strings.Contains(raw, "..") {
+		return "path traversal is not allowed"
+	}
+	if strings.Contains(raw, "#") {
+		return "must not contain a fragment"
+	}
+	parsed, err := url.Parse(strings.ReplaceAll(raw, "*", "x"))
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return "a pattern must be a http or https URI"
+	}
+	return requireHost(parsed)
+}
+
 func validateOptionalURI(raw, field string, verr *port.ValidationError) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {

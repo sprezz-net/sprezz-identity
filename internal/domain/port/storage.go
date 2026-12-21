@@ -151,6 +151,9 @@ type AdminStorage interface {
 	CreateApplicationGroup(ctx context.Context, tenantUUID uuid.UUID, group model.ApplicationGroup) error
 	UpdateApplicationGroup(ctx context.Context, tenantUUID uuid.UUID, group model.ApplicationGroup) error
 	DeleteApplicationGroup(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID) error
+	// DeleteApplicationGroupWithApplications removes a group by name together with every application bound to it, in one
+	// transaction and whatever the system flag of the group. A group that does not exist is not an error.
+	DeleteApplicationGroupWithApplications(ctx context.Context, tenantUUID uuid.UUID, groupName string) error
 	DeleteApplicationProfile(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID) error
 	GetApplicationsByGroup(ctx context.Context, tenantUUID uuid.UUID, groupID uuid.UUID) ([]model.ApplicationSummary, error)
 	GetApplicationsByProfile(ctx context.Context, tenantUUID uuid.UUID, profileID uuid.UUID) ([]model.ApplicationSummary, error)

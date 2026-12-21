@@ -1166,8 +1166,9 @@ func newLogoutFixture(t *testing.T) *logoutFixture {
 // issued. The session to end is the one named by the token's sid, whatever cookie the request carries.
 func TestOAuthService_ProcessLogoutRequest_AnExpiredIDTokenHintEndsTheSessionItNames(t *testing.T) {
 	f := newLogoutFixture(t)
+	f.registerClient("console", "https://console.example.com/admin")
 	sessionID := uuid.New()
-	f.crypto.VerifyLogoutHintMock.Expect("expired-but-genuine").Return(map[string]any{"sid": sessionID.String(), "sub": uuid.NewString()}, nil)
+	f.crypto.VerifyLogoutHintMock.Expect("expired-but-genuine").Return(map[string]any{"sid": sessionID.String(), "sub": uuid.NewString(), "aud": "console"}, nil)
 	f.sso.RevokeSessionMock.Expect(minimock.AnyContext, f.tenantID, sessionID).Return(nil)
 
 	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
@@ -1209,4 +1210,15 @@ func TestOAuthService_ProcessLogoutRequest_APostLogoutURIThatIsNotListedIsReplac
 
 	require.NoError(t, err)
 	assert.Equal(t, "https://idp.example.com", res.PostLogoutRedirectURI, "an open redirect through the logout endpoint is refused")
+}
+
+// registerClient makes a client known to the tenant, in a group that registers the given post-logout URIs.
+func (f *logoutFixture) registerClient(clientID string, postLogoutURIs ...string) {
+	f.storage.GetApplicationByClientIDMock.Optional().Set(func(_ context.Context, _ uuid.UUID, id string) (*model.Application, *model.ApplicationProfile, *model.ApplicationGroup, error) {
+		if id != clientID {
+			return nil, nil, nil, port.ErrApplicationNotFound
+		}
+		return &model.Application{ClientID: id, IsEnabled: true}, &model.ApplicationProfile{IsEnabled: true},
+			&model.ApplicationGroup{IsEnabled: true, PostLogoutRedirectURIs: postLogoutURIs}, nil
+	})
 }

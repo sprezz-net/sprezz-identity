@@ -83,6 +83,13 @@ type AdminStorageMock struct {
 	beforeDeleteApplicationGroupCounter uint64
 	DeleteApplicationGroupMock          mAdminStorageMockDeleteApplicationGroup
 
+	funcDeleteApplicationGroupWithApplications          func(ctx context.Context, tenantUUID uuid.UUID, groupName string) (err error)
+	funcDeleteApplicationGroupWithApplicationsOrigin    string
+	inspectFuncDeleteApplicationGroupWithApplications   func(ctx context.Context, tenantUUID uuid.UUID, groupName string)
+	afterDeleteApplicationGroupWithApplicationsCounter  uint64
+	beforeDeleteApplicationGroupWithApplicationsCounter uint64
+	DeleteApplicationGroupWithApplicationsMock          mAdminStorageMockDeleteApplicationGroupWithApplications
+
 	funcDeleteApplicationProfile          func(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID) (err error)
 	funcDeleteApplicationProfileOrigin    string
 	inspectFuncDeleteApplicationProfile   func(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID)
@@ -265,6 +272,9 @@ func NewAdminStorageMock(t minimock.Tester) *AdminStorageMock {
 
 	m.DeleteApplicationGroupMock = mAdminStorageMockDeleteApplicationGroup{mock: m}
 	m.DeleteApplicationGroupMock.callArgs = []*AdminStorageMockDeleteApplicationGroupParams{}
+
+	m.DeleteApplicationGroupWithApplicationsMock = mAdminStorageMockDeleteApplicationGroupWithApplications{mock: m}
+	m.DeleteApplicationGroupWithApplicationsMock.callArgs = []*AdminStorageMockDeleteApplicationGroupWithApplicationsParams{}
 
 	m.DeleteApplicationProfileMock = mAdminStorageMockDeleteApplicationProfile{mock: m}
 	m.DeleteApplicationProfileMock.callArgs = []*AdminStorageMockDeleteApplicationProfileParams{}
@@ -3689,6 +3699,379 @@ func (m *AdminStorageMock) MinimockDeleteApplicationGroupInspect() {
 	if !m.DeleteApplicationGroupMock.invocationsDone() && afterDeleteApplicationGroupCounter > 0 {
 		m.t.Errorf("Expected %d calls to AdminStorageMock.DeleteApplicationGroup at\n%s but found %d calls",
 			mm_atomic.LoadUint64(&m.DeleteApplicationGroupMock.expectedInvocations), m.DeleteApplicationGroupMock.expectedInvocationsOrigin, afterDeleteApplicationGroupCounter)
+	}
+}
+
+type mAdminStorageMockDeleteApplicationGroupWithApplications struct {
+	optional           bool
+	mock               *AdminStorageMock
+	defaultExpectation *AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation
+	expectations       []*AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation
+
+	callArgs []*AdminStorageMockDeleteApplicationGroupWithApplicationsParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation specifies expectation struct of the AdminStorage.DeleteApplicationGroupWithApplications
+type AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation struct {
+	mock               *AdminStorageMock
+	params             *AdminStorageMockDeleteApplicationGroupWithApplicationsParams
+	paramPtrs          *AdminStorageMockDeleteApplicationGroupWithApplicationsParamPtrs
+	expectationOrigins AdminStorageMockDeleteApplicationGroupWithApplicationsExpectationOrigins
+	results            *AdminStorageMockDeleteApplicationGroupWithApplicationsResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// AdminStorageMockDeleteApplicationGroupWithApplicationsParams contains parameters of the AdminStorage.DeleteApplicationGroupWithApplications
+type AdminStorageMockDeleteApplicationGroupWithApplicationsParams struct {
+	ctx        context.Context
+	tenantUUID uuid.UUID
+	groupName  string
+}
+
+// AdminStorageMockDeleteApplicationGroupWithApplicationsParamPtrs contains pointers to parameters of the AdminStorage.DeleteApplicationGroupWithApplications
+type AdminStorageMockDeleteApplicationGroupWithApplicationsParamPtrs struct {
+	ctx        *context.Context
+	tenantUUID *uuid.UUID
+	groupName  *string
+}
+
+// AdminStorageMockDeleteApplicationGroupWithApplicationsResults contains results of the AdminStorage.DeleteApplicationGroupWithApplications
+type AdminStorageMockDeleteApplicationGroupWithApplicationsResults struct {
+	err error
+}
+
+// AdminStorageMockDeleteApplicationGroupWithApplicationsOrigins contains origins of expectations of the AdminStorage.DeleteApplicationGroupWithApplications
+type AdminStorageMockDeleteApplicationGroupWithApplicationsExpectationOrigins struct {
+	origin           string
+	originCtx        string
+	originTenantUUID string
+	originGroupName  string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Optional() *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	mmDeleteApplicationGroupWithApplications.optional = true
+	return mmDeleteApplicationGroupWithApplications
+}
+
+// Expect sets up expected params for AdminStorage.DeleteApplicationGroupWithApplications
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Expect(ctx context.Context, tenantUUID uuid.UUID, groupName string) *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	if mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Set")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation = &AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation{}
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by ExpectParams functions")
+	}
+
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.params = &AdminStorageMockDeleteApplicationGroupWithApplicationsParams{ctx, tenantUUID, groupName}
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmDeleteApplicationGroupWithApplications.expectations {
+		if minimock.Equal(e.params, mmDeleteApplicationGroupWithApplications.defaultExpectation.params) {
+			mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmDeleteApplicationGroupWithApplications.defaultExpectation.params)
+		}
+	}
+
+	return mmDeleteApplicationGroupWithApplications
+}
+
+// ExpectCtxParam1 sets up expected param ctx for AdminStorage.DeleteApplicationGroupWithApplications
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) ExpectCtxParam1(ctx context.Context) *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	if mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Set")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation = &AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation{}
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.params != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Expect")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs = &AdminStorageMockDeleteApplicationGroupWithApplicationsParamPtrs{}
+	}
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs.ctx = &ctx
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmDeleteApplicationGroupWithApplications
+}
+
+// ExpectTenantUUIDParam2 sets up expected param tenantUUID for AdminStorage.DeleteApplicationGroupWithApplications
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) ExpectTenantUUIDParam2(tenantUUID uuid.UUID) *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	if mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Set")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation = &AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation{}
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.params != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Expect")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs = &AdminStorageMockDeleteApplicationGroupWithApplicationsParamPtrs{}
+	}
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs.tenantUUID = &tenantUUID
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.expectationOrigins.originTenantUUID = minimock.CallerInfo(1)
+
+	return mmDeleteApplicationGroupWithApplications
+}
+
+// ExpectGroupNameParam3 sets up expected param groupName for AdminStorage.DeleteApplicationGroupWithApplications
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) ExpectGroupNameParam3(groupName string) *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	if mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Set")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation = &AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation{}
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.params != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Expect")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs = &AdminStorageMockDeleteApplicationGroupWithApplicationsParamPtrs{}
+	}
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.paramPtrs.groupName = &groupName
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.expectationOrigins.originGroupName = minimock.CallerInfo(1)
+
+	return mmDeleteApplicationGroupWithApplications
+}
+
+// Inspect accepts an inspector function that has same arguments as the AdminStorage.DeleteApplicationGroupWithApplications
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Inspect(f func(ctx context.Context, tenantUUID uuid.UUID, groupName string)) *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	if mmDeleteApplicationGroupWithApplications.mock.inspectFuncDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("Inspect function is already set for AdminStorageMock.DeleteApplicationGroupWithApplications")
+	}
+
+	mmDeleteApplicationGroupWithApplications.mock.inspectFuncDeleteApplicationGroupWithApplications = f
+
+	return mmDeleteApplicationGroupWithApplications
+}
+
+// Return sets up results that will be returned by AdminStorage.DeleteApplicationGroupWithApplications
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Return(err error) *AdminStorageMock {
+	if mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Set")
+	}
+
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation == nil {
+		mmDeleteApplicationGroupWithApplications.defaultExpectation = &AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation{mock: mmDeleteApplicationGroupWithApplications.mock}
+	}
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.results = &AdminStorageMockDeleteApplicationGroupWithApplicationsResults{err}
+	mmDeleteApplicationGroupWithApplications.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmDeleteApplicationGroupWithApplications.mock
+}
+
+// Set uses given function f to mock the AdminStorage.DeleteApplicationGroupWithApplications method
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Set(f func(ctx context.Context, tenantUUID uuid.UUID, groupName string) (err error)) *AdminStorageMock {
+	if mmDeleteApplicationGroupWithApplications.defaultExpectation != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("Default expectation is already set for the AdminStorage.DeleteApplicationGroupWithApplications method")
+	}
+
+	if len(mmDeleteApplicationGroupWithApplications.expectations) > 0 {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("Some expectations are already set for the AdminStorage.DeleteApplicationGroupWithApplications method")
+	}
+
+	mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications = f
+	mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplicationsOrigin = minimock.CallerInfo(1)
+	return mmDeleteApplicationGroupWithApplications.mock
+}
+
+// When sets expectation for the AdminStorage.DeleteApplicationGroupWithApplications which will trigger the result defined by the following
+// Then helper
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) When(ctx context.Context, tenantUUID uuid.UUID, groupName string) *AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation {
+	if mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("AdminStorageMock.DeleteApplicationGroupWithApplications mock is already set by Set")
+	}
+
+	expectation := &AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation{
+		mock:               mmDeleteApplicationGroupWithApplications.mock,
+		params:             &AdminStorageMockDeleteApplicationGroupWithApplicationsParams{ctx, tenantUUID, groupName},
+		expectationOrigins: AdminStorageMockDeleteApplicationGroupWithApplicationsExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmDeleteApplicationGroupWithApplications.expectations = append(mmDeleteApplicationGroupWithApplications.expectations, expectation)
+	return expectation
+}
+
+// Then sets up AdminStorage.DeleteApplicationGroupWithApplications return parameters for the expectation previously defined by the When method
+func (e *AdminStorageMockDeleteApplicationGroupWithApplicationsExpectation) Then(err error) *AdminStorageMock {
+	e.results = &AdminStorageMockDeleteApplicationGroupWithApplicationsResults{err}
+	return e.mock
+}
+
+// Times sets number of times AdminStorage.DeleteApplicationGroupWithApplications should be invoked
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Times(n uint64) *mAdminStorageMockDeleteApplicationGroupWithApplications {
+	if n == 0 {
+		mmDeleteApplicationGroupWithApplications.mock.t.Fatalf("Times of AdminStorageMock.DeleteApplicationGroupWithApplications mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmDeleteApplicationGroupWithApplications.expectedInvocations, n)
+	mmDeleteApplicationGroupWithApplications.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmDeleteApplicationGroupWithApplications
+}
+
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) invocationsDone() bool {
+	if len(mmDeleteApplicationGroupWithApplications.expectations) == 0 && mmDeleteApplicationGroupWithApplications.defaultExpectation == nil && mmDeleteApplicationGroupWithApplications.mock.funcDeleteApplicationGroupWithApplications == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmDeleteApplicationGroupWithApplications.mock.afterDeleteApplicationGroupWithApplicationsCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmDeleteApplicationGroupWithApplications.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// DeleteApplicationGroupWithApplications implements mm_port.AdminStorage
+func (mmDeleteApplicationGroupWithApplications *AdminStorageMock) DeleteApplicationGroupWithApplications(ctx context.Context, tenantUUID uuid.UUID, groupName string) (err error) {
+	mm_atomic.AddUint64(&mmDeleteApplicationGroupWithApplications.beforeDeleteApplicationGroupWithApplicationsCounter, 1)
+	defer mm_atomic.AddUint64(&mmDeleteApplicationGroupWithApplications.afterDeleteApplicationGroupWithApplicationsCounter, 1)
+
+	mmDeleteApplicationGroupWithApplications.t.Helper()
+
+	if mmDeleteApplicationGroupWithApplications.inspectFuncDeleteApplicationGroupWithApplications != nil {
+		mmDeleteApplicationGroupWithApplications.inspectFuncDeleteApplicationGroupWithApplications(ctx, tenantUUID, groupName)
+	}
+
+	mm_params := AdminStorageMockDeleteApplicationGroupWithApplicationsParams{ctx, tenantUUID, groupName}
+
+	// Record call args
+	mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.mutex.Lock()
+	mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.callArgs = append(mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.callArgs, &mm_params)
+	mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.mutex.Unlock()
+
+	for _, e := range mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.err
+		}
+	}
+
+	if mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.Counter, 1)
+		mm_want := mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.params
+		mm_want_ptrs := mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.paramPtrs
+
+		mm_got := AdminStorageMockDeleteApplicationGroupWithApplicationsParams{ctx, tenantUUID, groupName}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmDeleteApplicationGroupWithApplications.t.Errorf("AdminStorageMock.DeleteApplicationGroupWithApplications got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+			if mm_want_ptrs.tenantUUID != nil && !minimock.Equal(*mm_want_ptrs.tenantUUID, mm_got.tenantUUID) {
+				mmDeleteApplicationGroupWithApplications.t.Errorf("AdminStorageMock.DeleteApplicationGroupWithApplications got unexpected parameter tenantUUID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.expectationOrigins.originTenantUUID, *mm_want_ptrs.tenantUUID, mm_got.tenantUUID, minimock.Diff(*mm_want_ptrs.tenantUUID, mm_got.tenantUUID))
+			}
+
+			if mm_want_ptrs.groupName != nil && !minimock.Equal(*mm_want_ptrs.groupName, mm_got.groupName) {
+				mmDeleteApplicationGroupWithApplications.t.Errorf("AdminStorageMock.DeleteApplicationGroupWithApplications got unexpected parameter groupName, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.expectationOrigins.originGroupName, *mm_want_ptrs.groupName, mm_got.groupName, minimock.Diff(*mm_want_ptrs.groupName, mm_got.groupName))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmDeleteApplicationGroupWithApplications.t.Errorf("AdminStorageMock.DeleteApplicationGroupWithApplications got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmDeleteApplicationGroupWithApplications.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.results
+		if mm_results == nil {
+			mmDeleteApplicationGroupWithApplications.t.Fatal("No results are set for the AdminStorageMock.DeleteApplicationGroupWithApplications")
+		}
+		return (*mm_results).err
+	}
+	if mmDeleteApplicationGroupWithApplications.funcDeleteApplicationGroupWithApplications != nil {
+		return mmDeleteApplicationGroupWithApplications.funcDeleteApplicationGroupWithApplications(ctx, tenantUUID, groupName)
+	}
+	mmDeleteApplicationGroupWithApplications.t.Fatalf("Unexpected call to AdminStorageMock.DeleteApplicationGroupWithApplications. %v %v %v", ctx, tenantUUID, groupName)
+	return
+}
+
+// DeleteApplicationGroupWithApplicationsAfterCounter returns a count of finished AdminStorageMock.DeleteApplicationGroupWithApplications invocations
+func (mmDeleteApplicationGroupWithApplications *AdminStorageMock) DeleteApplicationGroupWithApplicationsAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmDeleteApplicationGroupWithApplications.afterDeleteApplicationGroupWithApplicationsCounter)
+}
+
+// DeleteApplicationGroupWithApplicationsBeforeCounter returns a count of AdminStorageMock.DeleteApplicationGroupWithApplications invocations
+func (mmDeleteApplicationGroupWithApplications *AdminStorageMock) DeleteApplicationGroupWithApplicationsBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmDeleteApplicationGroupWithApplications.beforeDeleteApplicationGroupWithApplicationsCounter)
+}
+
+// Calls returns a list of arguments used in each call to AdminStorageMock.DeleteApplicationGroupWithApplications.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmDeleteApplicationGroupWithApplications *mAdminStorageMockDeleteApplicationGroupWithApplications) Calls() []*AdminStorageMockDeleteApplicationGroupWithApplicationsParams {
+	mmDeleteApplicationGroupWithApplications.mutex.RLock()
+
+	argCopy := make([]*AdminStorageMockDeleteApplicationGroupWithApplicationsParams, len(mmDeleteApplicationGroupWithApplications.callArgs))
+	copy(argCopy, mmDeleteApplicationGroupWithApplications.callArgs)
+
+	mmDeleteApplicationGroupWithApplications.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockDeleteApplicationGroupWithApplicationsDone returns true if the count of the DeleteApplicationGroupWithApplications invocations corresponds
+// the number of defined expectations
+func (m *AdminStorageMock) MinimockDeleteApplicationGroupWithApplicationsDone() bool {
+	if m.DeleteApplicationGroupWithApplicationsMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.DeleteApplicationGroupWithApplicationsMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.DeleteApplicationGroupWithApplicationsMock.invocationsDone()
+}
+
+// MinimockDeleteApplicationGroupWithApplicationsInspect logs each unmet expectation
+func (m *AdminStorageMock) MinimockDeleteApplicationGroupWithApplicationsInspect() {
+	for _, e := range m.DeleteApplicationGroupWithApplicationsMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to AdminStorageMock.DeleteApplicationGroupWithApplications at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterDeleteApplicationGroupWithApplicationsCounter := mm_atomic.LoadUint64(&m.afterDeleteApplicationGroupWithApplicationsCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.DeleteApplicationGroupWithApplicationsMock.defaultExpectation != nil && afterDeleteApplicationGroupWithApplicationsCounter < 1 {
+		if m.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to AdminStorageMock.DeleteApplicationGroupWithApplications at\n%s", m.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to AdminStorageMock.DeleteApplicationGroupWithApplications at\n%s with params: %#v", m.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.expectationOrigins.origin, *m.DeleteApplicationGroupWithApplicationsMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcDeleteApplicationGroupWithApplications != nil && afterDeleteApplicationGroupWithApplicationsCounter < 1 {
+		m.t.Errorf("Expected call to AdminStorageMock.DeleteApplicationGroupWithApplications at\n%s", m.funcDeleteApplicationGroupWithApplicationsOrigin)
+	}
+
+	if !m.DeleteApplicationGroupWithApplicationsMock.invocationsDone() && afterDeleteApplicationGroupWithApplicationsCounter > 0 {
+		m.t.Errorf("Expected %d calls to AdminStorageMock.DeleteApplicationGroupWithApplications at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.DeleteApplicationGroupWithApplicationsMock.expectedInvocations), m.DeleteApplicationGroupWithApplicationsMock.expectedInvocationsOrigin, afterDeleteApplicationGroupWithApplicationsCounter)
 	}
 }
 
@@ -11312,6 +11695,8 @@ func (m *AdminStorageMock) MinimockFinish() {
 
 			m.MinimockDeleteApplicationGroupInspect()
 
+			m.MinimockDeleteApplicationGroupWithApplicationsInspect()
+
 			m.MinimockDeleteApplicationProfileInspect()
 
 			m.MinimockDeleteIdentityProviderInspect()
@@ -11385,6 +11770,7 @@ func (m *AdminStorageMock) minimockDone() bool {
 		m.MinimockDecoupleIdentityDone() &&
 		m.MinimockDeleteApplicationDone() &&
 		m.MinimockDeleteApplicationGroupDone() &&
+		m.MinimockDeleteApplicationGroupWithApplicationsDone() &&
 		m.MinimockDeleteApplicationProfileDone() &&
 		m.MinimockDeleteIdentityProviderDone() &&
 		m.MinimockDeleteTenantDone() &&

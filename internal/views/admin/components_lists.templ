@@ -6,6 +6,8 @@ type RedirectListProps struct {
 	Default      string
 	Error        string
 	DefaultError string
+	// Hint replaces the default help text under the list, for lists that accept more than exact URLs.
+	Hint string
 }
 
 // RedirectList edits a whitelist of exact redirect URIs. The default is chosen with a radio button on the row,
@@ -41,8 +43,16 @@ templ RedirectList(props RedirectListProps) {
 		</ul>
 		@FieldError(props.Error)
 		@FieldError(props.DefaultError)
-		<p class="text-xs text-gray-500">Exact URLs only. The default is used when a client does not send a redirect URI. Plain http is only accepted for localhost.</p>
+		<p class="text-xs text-gray-500">{ redirectListHint(props) }</p>
 	</div>
+}
+
+// redirectListHint is the help text under a redirect list.
+func redirectListHint(props RedirectListProps) string {
+	if props.Hint != "" {
+		return props.Hint
+	}
+	return "Exact URLs only. The default is used when a client does not send a redirect URI. Plain http is only accepted for localhost."
 }
 
 // URLList edits a plain list of URLs under one form field name.

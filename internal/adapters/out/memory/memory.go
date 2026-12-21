@@ -1959,6 +1959,26 @@ func (s *Storage) DeleteApplicationGroup(ctx context.Context, tenantUUID uuid.UU
 	return nil
 }
 
+// DeleteApplicationGroupWithApplications removes a group by name and the applications bound to it.
+func (s *Storage) DeleteApplicationGroupWithApplications(ctx context.Context, tenantUUID uuid.UUID, groupName string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	key := fmt.Sprintf("%s|%s", tenantUUID.String(), groupName)
+	id, ok := s.groupNames[key]
+	if !ok {
+		return nil
+	}
+	for appID, a := range s.applications {
+		if a.GroupID == id && a.TenantID == tenantUUID {
+			delete(s.applications, appID)
+		}
+	}
+	delete(s.groupNames, key)
+	delete(s.groups, id)
+	return nil
+}
+
 // DeleteApplicationProfile removes a non-system profile that no application references.
 func (s *Storage) DeleteApplicationProfile(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID) error {
 	s.mu.Lock()

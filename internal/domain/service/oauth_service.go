@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1049,6 +1050,8 @@ type logoutTarget struct {
 	sessionID   string
 	subjectID   string
 	partitionID int64
+	// audiences are the clients the verified id_token_hint was issued to; empty when there is no usable hint.
+	audiences []string
 }
 
 // resolveLogoutTarget picks the session to end. A verified id_token_hint wins over the cookie session; its sid is
@@ -1072,6 +1075,7 @@ func (s *OAuthService) resolveLogoutTarget(cmd port.LogoutRequestCommand) logout
 	if err != nil {
 		return target
 	}
+	target.audiences = claimAudiences(claims["aud"])
 	sid, _ := claims["sid"].(string)
 	sub, _ := claims["sub"].(string)
 	if sid == "" || sub == "" {
@@ -1083,6 +1087,63 @@ func (s *OAuthService) resolveLogoutTarget(cmd port.LogoutRequestCommand) logout
 	target.sessionID = sid
 	target.subjectID = sub
 	return target
+}
+
+// claimAudiences reads the aud claim of a verified token, which is a string or a list of strings.
+func claimAudiences(raw any) []string {
+	switch aud := raw.(type) {
+	case string:
+		if aud != "" {
+			return []string{aud}
+		}
+	case []string:
+		return aud
+	case []any:
+		out := make([]string, 0, len(aud))
+		for _, item := range aud {
+			if str, ok := item.(string); ok && str != "" {
+				out = append(out, str)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+// logoutClientID names the client an end-session request is made for. The audience of the verified hint is trusted;
+// the client_id parameter is not, so when both are present they must agree, and a request they split on has no client.
+func logoutClientID(requested string, audiences []string) string {
+	switch {
+	case len(audiences) == 0:
+		return requested
+	case requested == "":
+		return audiences[0]
+	case slices.Contains(audiences, requested):
+		return requested
+	default:
+		return ""
+	}
+}
+
+// resolvePostLogoutURI returns the post_logout_redirect_uri when the client it is made for has registered it in its
+// group and the tenant allows it, and an empty string otherwise (the caller falls back to the tenant default). A
+// request that names no client, or one that is unknown or disabled, never gets to choose where the browser goes.
+func (s *OAuthService) resolvePostLogoutURI(ctx context.Context, tenant *model.Tenant, cmd port.LogoutRequestCommand, audiences []string) string {
+	if cmd.PostLogoutRedirectURI == "" {
+		return ""
+	}
+	var group *model.ApplicationGroup
+	if clientID := logoutClientID(cmd.ClientID, audiences); clientID != "" {
+		app, _, resolved, err := s.storage.GetApplicationByClientID(ctx, cmd.TenantID, clientID)
+		if err == nil && app != nil && app.IsEnabled && resolved != nil && resolved.IsEnabled {
+			group = resolved
+		}
+	}
+	if err := s.validator.ValidatePostLogoutRedirect(ctx, tenant, group, cmd.PostLogoutRedirectURI); err != nil {
+		slog.Error("ProcessLogoutRequest: post_logout_redirect_uri is not accepted", "uri", cmd.PostLogoutRedirectURI, "err", err)
+		return ""
+	}
+	return cmd.PostLogoutRedirectURI
 }
 
 // ProcessLogoutRequest completely orchestrates specification-driven OIDC Single Sign-Out workflows,
@@ -1157,15 +1218,7 @@ func (s *OAuthService) ProcessLogoutRequest(ctx context.Context, cmd port.Logout
 	}
 
 	// 3. Calculate spec-compliant post-logout landing target destination URI
-	targetURL := cmd.PostLogoutRedirectURI
-
-	if targetURL != "" {
-		if err := s.validator.ValidateRedirect(ctx, tenant, nil, targetURL); err != nil {
-			slog.Error("ProcessLogoutRequest: post_logout_redirect_uri is not white-listed", "uri", targetURL, "err", err)
-			targetURL = ""
-		}
-	}
-
+	targetURL := s.resolvePostLogoutURI(ctx, tenant, cmd, target.audiences)
 	if targetURL == "" {
 		targetURL = tenant.Config.DefaultRedirectURI
 	}

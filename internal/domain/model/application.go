@@ -76,6 +76,12 @@ type ApplicationGroup struct {
 	UpdatedAt              time.Time   `json:"updated_at"`
 }
 
+// ConsoleGroupName is the name of the group the administrative console of a tenant registers its client in. It is
+// keyed by the tenant id, not the domain, because a domain can be changed.
+func ConsoleGroupName(tenantID uuid.UUID) string {
+	return ConsoleGroupPrefix + tenantID.String()
+}
+
 // Application represents the lightweight credential layer mapping an execution instance back to its rules.
 type Application struct {
 	ID               uuid.UUID `json:"id"`

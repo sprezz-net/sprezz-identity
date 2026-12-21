@@ -3141,6 +3141,32 @@ func (s *PostgresStorage) DeleteApplicationGroup(ctx context.Context, tenantUUID
 	return nil
 }
 
+// DeleteApplicationGroupWithApplications removes a group by name and every application bound to it in one
+// transaction, whatever the system flag of the group. A group that does not exist is not an error.
+func (s *PostgresStorage) DeleteApplicationGroupWithApplications(ctx context.Context, tenantUUID uuid.UUID, groupName string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: failed to initiate group removal transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	txQueries := s.queries.WithTx(tx)
+	if err := txQueries.DeleteApplicationsOfGroupByName(ctx, sqlcdb.DeleteApplicationsOfGroupByNameParams{
+		TenantUuid: toPGUUID(tenantUUID), GroupName: groupName,
+	}); err != nil {
+		return fmt.Errorf("storage: failed to remove the applications of group %s: %w", groupName, err)
+	}
+	if err := txQueries.DeleteApplicationGroupByName(ctx, sqlcdb.DeleteApplicationGroupByNameParams{
+		TenantUuid: toPGUUID(tenantUUID), GroupName: groupName,
+	}); err != nil {
+		return fmt.Errorf("storage: failed to remove group %s: %w", groupName, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("storage: failed to commit group removal: %w", err)
+	}
+	return nil
+}
+
 // DeleteApplicationProfile removes a non-system profile with the same in-use protection as groups.
 func (s *PostgresStorage) DeleteApplicationProfile(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID) error {
 	rows, err := s.queries.DeleteApplicationProfile(ctx, sqlcdb.DeleteApplicationProfileParams{TenantUuid: toPGUUID(tenantUUID), ID: toPGUUID(id)})

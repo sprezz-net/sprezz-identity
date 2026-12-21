@@ -6,6 +6,9 @@ import (
 	"testing"
 
 	"sprezz-identity/internal/domain/model"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOAuthValidatorService_ValidateRedirect(t *testing.T) {
@@ -471,4 +474,42 @@ func TestOAuthValidatorService_ValidateState(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The console of a tenant registers (and signs in, and signs out) through the administrative tenant: its own URIs pass
+// there, and the URIs of another tenant's console do not, because the exact match is against the group of the client.
+func TestConsoleGroup_ARedirectIsAcceptedOnlyForTheTenantItBelongsTo(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	w.createTenant(t, "globex.example.com")
+	group, err := w.consoleGroup(t, acme)
+	require.NoError(t, err)
+	adminTenant, err := w.storage.ResolveTenantByUUID(context.Background(), w.admin.ID)
+	require.NoError(t, err)
+	validator := NewOAuthValidatorService(nil)
+	ctx := context.Background()
+
+	assert.NoError(t, validator.ValidateRedirect(ctx, adminTenant, group, "https://acme.example.com/oauth/federation/callback"))
+	assert.ErrorIs(t, validator.ValidateRedirect(ctx, adminTenant, group, "https://globex.example.com/oauth/federation/callback"), ErrClientRedirectNotAllowed,
+		"the callback of another tenant passes the ceiling but is not in this group")
+	assert.ErrorIs(t, validator.ValidateRedirect(ctx, adminTenant, group, "https://evil.example.org/oauth/federation/callback"), ErrClientRedirectNotAllowed)
+
+	assert.NoError(t, validator.ValidatePostLogoutRedirect(ctx, adminTenant, group, "https://acme.example.com/admin"))
+	assert.ErrorIs(t, validator.ValidatePostLogoutRedirect(ctx, adminTenant, group, "https://globex.example.com/admin"), ErrPostLogoutRedirectNotAllowed)
+	assert.ErrorIs(t, validator.ValidatePostLogoutRedirect(ctx, adminTenant, nil, "https://acme.example.com/admin"), ErrPostLogoutRedirectNotAllowed,
+		"an unknown client has no registered URIs")
+}
+
+// The group is the real check: a URI that matches the ceiling patterns but is not registered in the group is refused.
+func TestConsoleGroup_TheCeilingAloneIsNotEnough(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	group, err := w.consoleGroup(t, acme)
+	require.NoError(t, err)
+	adminTenant, err := w.storage.ResolveTenantByUUID(context.Background(), w.admin.ID)
+	require.NoError(t, err)
+
+	err = NewOAuthValidatorService(nil).ValidatePostLogoutRedirect(context.Background(), adminTenant, group, "https://acme.example.com/other/admin")
+
+	assert.ErrorIs(t, err, ErrPostLogoutRedirectNotAllowed)
 }

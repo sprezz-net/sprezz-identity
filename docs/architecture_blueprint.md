@@ -249,11 +249,11 @@ sequenceDiagram
 
     critical When ClientID is unprovisioned
         LocalCore->>LocalCore: Mint Software Statement JWT (aud = Tenant A Central URL)
-        Note over LocalCore: SoftwareID = sprezz_admin_ui_profile | sprezz_local_admin_group
+        Note over LocalCore: SoftwareID = sprezz_admin_ui_profile | sprezz_admin_console_<tenant id>
         LocalCore->>LocalCore: Sign JWT with Tenant Keys via Crypto Port
         LocalCore->>CentralIDP: POST /oauth/register (Dynamic Payload + Software Statement)
         Note over CentralIDP: Validates cryptographic signature & audience against Tenant Keys
-        Note over CentralIDP: Maps client to 'sprezz_local_admin_group' (allows username-password)
+        Note over CentralIDP: Maps client to the group of this tenant's console (allows username-password)
         CentralIDP-->>LocalCore: Return unique ClientID (dyn_...) & ClientSecret
         LocalCore->>LocalCore: Persist client metadata to local identity_provider configs
     end
@@ -266,7 +266,7 @@ sequenceDiagram
     Admin->>CentralIDP: GET /oauth/authorize?client_id=dyn_...&state=STATE&...
 
     Note over CentralIDP,CentralCore: [4. Central Authentication on Tenant A]
-    CentralIDP->>CentralIDP: Resolve Client (dyn_...) group -> sprezz_local_admin_group
+    CentralIDP->>CentralIDP: Resolve Client (dyn_...) group -> sprezz_admin_console_<tenant id>
     Note over CentralIDP: Group whitelists strictly 'username-password' (no OIDC buttons -> no loops!)
     CentralIDP->>Admin: 302 Redirect to /login?tx=INTERACTION_ID
     Admin->>CentralIDP: GET /login?tx=INTERACTION_ID
@@ -436,7 +436,9 @@ The validation engine processes inbound `software_statement` JSON Web Tokens (JW
 
 - **Issuer (`iss`):** The canonical base URL or domain identifier of the signing tenant authority.
 - **Cryptographic Verification:** Validated dynamically by fetching the live, active public JSON Web Key Set (JWKS) belonging to the target tenant using the key ID (`kid`) in the statement header (supporting `ES256`, `RS256`, and `EdDSA`).
-- **Administrative Cross-Tenant Loops:** When a local tenant initiates administrative logon, it mints a software statement targeting the admin tenant (`centralAdminIssuer`) with `software_id = "sprezz_admin_ui_profile;sprezz_local_admin_group"`. The admin tenant validates this assertion against its own standard JWKS keyset and provisions the local admin client instance into the administrative control context.
+- **Administrative Cross-Tenant Loops:** When a local tenant initiates administrative logon, it mints a software statement targeting the admin tenant (`centralAdminIssuer`) with `software_id = "sprezz_admin_ui_profile;sprezz_admin_console_<tenant id>"`. The admin tenant validates this assertion against its own standard JWKS keyset and registers the console client in that group.
+- **One group per console:** creating a tenant also creates `sprezz_admin_console_<tenant id>` in the admin tenant. It is a copy of `sprezz_local_admin_group` (scopes, sign-in methods) holding only the exact URIs of that tenant's console: the federation callback, `/admin` as post-logout URI, and `/admin/logout` as front-channel logout URI. The name uses the tenant id, not the domain, so a domain change only rewrites the URIs. Deleting the tenant deletes the group and its client in the same step. A tenant without such a group cannot register its console: the registration fails and names the missing group.
+- **Ceiling and exact match:** the admin tenant's redirect whitelist holds its own console URIs and three patterns (`<scheme>://*/oauth/federation/callback`, `<scheme>://*/admin`, `<scheme>://*/admin/logout`), so the list does not grow with every tenant. The patterns are only a ceiling. A URI must also match an entry of the client's own group exactly, and groups never hold wildcards.
 - **Standard Integration Loops:** Any tenant can configure public or authenticated software statement anchors (`profile_name;group_name`), allowing clients to dynamically onboard jailed within that specific tenant's security boundary.
 
 ```mermaid
@@ -637,6 +639,7 @@ Sprezz Identity implements OIDC Front-Channel Logout 1.0 to clear browser cookie
 - **The Partition-Scoped Session Cookie:** In alignment with Section 8.3.1, the active SSO session details are isolated within a single first-party cookie namespaced by the partition (e.g., `spz_session_default` or `spz_session_sprezz_admin`). This cookie securely encapsulates states via explicit protocol value prefixes.
 - **The "sid" Session Claim:** Issued ID Tokens contain a unique, stable `"sid"` (Session ID) claim populated directly from the underlying session tracking database row. This links the client's token directly to the active login browser session, making back-channel session trackability possible.
 - **The Iframe Rendering Flow:** Upon receiving a valid GET request at `/oauth/logout`, the HttpAdapter clears the respective partition-scoped cookie and queries the usecase for front-channel logout URLs. If present, it serves `views.Logout`, rendering a hidden `<iframe>` targeting each client's registered `front_channel_logout_uri`.
+- **Where the browser goes afterwards:** `post_logout_redirect_uri` is honoured only for a known client, and only when the URI is an exact entry of that client's group (`post_logout_redirect_uris`) and also passes the tenant's redirect whitelist, which may use wildcards. The client is the audience of the verified `id_token_hint`; a `client_id` parameter may name it when there is no usable hint, but if both are present they must agree. A request without a client, with an unknown or disabled one, or with a URI the client did not register is not refused: the browser goes to the tenant's default redirect URI, or the login page when there is none. The sign-out itself always happens.
 - **Robust Redirection Timeout:** To guarantee browser navigation, the template implements a dual-timer scheme: an unconditional 2-second safety timeout coupled to a faster `window.onload` callback, ensuring a reliable user redirect to the validated `post_logout_redirect_uri` even if client endpoints are slow or offline.
 
 ### 7.2 OIDC Back-Channel Logout 1.0

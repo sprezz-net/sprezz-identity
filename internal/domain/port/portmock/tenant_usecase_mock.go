@@ -35,6 +35,13 @@ type TenantUseCaseMock struct {
 	beforeDeleteTenantCounter uint64
 	DeleteTenantMock          mTenantUseCaseMockDeleteTenant
 
+	funcFollowDomainChange          func(ctx context.Context, tenant model.Tenant) (err error)
+	funcFollowDomainChangeOrigin    string
+	inspectFuncFollowDomainChange   func(ctx context.Context, tenant model.Tenant)
+	afterFollowDomainChangeCounter  uint64
+	beforeFollowDomainChangeCounter uint64
+	FollowDomainChangeMock          mTenantUseCaseMockFollowDomainChange
+
 	funcResolveTenantContext          func(ctx context.Context, host string) (tp1 *model.Tenant, err error)
 	funcResolveTenantContextOrigin    string
 	inspectFuncResolveTenantContext   func(ctx context.Context, host string)
@@ -70,6 +77,9 @@ func NewTenantUseCaseMock(t minimock.Tester) *TenantUseCaseMock {
 
 	m.DeleteTenantMock = mTenantUseCaseMockDeleteTenant{mock: m}
 	m.DeleteTenantMock.callArgs = []*TenantUseCaseMockDeleteTenantParams{}
+
+	m.FollowDomainChangeMock = mTenantUseCaseMockFollowDomainChange{mock: m}
+	m.FollowDomainChangeMock.callArgs = []*TenantUseCaseMockFollowDomainChangeParams{}
 
 	m.ResolveTenantContextMock = mTenantUseCaseMockResolveTenantContext{mock: m}
 	m.ResolveTenantContextMock.callArgs = []*TenantUseCaseMockResolveTenantContextParams{}
@@ -767,6 +777,348 @@ func (m *TenantUseCaseMock) MinimockDeleteTenantInspect() {
 	if !m.DeleteTenantMock.invocationsDone() && afterDeleteTenantCounter > 0 {
 		m.t.Errorf("Expected %d calls to TenantUseCaseMock.DeleteTenant at\n%s but found %d calls",
 			mm_atomic.LoadUint64(&m.DeleteTenantMock.expectedInvocations), m.DeleteTenantMock.expectedInvocationsOrigin, afterDeleteTenantCounter)
+	}
+}
+
+type mTenantUseCaseMockFollowDomainChange struct {
+	optional           bool
+	mock               *TenantUseCaseMock
+	defaultExpectation *TenantUseCaseMockFollowDomainChangeExpectation
+	expectations       []*TenantUseCaseMockFollowDomainChangeExpectation
+
+	callArgs []*TenantUseCaseMockFollowDomainChangeParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// TenantUseCaseMockFollowDomainChangeExpectation specifies expectation struct of the TenantUseCase.FollowDomainChange
+type TenantUseCaseMockFollowDomainChangeExpectation struct {
+	mock               *TenantUseCaseMock
+	params             *TenantUseCaseMockFollowDomainChangeParams
+	paramPtrs          *TenantUseCaseMockFollowDomainChangeParamPtrs
+	expectationOrigins TenantUseCaseMockFollowDomainChangeExpectationOrigins
+	results            *TenantUseCaseMockFollowDomainChangeResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// TenantUseCaseMockFollowDomainChangeParams contains parameters of the TenantUseCase.FollowDomainChange
+type TenantUseCaseMockFollowDomainChangeParams struct {
+	ctx    context.Context
+	tenant model.Tenant
+}
+
+// TenantUseCaseMockFollowDomainChangeParamPtrs contains pointers to parameters of the TenantUseCase.FollowDomainChange
+type TenantUseCaseMockFollowDomainChangeParamPtrs struct {
+	ctx    *context.Context
+	tenant *model.Tenant
+}
+
+// TenantUseCaseMockFollowDomainChangeResults contains results of the TenantUseCase.FollowDomainChange
+type TenantUseCaseMockFollowDomainChangeResults struct {
+	err error
+}
+
+// TenantUseCaseMockFollowDomainChangeOrigins contains origins of expectations of the TenantUseCase.FollowDomainChange
+type TenantUseCaseMockFollowDomainChangeExpectationOrigins struct {
+	origin       string
+	originCtx    string
+	originTenant string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Optional() *mTenantUseCaseMockFollowDomainChange {
+	mmFollowDomainChange.optional = true
+	return mmFollowDomainChange
+}
+
+// Expect sets up expected params for TenantUseCase.FollowDomainChange
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Expect(ctx context.Context, tenant model.Tenant) *mTenantUseCaseMockFollowDomainChange {
+	if mmFollowDomainChange.mock.funcFollowDomainChange != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Set")
+	}
+
+	if mmFollowDomainChange.defaultExpectation == nil {
+		mmFollowDomainChange.defaultExpectation = &TenantUseCaseMockFollowDomainChangeExpectation{}
+	}
+
+	if mmFollowDomainChange.defaultExpectation.paramPtrs != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by ExpectParams functions")
+	}
+
+	mmFollowDomainChange.defaultExpectation.params = &TenantUseCaseMockFollowDomainChangeParams{ctx, tenant}
+	mmFollowDomainChange.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmFollowDomainChange.expectations {
+		if minimock.Equal(e.params, mmFollowDomainChange.defaultExpectation.params) {
+			mmFollowDomainChange.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmFollowDomainChange.defaultExpectation.params)
+		}
+	}
+
+	return mmFollowDomainChange
+}
+
+// ExpectCtxParam1 sets up expected param ctx for TenantUseCase.FollowDomainChange
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) ExpectCtxParam1(ctx context.Context) *mTenantUseCaseMockFollowDomainChange {
+	if mmFollowDomainChange.mock.funcFollowDomainChange != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Set")
+	}
+
+	if mmFollowDomainChange.defaultExpectation == nil {
+		mmFollowDomainChange.defaultExpectation = &TenantUseCaseMockFollowDomainChangeExpectation{}
+	}
+
+	if mmFollowDomainChange.defaultExpectation.params != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Expect")
+	}
+
+	if mmFollowDomainChange.defaultExpectation.paramPtrs == nil {
+		mmFollowDomainChange.defaultExpectation.paramPtrs = &TenantUseCaseMockFollowDomainChangeParamPtrs{}
+	}
+	mmFollowDomainChange.defaultExpectation.paramPtrs.ctx = &ctx
+	mmFollowDomainChange.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmFollowDomainChange
+}
+
+// ExpectTenantParam2 sets up expected param tenant for TenantUseCase.FollowDomainChange
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) ExpectTenantParam2(tenant model.Tenant) *mTenantUseCaseMockFollowDomainChange {
+	if mmFollowDomainChange.mock.funcFollowDomainChange != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Set")
+	}
+
+	if mmFollowDomainChange.defaultExpectation == nil {
+		mmFollowDomainChange.defaultExpectation = &TenantUseCaseMockFollowDomainChangeExpectation{}
+	}
+
+	if mmFollowDomainChange.defaultExpectation.params != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Expect")
+	}
+
+	if mmFollowDomainChange.defaultExpectation.paramPtrs == nil {
+		mmFollowDomainChange.defaultExpectation.paramPtrs = &TenantUseCaseMockFollowDomainChangeParamPtrs{}
+	}
+	mmFollowDomainChange.defaultExpectation.paramPtrs.tenant = &tenant
+	mmFollowDomainChange.defaultExpectation.expectationOrigins.originTenant = minimock.CallerInfo(1)
+
+	return mmFollowDomainChange
+}
+
+// Inspect accepts an inspector function that has same arguments as the TenantUseCase.FollowDomainChange
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Inspect(f func(ctx context.Context, tenant model.Tenant)) *mTenantUseCaseMockFollowDomainChange {
+	if mmFollowDomainChange.mock.inspectFuncFollowDomainChange != nil {
+		mmFollowDomainChange.mock.t.Fatalf("Inspect function is already set for TenantUseCaseMock.FollowDomainChange")
+	}
+
+	mmFollowDomainChange.mock.inspectFuncFollowDomainChange = f
+
+	return mmFollowDomainChange
+}
+
+// Return sets up results that will be returned by TenantUseCase.FollowDomainChange
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Return(err error) *TenantUseCaseMock {
+	if mmFollowDomainChange.mock.funcFollowDomainChange != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Set")
+	}
+
+	if mmFollowDomainChange.defaultExpectation == nil {
+		mmFollowDomainChange.defaultExpectation = &TenantUseCaseMockFollowDomainChangeExpectation{mock: mmFollowDomainChange.mock}
+	}
+	mmFollowDomainChange.defaultExpectation.results = &TenantUseCaseMockFollowDomainChangeResults{err}
+	mmFollowDomainChange.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmFollowDomainChange.mock
+}
+
+// Set uses given function f to mock the TenantUseCase.FollowDomainChange method
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Set(f func(ctx context.Context, tenant model.Tenant) (err error)) *TenantUseCaseMock {
+	if mmFollowDomainChange.defaultExpectation != nil {
+		mmFollowDomainChange.mock.t.Fatalf("Default expectation is already set for the TenantUseCase.FollowDomainChange method")
+	}
+
+	if len(mmFollowDomainChange.expectations) > 0 {
+		mmFollowDomainChange.mock.t.Fatalf("Some expectations are already set for the TenantUseCase.FollowDomainChange method")
+	}
+
+	mmFollowDomainChange.mock.funcFollowDomainChange = f
+	mmFollowDomainChange.mock.funcFollowDomainChangeOrigin = minimock.CallerInfo(1)
+	return mmFollowDomainChange.mock
+}
+
+// When sets expectation for the TenantUseCase.FollowDomainChange which will trigger the result defined by the following
+// Then helper
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) When(ctx context.Context, tenant model.Tenant) *TenantUseCaseMockFollowDomainChangeExpectation {
+	if mmFollowDomainChange.mock.funcFollowDomainChange != nil {
+		mmFollowDomainChange.mock.t.Fatalf("TenantUseCaseMock.FollowDomainChange mock is already set by Set")
+	}
+
+	expectation := &TenantUseCaseMockFollowDomainChangeExpectation{
+		mock:               mmFollowDomainChange.mock,
+		params:             &TenantUseCaseMockFollowDomainChangeParams{ctx, tenant},
+		expectationOrigins: TenantUseCaseMockFollowDomainChangeExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmFollowDomainChange.expectations = append(mmFollowDomainChange.expectations, expectation)
+	return expectation
+}
+
+// Then sets up TenantUseCase.FollowDomainChange return parameters for the expectation previously defined by the When method
+func (e *TenantUseCaseMockFollowDomainChangeExpectation) Then(err error) *TenantUseCaseMock {
+	e.results = &TenantUseCaseMockFollowDomainChangeResults{err}
+	return e.mock
+}
+
+// Times sets number of times TenantUseCase.FollowDomainChange should be invoked
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Times(n uint64) *mTenantUseCaseMockFollowDomainChange {
+	if n == 0 {
+		mmFollowDomainChange.mock.t.Fatalf("Times of TenantUseCaseMock.FollowDomainChange mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmFollowDomainChange.expectedInvocations, n)
+	mmFollowDomainChange.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmFollowDomainChange
+}
+
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) invocationsDone() bool {
+	if len(mmFollowDomainChange.expectations) == 0 && mmFollowDomainChange.defaultExpectation == nil && mmFollowDomainChange.mock.funcFollowDomainChange == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmFollowDomainChange.mock.afterFollowDomainChangeCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmFollowDomainChange.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// FollowDomainChange implements mm_port.TenantUseCase
+func (mmFollowDomainChange *TenantUseCaseMock) FollowDomainChange(ctx context.Context, tenant model.Tenant) (err error) {
+	mm_atomic.AddUint64(&mmFollowDomainChange.beforeFollowDomainChangeCounter, 1)
+	defer mm_atomic.AddUint64(&mmFollowDomainChange.afterFollowDomainChangeCounter, 1)
+
+	mmFollowDomainChange.t.Helper()
+
+	if mmFollowDomainChange.inspectFuncFollowDomainChange != nil {
+		mmFollowDomainChange.inspectFuncFollowDomainChange(ctx, tenant)
+	}
+
+	mm_params := TenantUseCaseMockFollowDomainChangeParams{ctx, tenant}
+
+	// Record call args
+	mmFollowDomainChange.FollowDomainChangeMock.mutex.Lock()
+	mmFollowDomainChange.FollowDomainChangeMock.callArgs = append(mmFollowDomainChange.FollowDomainChangeMock.callArgs, &mm_params)
+	mmFollowDomainChange.FollowDomainChangeMock.mutex.Unlock()
+
+	for _, e := range mmFollowDomainChange.FollowDomainChangeMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.err
+		}
+	}
+
+	if mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.Counter, 1)
+		mm_want := mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.params
+		mm_want_ptrs := mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.paramPtrs
+
+		mm_got := TenantUseCaseMockFollowDomainChangeParams{ctx, tenant}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmFollowDomainChange.t.Errorf("TenantUseCaseMock.FollowDomainChange got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+			if mm_want_ptrs.tenant != nil && !minimock.Equal(*mm_want_ptrs.tenant, mm_got.tenant) {
+				mmFollowDomainChange.t.Errorf("TenantUseCaseMock.FollowDomainChange got unexpected parameter tenant, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.expectationOrigins.originTenant, *mm_want_ptrs.tenant, mm_got.tenant, minimock.Diff(*mm_want_ptrs.tenant, mm_got.tenant))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmFollowDomainChange.t.Errorf("TenantUseCaseMock.FollowDomainChange got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmFollowDomainChange.FollowDomainChangeMock.defaultExpectation.results
+		if mm_results == nil {
+			mmFollowDomainChange.t.Fatal("No results are set for the TenantUseCaseMock.FollowDomainChange")
+		}
+		return (*mm_results).err
+	}
+	if mmFollowDomainChange.funcFollowDomainChange != nil {
+		return mmFollowDomainChange.funcFollowDomainChange(ctx, tenant)
+	}
+	mmFollowDomainChange.t.Fatalf("Unexpected call to TenantUseCaseMock.FollowDomainChange. %v %v", ctx, tenant)
+	return
+}
+
+// FollowDomainChangeAfterCounter returns a count of finished TenantUseCaseMock.FollowDomainChange invocations
+func (mmFollowDomainChange *TenantUseCaseMock) FollowDomainChangeAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmFollowDomainChange.afterFollowDomainChangeCounter)
+}
+
+// FollowDomainChangeBeforeCounter returns a count of TenantUseCaseMock.FollowDomainChange invocations
+func (mmFollowDomainChange *TenantUseCaseMock) FollowDomainChangeBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmFollowDomainChange.beforeFollowDomainChangeCounter)
+}
+
+// Calls returns a list of arguments used in each call to TenantUseCaseMock.FollowDomainChange.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmFollowDomainChange *mTenantUseCaseMockFollowDomainChange) Calls() []*TenantUseCaseMockFollowDomainChangeParams {
+	mmFollowDomainChange.mutex.RLock()
+
+	argCopy := make([]*TenantUseCaseMockFollowDomainChangeParams, len(mmFollowDomainChange.callArgs))
+	copy(argCopy, mmFollowDomainChange.callArgs)
+
+	mmFollowDomainChange.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockFollowDomainChangeDone returns true if the count of the FollowDomainChange invocations corresponds
+// the number of defined expectations
+func (m *TenantUseCaseMock) MinimockFollowDomainChangeDone() bool {
+	if m.FollowDomainChangeMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.FollowDomainChangeMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.FollowDomainChangeMock.invocationsDone()
+}
+
+// MinimockFollowDomainChangeInspect logs each unmet expectation
+func (m *TenantUseCaseMock) MinimockFollowDomainChangeInspect() {
+	for _, e := range m.FollowDomainChangeMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to TenantUseCaseMock.FollowDomainChange at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterFollowDomainChangeCounter := mm_atomic.LoadUint64(&m.afterFollowDomainChangeCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.FollowDomainChangeMock.defaultExpectation != nil && afterFollowDomainChangeCounter < 1 {
+		if m.FollowDomainChangeMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to TenantUseCaseMock.FollowDomainChange at\n%s", m.FollowDomainChangeMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to TenantUseCaseMock.FollowDomainChange at\n%s with params: %#v", m.FollowDomainChangeMock.defaultExpectation.expectationOrigins.origin, *m.FollowDomainChangeMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcFollowDomainChange != nil && afterFollowDomainChangeCounter < 1 {
+		m.t.Errorf("Expected call to TenantUseCaseMock.FollowDomainChange at\n%s", m.funcFollowDomainChangeOrigin)
+	}
+
+	if !m.FollowDomainChangeMock.invocationsDone() && afterFollowDomainChangeCounter > 0 {
+		m.t.Errorf("Expected %d calls to TenantUseCaseMock.FollowDomainChange at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.FollowDomainChangeMock.expectedInvocations), m.FollowDomainChangeMock.expectedInvocationsOrigin, afterFollowDomainChangeCounter)
 	}
 }
 
@@ -1931,6 +2283,8 @@ func (m *TenantUseCaseMock) MinimockFinish() {
 
 			m.MinimockDeleteTenantInspect()
 
+			m.MinimockFollowDomainChangeInspect()
+
 			m.MinimockResolveTenantContextInspect()
 
 			m.MinimockToggleSignupInspect()
@@ -1961,6 +2315,7 @@ func (m *TenantUseCaseMock) minimockDone() bool {
 	return done &&
 		m.MinimockCreateTenantDone() &&
 		m.MinimockDeleteTenantDone() &&
+		m.MinimockFollowDomainChangeDone() &&
 		m.MinimockResolveTenantContextDone() &&
 		m.MinimockToggleSignupDone() &&
 		m.MinimockUpdateTenantDone()
