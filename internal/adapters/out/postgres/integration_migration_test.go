@@ -49,3 +49,40 @@ func TestIntegration_Migration00029FlagsExistingBootstrapRows(t *testing.T) {
 		"customer objects stay unflagged")
 	assert.Equal(t, []string{"customer-group"}, flagged(`SELECT group_name FROM application_groups WHERE NOT is_system`))
 }
+
+// Installations that already ran two nodes against a fresh tenant hold two active keys of an algorithm. Migration 00035
+// keeps the newest as the signing key and demotes the rest, so the unique index can be created without losing a key.
+func TestIntegration_Migration00035DemotesDuplicateActiveKeysInsteadOfFailing(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 34))
+
+	_, err := pool.Exec(ctx, `INSERT INTO tenants (name, domain_name) VALUES ('T', 'dup.example.com')`)
+	require.NoError(t, err)
+	for i, kid := range []string{"rsa-old", "rsa-new"} {
+		_, err = pool.Exec(ctx, `INSERT INTO tenant_signing_keys (tenant_id, kid, algorithm, encrypted_private_key, public_jwk_json, nonce, is_active_signing, created_at)
+			SELECT id, $1, 'RS256', '\x00', '{}', '\x00', TRUE, NOW() + make_interval(secs => $2) FROM tenants WHERE domain_name = 'dup.example.com'`, kid, float64(i))
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
+
+	rows, err := pool.Query(ctx, `SELECT kid, is_active_signing, is_active_verification FROM tenant_signing_keys ORDER BY kid`)
+	require.NoError(t, err)
+	defer rows.Close()
+	type state struct{ signing, verifying bool }
+	got := map[string]state{}
+	for rows.Next() {
+		var kid string
+		var st state
+		require.NoError(t, rows.Scan(&kid, &st.signing, &st.verifying))
+		got[kid] = st
+	}
+	assert.Equal(t, state{signing: true, verifying: true}, got["rsa-new"], "the newest key keeps signing")
+	assert.Equal(t, state{signing: false, verifying: true}, got["rsa-old"], "the older one is demoted but still verifies")
+}

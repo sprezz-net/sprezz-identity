@@ -38,14 +38,7 @@ type tenantKeyring struct {
 
 type Storage interface {
 	port.CryptoStorage
-
-	GetActiveSigningKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error)
-	GetActiveVerificationKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error)
-	GetTenantDEK(ctx context.Context, tenantUUID uuid.UUID) (encryptedDEK []byte, nonce []byte, err error)
-	InsertSigningKey(ctx context.Context, tenantUUID uuid.UUID, key model.SigningKey, encryptedPrivateKey []byte, nonce []byte) (string, error)
-	InsertTenantDEK(ctx context.Context, tenantUUID uuid.UUID, encryptedDEK []byte, nonce []byte) error
 	ResolveTenantByDomain(ctx context.Context, domain string) (*model.Tenant, error)
-	RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID) error
 }
 
 type JWTSigner struct {
@@ -857,83 +850,138 @@ func (s *JWTSigner) RotateKeys(ctx context.Context, domain string) error {
 		return fmt.Errorf("tenant %s keyring not initialized", domain)
 	}
 
-	// 2. UNLOCKED I/O LOOP: Run all slow database and CPU-heavy cryptography work completely unlocked
+	// 2. UNLOCKED I/O: key generation and the database transaction run without holding the lock
 	tenantModel, err := s.storage.ResolveTenantByDomain(ctx, domain)
 	if err != nil {
 		return fmt.Errorf("resolve tenant by domain: %w", err)
 	}
-
-	encDEK, nonceDEK, err := s.storage.GetTenantDEK(ctx, tenantModel.ID)
+	rawDEK, err := s.tenantDEK(ctx, tenantModel.ID)
 	if err != nil {
-		return fmt.Errorf("get tenant DEK: %w", err)
+		return err
+	}
+	fresh, err := s.generateKeySet(domain, rawDEK)
+	if err != nil {
+		return fmt.Errorf("rotate keys: %w", err)
+	}
+	// Demoting the old keys and storing the new ones is one transaction: a failure leaves the tenant signing with the
+	// keys it had, never with none.
+	if err := s.storage.RotateSigningKeys(ctx, tenantModel.ID, fresh.records); err != nil {
+		return fmt.Errorf("rotate keys: %w", err)
+	}
+
+	// 3. FAST WRITE LOCK: an instant in-memory cache update
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range fresh.keys {
+		keyring.ActiveKids[k.alg] = k.kid
+		keyring.Keys[k.kid] = k.private
+		s.flatPublicKeys[k.kid] = k.public
+	}
+	keyring.JWKS = append(fresh.jwks(), keyring.JWKS...)
+	return nil
+}
+
+// tenantDEK returns the unwrapped data encryption key of a tenant, which must exist already.
+func (s *JWTSigner) tenantDEK(ctx context.Context, tenantID uuid.UUID) ([]byte, error) {
+	encDEK, nonceDEK, err := s.storage.GetTenantDEK(ctx, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("get tenant DEK: %w", err)
 	}
 	rawDEK, err := s.decryptDEK(encDEK, nonceDEK)
 	if err != nil {
-		return fmt.Errorf("decrypt tenant DEK: %w", err)
+		return nil, fmt.Errorf("decrypt tenant DEK: %w", err)
 	}
+	return rawDEK, nil
+}
 
-	newRSKey, err := rsa.GenerateKey(rand.Reader, 2048)
+// generatedKey is one freshly generated key pair with everything needed to store it and to put it in the keyring.
+type generatedKey struct {
+	alg     model.SignatureAlgorithm
+	kid     string
+	private any
+	public  any
+	jwk     map[string]any
+}
+
+// keySet is the keys one generation step produces, in the form the keyring and the storage port need.
+type keySet struct {
+	keys    []generatedKey
+	records []model.SigningKey
+}
+
+// jwks returns the public JWKs of the set.
+func (k keySet) jwks() []map[string]any {
+	out := make([]map[string]any, 0, len(k.keys))
+	for _, key := range k.keys {
+		out = append(out, key.jwk)
+	}
+	return out
+}
+
+// generateKeySet creates the signing keys of a tenant, one per supported algorithm: the key IDs are derived from the
+// issuer and the clock, the private keys are wrapped with the tenant's DEK and the public parts are built as JWKs. It
+// is what both a tenant's first keys and every rotation use.
+func (s *JWTSigner) generateKeySet(issuer string, rawDEK []byte) (keySet, error) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		return fmt.Errorf("rotate keys: generate rsa key: %w", err)
+		return keySet{}, fmt.Errorf("generate rsa key: %w", err)
 	}
-
-	newECKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return fmt.Errorf("rotate keys: generate ecdsa key: %w", err)
+		return keySet{}, fmt.Errorf("generate ecdsa key: %w", err)
 	}
+	suffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
 
-	// Calculate unique rotatable Key IDs utilizing your custom clock port
-	nanoSuffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
-
-	rsaBase, err := s.tenantKeyID(domain, model.AlgRS256)
+	rsaKid, err := s.newKid(issuer, model.AlgRS256, suffix)
 	if err != nil {
-		return fmt.Errorf("failed to compute rsa key identifier: %w", err)
+		return keySet{}, err
 	}
-	rsaKid := rsaBase + nanoSuffix
-
-	ecBase, err := s.tenantKeyID(domain, model.AlgES256)
+	rsaJWK, err := s.buildRSAJWK(rsaKid, rsaKey)
 	if err != nil {
-		return fmt.Errorf("failed to compute ec key identifier: %w", err)
+		return keySet{}, err
 	}
-	ecKid := ecBase + nanoSuffix
-
-	rsaJwk, err := s.buildRSAJWK(rsaKid, newRSKey)
+	ecKid, err := s.newKid(issuer, model.AlgES256, suffix)
 	if err != nil {
-		return fmt.Errorf("rotate keys: build rsa jwk: %w", err)
+		return keySet{}, err
 	}
-
-	ecJwk := s.buildECJWK(ecKid, newECKey)
-
-	pkcs8Rsa, _ := x509.MarshalPKCS8PrivateKey(newRSKey)
-	pkcs8Ec, _ := x509.MarshalPKCS8PrivateKey(newECKey)
-
-	encRsa, nonceRsa, _ := s.encrypt(pkcs8Rsa, rawDEK)
-	encEc, nonceEc, _ := s.encrypt(pkcs8Ec, rawDEK)
-
-	// Execute database transaction writes completely unlocked
-	if err := s.storage.RotateSigningKeys(ctx, tenantModel.ID); err != nil {
-		return fmt.Errorf("rotate keys: demote active keys: %w", err)
+	set := keySet{keys: []generatedKey{
+		{alg: model.AlgRS256, kid: rsaKid, private: rsaKey, public: &rsaKey.PublicKey, jwk: rsaJWK},
+		{alg: model.AlgES256, kid: ecKid, private: ecKey, public: &ecKey.PublicKey, jwk: s.buildECJWK(ecKid, ecKey)},
+	}}
+	for _, k := range set.keys {
+		record, err := s.sealKey(k, rawDEK)
+		if err != nil {
+			return keySet{}, err
+		}
+		set.records = append(set.records, record)
 	}
+	return set, nil
+}
 
-	_, _ = s.storage.InsertSigningKey(ctx, tenantModel.ID, model.SigningKey{Kid: rsaKid, Algorithm: string(model.AlgRS256), PublicJWK: rsaJwk}, encRsa, nonceRsa)
-	_, _ = s.storage.InsertSigningKey(ctx, tenantModel.ID, model.SigningKey{Kid: ecKid, Algorithm: string(model.AlgES256), PublicJWK: ecJwk}, encEc, nonceEc)
+// newKid builds the key ID of an algorithm for an issuer.
+func (s *JWTSigner) newKid(issuer string, alg model.SignatureAlgorithm, suffix string) (string, error) {
+	base, err := s.tenantKeyID(issuer, alg)
+	if err != nil {
+		return "", fmt.Errorf("compute the %s key identifier: %w", alg, err)
+	}
+	return base + suffix, nil
+}
 
-	// 3. FAST WRITE LOCK: Secure a lock *only* at the end for an instant in-memory cache map update
-	s.mu.Lock()
-	keyring.ActiveKids[model.AlgRS256] = rsaKid
-	keyring.ActiveKids[model.AlgES256] = ecKid
-
-	keyring.Keys[rsaKid] = newRSKey
-	keyring.Keys[ecKid] = newECKey
-
-	keyring.JWKS = append([]map[string]any{rsaJwk, ecJwk}, keyring.JWKS...)
-
-	// Inject newly minted verification keys straight into the global high-performance look-up cache map
-	s.flatPublicKeys[rsaKid] = &newRSKey.PublicKey
-	s.flatPublicKeys[ecKid] = &newECKey.PublicKey
-	s.mu.Unlock()
-
-	return nil
+// sealKey wraps the private key with the tenant DEK and returns the record the storage port stores. Encryption errors
+// are returned: storing a key that was not wrapped would lose it.
+func (s *JWTSigner) sealKey(k generatedKey, rawDEK []byte) (model.SigningKey, error) {
+	pkcs8, err := x509.MarshalPKCS8PrivateKey(k.private)
+	if err != nil {
+		return model.SigningKey{}, fmt.Errorf("marshal the %s private key: %w", k.alg, err)
+	}
+	ciphertext, nonce, err := s.encrypt(pkcs8, rawDEK)
+	if err != nil {
+		return model.SigningKey{}, fmt.Errorf("encrypt the %s private key: %w", k.alg, err)
+	}
+	return model.SigningKey{
+		Kid: k.kid, Algorithm: string(k.alg), PublicJWK: k.jwk, IsActiveSigning: true,
+		RawEncryptedPrivateKey: ciphertext, CryptoNonce: nonce,
+	}, nil
 }
 
 func (s *JWTSigner) tenantIdentity(domain, scheme string) (string, string, error) {
@@ -1033,7 +1081,25 @@ func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issue
 	}
 
 	// 4. Fallback Bootstrap: Only execute generation if the DB cluster is completely fresh (Zero keys exist)
-	return s.bootstrapKeyring(ctx, tenant, issuer, tenantModel, rawDEK)
+	keyring, err = s.bootstrapKeyring(ctx, tenant, issuer, tenantModel, rawDEK)
+	if errors.Is(err, port.ErrSigningKeyConflict) {
+		// Another node created the keys of this tenant between our check and our insert: its keys are the ones in storage
+		// now, so use them and drop ours.
+		return s.loadStoredKeyring(ctx, tenant, tenantModel, rawDEK)
+	}
+	return keyring, err
+}
+
+// loadStoredKeyring builds the keyring of a tenant from the keys in storage.
+func (s *JWTSigner) loadStoredKeyring(ctx context.Context, tenant string, tenantModel *model.Tenant, rawDEK []byte) (*tenantKeyring, error) {
+	activeKeys, err := s.storage.GetActiveSigningKeys(ctx, tenantModel.ID)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: active signing keys fetch failed: %w", err)
+	}
+	if len(activeKeys) == 0 {
+		return nil, errors.New("crypto: the keys of the tenant were created by another node but cannot be read")
+	}
+	return s.loadKeyringFromDB(ctx, tenant, tenantModel, rawDEK, activeKeys)
 }
 
 func (s *JWTSigner) resolveOrCreateDEK(ctx context.Context, tenantModel *model.Tenant) ([]byte, error) {
@@ -1051,6 +1117,10 @@ func (s *JWTSigner) resolveOrCreateDEK(ctx context.Context, tenantModel *model.T
 		return nil, fmt.Errorf("encrypt tenant DEK: %w", err)
 	}
 	if err := s.storage.InsertTenantDEK(ctx, tenantModel.ID, encryptedDEK, nonce); err != nil {
+		if errors.Is(err, port.ErrTenantDEKExists) {
+			// Another node stored a key first. The signing keys in storage are wrapped with that one, not ours.
+			return s.tenantDEK(ctx, tenantModel.ID)
+		}
 		return nil, fmt.Errorf("insert tenant DEK: %w", err)
 	}
 	return rawDEK, nil
@@ -1066,72 +1136,34 @@ func (s *JWTSigner) bootstrapKeyring(ctx context.Context, tenant, issuer string,
 	}
 
 	// 2. UNLOCKED CRYPTO OPERATIONS: Generate keys without blocking other application threads
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	fresh, err := s.generateKeySet(issuer, rawDEK)
 	if err != nil {
-		return nil, fmt.Errorf("generate tenant rsa key: %w", err)
+		return nil, fmt.Errorf("generate tenant keys: %w", err)
 	}
-
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("generate tenant ecdsa key: %w", err)
-	}
-
-	nanoSuffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
-
-	rsaBase, err := s.tenantKeyID(issuer, model.AlgRS256)
-	if err != nil {
-		return nil, fmt.Errorf("failed to compute rsa key identifier: %w", err)
-	}
-	rsaKid := rsaBase + nanoSuffix
-
-	ecBase, err := s.tenantKeyID(issuer, model.AlgES256)
-	if err != nil {
-		return nil, fmt.Errorf("failed to compute ec key identifier: %w", err)
-	}
-	ecKid := ecBase + nanoSuffix
-
-	rsaJwk, err := s.buildRSAJWK(rsaKid, rsaKey)
-	if err != nil {
+	// All of the keys or none. When another node stored the keys of this tenant first, storage refuses ours with
+	// ErrSigningKeyConflict and the caller uses the stored ones.
+	if err := s.storage.InsertSigningKeys(ctx, tenantModel.ID, fresh.records); err != nil {
 		return nil, err
 	}
 
-	ecJwk := s.buildECJWK(ecKid, ecKey)
-
-	pkcs8Rsa, _ := x509.MarshalPKCS8PrivateKey(rsaKey)
-	pkcs8Ec, _ := x509.MarshalPKCS8PrivateKey(ecKey)
-
-	encRsa, nonceRsa, _ := s.encrypt(pkcs8Rsa, rawDEK)
-	encEc, nonceEc, _ := s.encrypt(pkcs8Ec, rawDEK)
-
-	_, err = s.storage.InsertSigningKey(ctx, tenantModel.ID, model.SigningKey{Kid: rsaKid, Algorithm: string(model.AlgRS256), PublicJWK: rsaJwk}, encRsa, nonceRsa)
-	if err != nil {
-		return nil, err
-	}
-	_, err = s.storage.InsertSigningKey(ctx, tenantModel.ID, model.SigningKey{Kid: ecKid, Algorithm: string(model.AlgES256), PublicJWK: ecJwk}, encEc, nonceEc)
-	if err != nil {
-		return nil, err
-	}
-
-	// 4. CHRONOLOGICAL LOCKING: Lock quickly at the end to save to cache map
+	// 3. CHRONOLOGICAL LOCKING: Lock quickly at the end to save to cache map
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	// Double check memory safety after acquiring write lock
 	if existing, exists := s.keyrings[tenant]; exists {
-		s.mu.Unlock()
 		return existing, nil
 	}
-
 	newKeyring := &tenantKeyring{
-		ActiveKids: map[model.SignatureAlgorithm]string{model.AlgRS256: rsaKid, model.AlgES256: ecKid},
-		Keys:       map[string]any{rsaKid: rsaKey, ecKid: ecKey},
-		JWKS:       []map[string]any{rsaJwk, ecJwk},
+		ActiveKids: map[model.SignatureAlgorithm]string{},
+		Keys:       map[string]any{},
+		JWKS:       fresh.jwks(),
+	}
+	for _, k := range fresh.keys {
+		newKeyring.ActiveKids[k.alg] = k.kid
+		newKeyring.Keys[k.kid] = k.private
+		s.flatPublicKeys[k.kid] = k.public
 	}
 	s.keyrings[tenant] = newKeyring
-
-	// Index verification vectors into the high-performance flat cache instantly
-	s.flatPublicKeys[rsaKid] = &rsaKey.PublicKey
-	s.flatPublicKeys[ecKid] = &ecKey.PublicKey
-
-	s.mu.Unlock() // Explicit release immediately
 	return newKeyring, nil
 }
 

@@ -61,15 +61,16 @@ ON CONFLICT (tenant_uuid) DO UPDATE SET
     dek_nonce = COALESCE(EXCLUDED.dek_nonce, tenants.dek_nonce)
 RETURNING id;
 
--- name: UpdateTenantDEK :exec
--- UpdateTenantDEK mutates the cryptographic Data Encryption Key (DEK) blobs
--- assigned to protect a tenant's field secrets.
+-- name: SetTenantDEKIfUnset :execrows
+-- SetTenantDEKIfUnset stores the Data Encryption Key (DEK) that protects a tenant's signing keys, only while the
+-- tenant has none. Nodes that start together all try; the first one wins and the others read its key.
 UPDATE tenants
 SET
     encrypted_dek = @encrypted_dek,
     dek_nonce = @dek_nonce,
     updated_at = NOW()
-WHERE tenant_uuid = @tenant_uuid::uuid;
+WHERE tenant_uuid = @tenant_uuid::uuid
+  AND (encrypted_dek IS NULL OR octet_length(encrypted_dek) = 0);
 
 -- name: UpdateTenantDefaultPartition :exec
 -- UpdateTenantDefaultPartition sets the default partition foreign key link column

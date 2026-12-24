@@ -194,30 +194,57 @@ func (m *handlerMockStorage) GetTenantDEK(ctx context.Context, tenantUUID uuid.U
 }
 
 func (m *handlerMockStorage) InsertTenantDEK(ctx context.Context, tenantUUID uuid.UUID, key, nonce []byte) error {
+	if len(m.deks[tenantUUID]) > 0 {
+		return port.ErrTenantDEKExists
+	}
 	m.deks[tenantUUID] = key
 	m.nonces[tenantUUID] = nonce
 	return nil
 }
 
 func (m *handlerMockStorage) GetActiveSigningKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
-	return m.keys[tenantUUID], nil
+	var active []model.SigningKey
+	for _, k := range m.keys[tenantUUID] {
+		if k.IsActiveSigning {
+			active = append(active, k)
+		}
+	}
+	return active, nil
 }
 
 func (m *handlerMockStorage) GetActiveVerificationKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
 	return m.keys[tenantUUID], nil
 }
 
-func (m *handlerMockStorage) InsertSigningKey(ctx context.Context, tenantUUID uuid.UUID, key model.SigningKey, encryptedPrivateKey, nonce []byte) (string, error) {
-	if key.Kid == "" {
-		key.Kid = uuid.New().String()
-	}
-	key.RawEncryptedPrivateKey = encryptedPrivateKey
-	key.CryptoNonce = nonce
-	m.keys[tenantUUID] = append(m.keys[tenantUUID], key)
-	return key.Kid, nil
+func (m *handlerMockStorage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	return m.add(tenantUUID, keys)
 }
 
-func (m *handlerMockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID) error {
-	m.keys[tenantUUID] = nil
+// RotateSigningKeys demotes the active keys, which stay as verification keys, and adds the new ones.
+func (m *handlerMockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	for i := range m.keys[tenantUUID] {
+		m.keys[tenantUUID][i].IsActiveSigning = false
+	}
+	return m.add(tenantUUID, keys)
+}
+
+// add refuses a second active key of an algorithm, as the database does, and stores nothing then.
+func (m *handlerMockStorage) add(tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	active := map[string]bool{}
+	for _, k := range m.keys[tenantUUID] {
+		if k.IsActiveSigning {
+			active[k.Algorithm] = true
+		}
+	}
+	for _, k := range keys {
+		if active[k.Algorithm] {
+			return port.ErrSigningKeyConflict
+		}
+		active[k.Algorithm] = true
+	}
+	for _, k := range keys {
+		k.IsActiveSigning = true
+		m.keys[tenantUUID] = append(m.keys[tenantUUID], k)
+	}
 	return nil
 }

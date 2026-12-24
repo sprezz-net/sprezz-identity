@@ -551,6 +551,9 @@ func (s *Storage) GetTenantDEK(ctx context.Context, tenantUUID uuid.UUID) ([]byt
 func (s *Storage) InsertTenantDEK(ctx context.Context, tenantUUID uuid.UUID, encryptedDEK, nonce []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.deks[tenantUUID]) > 0 {
+		return port.ErrTenantDEKExists
+	}
 	s.deks[tenantUUID] = encryptedDEK
 	s.nonces[tenantUUID] = nonce
 	return nil
@@ -559,29 +562,60 @@ func (s *Storage) InsertTenantDEK(ctx context.Context, tenantUUID uuid.UUID, enc
 func (s *Storage) GetActiveSigningKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.signingKeys[tenantUUID], nil
-}
-
-func (s *Storage) GetActiveVerificationKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
-	return s.GetActiveSigningKeys(ctx, tenantUUID)
-}
-
-func (s *Storage) InsertSigningKey(ctx context.Context, tenantUUID uuid.UUID, key model.SigningKey, encryptedPrivateKey, nonce []byte) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if key.Kid == "" {
-		key.Kid = uuid.New().String()
+	var active []model.SigningKey
+	for _, k := range s.signingKeys[tenantUUID] {
+		if k.IsActiveSigning {
+			active = append(active, k)
+		}
 	}
-	key.RawEncryptedPrivateKey = encryptedPrivateKey
-	key.CryptoNonce = nonce
-	s.signingKeys[tenantUUID] = append(s.signingKeys[tenantUUID], key)
-	return key.Kid, nil
+	return active, nil
 }
 
-func (s *Storage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID) error {
+// GetActiveVerificationKeys returns every stored key of the tenant, the demoted ones too: they still verify.
+func (s *Storage) GetActiveVerificationKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]model.SigningKey(nil), s.signingKeys[tenantUUID]...), nil
+}
+
+// InsertSigningKeys stores keys as the active keys of a tenant, all or none, and refuses a tenant that has an active
+// key of one of the algorithms already (the rule the database enforces with a unique index).
+func (s *Storage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.signingKeys[tenantUUID] = nil
+	return s.appendSigningKeys(tenantUUID, keys)
+}
+
+// RotateSigningKeys replaces the active keys of a tenant with keys. The previous ones stay as verification keys in the
+// store, so tokens they signed keep verifying.
+func (s *Storage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.signingKeys[tenantUUID] {
+		s.signingKeys[tenantUUID][i].IsActiveSigning = false
+	}
+	return s.appendSigningKeys(tenantUUID, keys)
+}
+
+// appendSigningKeys adds keys as active, unless that would give the tenant two active keys of an algorithm. The caller
+// holds the lock. Nothing is stored when any key is refused.
+func (s *Storage) appendSigningKeys(tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	active := map[string]bool{}
+	for _, k := range s.signingKeys[tenantUUID] {
+		if k.IsActiveSigning {
+			active[k.Algorithm] = true
+		}
+	}
+	for _, k := range keys {
+		if active[k.Algorithm] {
+			return port.ErrSigningKeyConflict
+		}
+		active[k.Algorithm] = true
+	}
+	for _, k := range keys {
+		k.IsActiveSigning = true
+		s.signingKeys[tenantUUID] = append(s.signingKeys[tenantUUID], k)
+	}
 	return nil
 }
 

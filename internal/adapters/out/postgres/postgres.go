@@ -967,13 +967,21 @@ func (s *PostgresStorage) GetTenantDEK(ctx context.Context, tenantUUID uuid.UUID
 	return row.EncryptedDek, row.DekNonce, nil
 }
 
-// InsertTenantDEK provisions the dynamic 32-byte key wrapper for an existing tenant record.
+// InsertTenantDEK provisions the 32-byte key wrapper of a tenant, only while it has none: the signing keys in storage
+// are encrypted with the first one stored, so a second node that generated its own must not replace it.
 func (s *PostgresStorage) InsertTenantDEK(ctx context.Context, tenantUUID uuid.UUID, encryptedDEK, nonce []byte) error {
-	return s.queries.UpdateTenantDEK(ctx, sqlcdb.UpdateTenantDEKParams{ // Swapped to sqlcdb.
+	rows, err := s.queries.SetTenantDEKIfUnset(ctx, sqlcdb.SetTenantDEKIfUnsetParams{
 		TenantUuid:   toPGUUID(tenantUUID),
 		EncryptedDek: encryptedDEK,
 		DekNonce:     nonce,
 	})
+	if err != nil {
+		return fmt.Errorf("storage: failed to store the tenant data encryption key: %w", err)
+	}
+	if rows == 0 {
+		return port.ErrTenantDEKExists
+	}
+	return nil
 }
 
 // GetActiveSigningKeys loads all private keys currently required to sign tokens.
@@ -997,6 +1005,7 @@ func (s *PostgresStorage) GetActiveSigningKeys(ctx context.Context, tenantUUID u
 		keys = append(keys, model.SigningKey{
 			Kid:                    row.Kid,
 			Algorithm:              row.Algorithm,
+			IsActiveSigning:        true,
 			PublicJWK:              jwk,
 			RawEncryptedPrivateKey: row.EncryptedPrivateKey,
 			CryptoNonce:            row.Nonce,
@@ -1029,34 +1038,78 @@ func (s *PostgresStorage) GetActiveVerificationKeys(ctx context.Context, tenantU
 	return keys, nil
 }
 
-// InsertSigningKey commits a key asset to the database, capturing the generated UUIDv7.
-func (s *PostgresStorage) InsertSigningKey(ctx context.Context, tenantUUID uuid.UUID, key model.SigningKey, encryptedPrivateKey, nonce []byte) (string, error) {
-	jwkBytes, err := json.Marshal(key.PublicJWK)
+// InsertSigningKeys stores keys as the active signing and verification keys of a tenant, all or none. A tenant that
+// already has an active signing key of one of the algorithms is refused with ErrSigningKeyConflict.
+func (s *PostgresStorage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return "", err
+		return fmt.Errorf("storage: failed to begin the signing key transaction: %w", err)
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 
-	// Insert the record. Postgres 18 automatically computes the UUIDv7 primary key.
-	generatedID, err := s.queries.InsertSigningKey(ctx, sqlcdb.InsertSigningKeyParams{ // Swapped to sqlcdb.
-		TenantUuid:           toPGUUID(tenantUUID),
-		Kid:                  key.Kid,
-		Algorithm:            key.Algorithm,
-		EncryptedPrivateKey:  encryptedPrivateKey,
-		PublicJwkJson:        string(jwkBytes),
-		Nonce:                nonce,
-		IsActiveSigning:      true,
-		IsActiveVerification: true,
-	})
-	if err != nil {
-		return "", err
+	if err := insertSigningKeys(ctx, s.queries.WithTx(tx), tenantUUID, keys); err != nil {
+		return err
 	}
-
-	return generatedID.String(), nil
+	if err := tx.Commit(ctx); err != nil {
+		return mapSigningKeyConflict(err)
+	}
+	return nil
 }
 
-// RotateSigningKeys demotes all active signing keys for the tenant to verification-only.
-func (s *PostgresStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID) error {
-	return s.queries.RotateSigningKeysTransaction(ctx, toPGUUID(tenantUUID))
+// RotateSigningKeys demotes the active signing keys of a tenant to verification-only and stores keys as the new active
+// ones, in one transaction. A failure leaves the tenant with the keys it had; a node that rotated at the same moment
+// wins, and this one gets ErrSigningKeyConflict.
+func (s *PostgresStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: failed to begin the key rotation transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	txQueries := s.queries.WithTx(tx)
+	if err := txQueries.RotateSigningKeysTransaction(ctx, toPGUUID(tenantUUID)); err != nil {
+		return fmt.Errorf("storage: failed to demote the active signing keys: %w", err)
+	}
+	if err := insertSigningKeys(ctx, txQueries, tenantUUID, keys); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return mapSigningKeyConflict(err)
+	}
+	return nil
+}
+
+// insertSigningKeys writes every key through the given (transactional) queries.
+func insertSigningKeys(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	for _, key := range keys {
+		jwk, err := json.Marshal(key.PublicJWK)
+		if err != nil {
+			return fmt.Errorf("storage: failed to encode the public key %s: %w", key.Kid, err)
+		}
+		// Postgres 18 computes the UUIDv7 primary key.
+		if _, err := q.InsertSigningKey(ctx, sqlcdb.InsertSigningKeyParams{
+			TenantUuid:           toPGUUID(tenantUUID),
+			Kid:                  key.Kid,
+			Algorithm:            key.Algorithm,
+			EncryptedPrivateKey:  key.RawEncryptedPrivateKey,
+			PublicJwkJson:        string(jwk),
+			Nonce:                key.CryptoNonce,
+			IsActiveSigning:      true,
+			IsActiveVerification: true,
+		}); err != nil {
+			return mapSigningKeyConflict(err)
+		}
+	}
+	return nil
+}
+
+// mapSigningKeyConflict turns a violation of the one-active-key-per-algorithm index into ErrSigningKeyConflict.
+func mapSigningKeyConflict(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_signing_keys_active_per_algorithm" {
+		return fmt.Errorf("storage: %w", port.ErrSigningKeyConflict)
+	}
+	return fmt.Errorf("storage: failed to store the signing keys: %w", err)
 }
 
 // =========================================================================

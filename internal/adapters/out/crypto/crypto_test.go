@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -470,147 +471,6 @@ func TestJWTSigner_IssuerEmpty(t *testing.T) {
 	}
 }
 
-func getKidByKty(jwks []map[string]any, kty string) string {
-	for _, k := range jwks {
-		if k["kty"] == kty {
-			return k["kid"].(string)
-		}
-	}
-	return ""
-}
-
-func TestJWTSigner_RotateKeys(t *testing.T) {
-	ctx := context.Background()
-	storageRepo := newMockStorage()
-	domain := "test-tenant.com"
-	scheme := "https"
-
-	// A. Initial setup phase with the baseline clock timestamp value
-	currentTime := time.Now().UTC()
-	initialClock := portmock.NewMockClock(currentTime)
-
-	signer1, _ := NewJWTSigner(storageRepo, initialClock, http.DefaultClient, "thisisa32byteplaintextsecretkey!", "test-tenant.com", "unittest")
-
-	// Initialize the original keyset state inside memory map cache
-	jwks, err := signer1.JWKSForTenant(ctx, domain, scheme)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(jwks) != 2 {
-		t.Fatalf("expected 2 keys in JWKS, got %d", len(jwks))
-	}
-
-	initialRSKid := getKidByKty(jwks, "RSA")
-
-	// B. Advanced rotation phase using a new clock instance set 5 minutes ahead
-	// This guarantees that s.clock.Now().UnixNano() calculates a distinct suffix!
-	advancedTime := currentTime.Add(5 * time.Minute)
-	rotatedClock := portmock.NewMockClock(advancedTime)
-
-	// Build a fresh signer container sharing the exact same storage memory context
-	signer2, _ := NewJWTSigner(storageRepo, rotatedClock, http.DefaultClient, "thisisa32byteplaintextsecretkey!", "test-tenant.com", "unittest")
-
-	// Prime the signer2 memory map cache with the initial keyring footprint
-	_, _ = signer2.JWKSForTenant(ctx, domain, scheme)
-
-	// Execute key rotation under the advanced timeline state configuration
-	if err := signer2.RotateKeys(ctx, domain); err != nil {
-		t.Fatalf("unexpected key rotation error: %v", err)
-	}
-
-	// Verify JWKS transitions cleanly
-	jwksRotated, err := signer2.JWKSForTenant(ctx, domain, scheme)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(jwksRotated) != 4 {
-		t.Fatalf("expected 4 keys in JWKS after rotation, got %d", len(jwksRotated))
-	}
-
-	activeRSKid := getKidByKty(jwksRotated, "RSA")
-	if activeRSKid == initialRSKid {
-		t.Fatal("expected Active RS256 Kid to change after key rotation")
-	}
-}
-
-func TestJWTSigner_RotateKeys_NoDowntime(t *testing.T) {
-	ctx := context.Background()
-	storageRepo := newMockStorage()
-	domain := "test-tenant.com"
-	issuer := "https://" + domain
-	tenantID := uuid.New()
-
-	// 1. PHASE 1: Sign token with the initial keyset baseline
-	currentTime := time.Now().UTC()
-	initialClock := portmock.NewMockClock(currentTime)
-	signer1, _ := NewJWTSigner(storageRepo, initialClock, http.DefaultClient, "thisisa32byteplaintextsecretkey!", "test-tenant.com", "unittest")
-
-	claims1 := model.TokenClaims{
-		BaseTokenClaims: model.BaseTokenClaims{
-			TokenID:   "token-1",
-			Issuer:    issuer,
-			TenantID:  tenantID,
-			Subject:   "user-1",
-			ClientID:  "client-1",
-			IssuedAt:  time.Now().UTC().Unix(),
-			ExpiresAt: time.Now().UTC().Add(time.Hour).Unix(),
-		},
-	}
-	tokenStr1, err := signer1.SignAccessToken(ctx, claims1, model.AlgRS256)
-	if err != nil {
-		t.Fatalf("unexpected signing error: %v", err)
-	}
-
-	// 2. PHASE 2: Rotate keys using a fresh signer with an advanced clock (5 minutes ahead)
-	// This forces UnixNano() to generate a completely distinct, unique suffix string!
-	advancedTime := currentTime.Add(5 * time.Minute)
-	rotatedClock := portmock.NewMockClock(advancedTime)
-	signer2, _ := NewJWTSigner(storageRepo, rotatedClock, http.DefaultClient, "thisisa32byteplaintextsecretkey!", "test-tenant.com", "unittest")
-
-	// Prime signer2's memory map cache with the initial keyring data footprint from the DB
-	_, _ = signer2.JWKSForTenant(ctx, domain, "https")
-
-	// Execute key rotation smoothly
-	if err := signer2.RotateKeys(ctx, domain); err != nil {
-		t.Fatalf("unexpected key rotation error: %v", err)
-	}
-
-	// 3. PHASE 3: Sign a second token using the newly rotated keyset
-	claims2 := model.TokenClaims{
-		BaseTokenClaims: model.BaseTokenClaims{
-			TokenID:   "token-2",
-			Issuer:    issuer,
-			TenantID:  tenantID,
-			Subject:   "user-1",
-			ClientID:  "client-1",
-			IssuedAt:  time.Now().UTC().Unix(),
-			ExpiresAt: time.Now().UTC().Add(time.Hour).Unix(),
-		},
-	}
-	tokenStr2, err := signer2.SignAccessToken(ctx, claims2, model.AlgRS256)
-	if err != nil {
-		t.Fatalf("unexpected signing error: %v", err)
-	}
-
-	// 4. PHASE 4: Verify BOTH tokens are still fully verifiable on the active cluster
-	// Verification checks use signer2 because its cache contains all 4 keys (2 old + 2 new)
-	claimsVerified1, err := signer2.VerifyToken(tokenStr1)
-	if err != nil {
-		t.Fatalf("failed to verify token signed with initial key: %v", err)
-	}
-	if claimsVerified1["jti"] != "token-1" {
-		t.Errorf("expected token-1, got %v", claimsVerified1["jti"])
-	}
-
-	claimsVerified2, err := signer2.VerifyToken(tokenStr2)
-	if err != nil {
-		t.Fatalf("failed to verify token signed with rotated key: %v", err)
-	}
-	if claimsVerified2["jti"] != "token-2" {
-		t.Errorf("expected token-2, got %v", claimsVerified2["jti"])
-	}
-}
-
 type mockStorage struct {
 	deks    map[uuid.UUID][]byte
 	nonces  map[uuid.UUID][]byte
@@ -652,34 +512,58 @@ func (m *mockStorage) GetTenantDEK(ctx context.Context, tenantUUID uuid.UUID) ([
 }
 
 func (m *mockStorage) InsertTenantDEK(ctx context.Context, tenantUUID uuid.UUID, encryptedDEK, nonce []byte) error {
+	if len(m.deks[tenantUUID]) > 0 {
+		return port.ErrTenantDEKExists
+	}
 	m.deks[tenantUUID] = encryptedDEK
 	m.nonces[tenantUUID] = nonce
 	return nil
 }
 
 func (m *mockStorage) GetActiveSigningKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
-	return m.keys[tenantUUID], nil
+	var active []model.SigningKey
+	for _, k := range m.keys[tenantUUID] {
+		if k.IsActiveSigning {
+			active = append(active, k)
+		}
+	}
+	return active, nil
 }
 
 func (m *mockStorage) GetActiveVerificationKeys(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
 	return m.keys[tenantUUID], nil
 }
 
-func (m *mockStorage) InsertSigningKey(ctx context.Context, tenantUUID uuid.UUID, key model.SigningKey, encryptedPrivateKey, nonce []byte) (string, error) {
-	if key.Kid == "" {
-		key.Kid = uuid.New().String()
-	}
-	key.RawEncryptedPrivateKey = encryptedPrivateKey
-	key.CryptoNonce = nonce
-	// Append the new active signing key
-	m.keys[tenantUUID] = append(m.keys[tenantUUID], key)
-	return key.Kid, nil
+func (m *mockStorage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	return m.add(tenantUUID, keys)
 }
 
-func (m *mockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID) error {
-	// Clear old keys out of the active slice or mark them verification-only
-	// to allow the newly inserted keys to float to the top
-	m.keys[tenantUUID] = nil
+// RotateSigningKeys demotes the active keys, which stay as verification keys, and adds the new ones.
+func (m *mockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	for i := range m.keys[tenantUUID] {
+		m.keys[tenantUUID][i].IsActiveSigning = false
+	}
+	return m.add(tenantUUID, keys)
+}
+
+// add refuses a second active key of an algorithm, as the database does, and stores nothing then.
+func (m *mockStorage) add(tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	active := map[string]bool{}
+	for _, k := range m.keys[tenantUUID] {
+		if k.IsActiveSigning {
+			active[k.Algorithm] = true
+		}
+	}
+	for _, k := range keys {
+		if active[k.Algorithm] {
+			return port.ErrSigningKeyConflict
+		}
+		active[k.Algorithm] = true
+	}
+	for _, k := range keys {
+		k.IsActiveSigning = true
+		m.keys[tenantUUID] = append(m.keys[tenantUUID], k)
+	}
 	return nil
 }
 

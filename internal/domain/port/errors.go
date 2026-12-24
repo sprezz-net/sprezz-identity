@@ -67,11 +67,17 @@ var (
 	ErrPartitionNotFound          = errors.New("partition not found")
 	ErrIdentityProviderNotFound   = errors.New("identity provider not found")
 	ErrIdentityProviderDisabled   = errors.New("identity provider is disabled")
-	ErrAliasAlreadyExists         = errors.New("identity provider alias already in use")
-	ErrUserProfileAlreadyExists   = errors.New("user profile with this identifier already exists")
-	ErrEmailAlreadyExists         = errors.New("email address already in use")
-	ErrUsernameAlreadyExists      = errors.New("username already in use")
-	ErrExternalEmailNotVerified   = errors.New("external email not verified")
+	// ErrSigningKeyConflict is returned when a tenant already has an active signing key of an algorithm that is being
+	// inserted: another node created the keys of the tenant first, and its keys are the ones to use.
+	ErrSigningKeyConflict = errors.New("an active signing key of this algorithm already exists")
+	// ErrTenantDEKExists is returned when the data encryption key of a tenant is already set: another node created it
+	// first, and the signing keys in storage are encrypted with that one.
+	ErrTenantDEKExists          = errors.New("the data encryption key of this tenant already exists")
+	ErrAliasAlreadyExists       = errors.New("identity provider alias already in use")
+	ErrUserProfileAlreadyExists = errors.New("user profile with this identifier already exists")
+	ErrEmailAlreadyExists       = errors.New("email address already in use")
+	ErrUsernameAlreadyExists    = errors.New("username already in use")
+	ErrExternalEmailNotVerified = errors.New("external email not verified")
 
 	// Administrative Console Errors
 	// ErrSystemManaged is returned when an operation targets an object provisioned and protected by the bootstrap service.

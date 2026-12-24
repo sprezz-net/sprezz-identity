@@ -21,6 +21,10 @@ type SigningKey struct {
 	// This will dynamically cast to *rsa.PrivateKey or ed25519.PrivateKey at runtime.
 	PrivateKey any
 
+	// IsActiveSigning is true for the key that signs new tokens of its algorithm. A demoted key stays published and
+	// keeps verifying the tokens it signed. Storage sets it; the signer only reads it.
+	IsActiveSigning bool
+
 	// PublicJWK contains the structured, unencrypted public parameters of the key
 	// formatted cleanly for public exposure via the /.well-known/jwks.json endpoint.
 	PublicJWK map[string]any

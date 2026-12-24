@@ -233,26 +233,30 @@ func (q *Queries) ResolveTenantByUUID(ctx context.Context, tenantUuid pgtype.UUI
 	return i, err
 }
 
-const updateTenantDEK = `-- name: UpdateTenantDEK :exec
+const setTenantDEKIfUnset = `-- name: SetTenantDEKIfUnset :execrows
 UPDATE tenants
 SET
     encrypted_dek = $1,
     dek_nonce = $2,
     updated_at = NOW()
 WHERE tenant_uuid = $3::uuid
+  AND (encrypted_dek IS NULL OR octet_length(encrypted_dek) = 0)
 `
 
-type UpdateTenantDEKParams struct {
+type SetTenantDEKIfUnsetParams struct {
 	EncryptedDek []byte      `json:"encrypted_dek"`
 	DekNonce     []byte      `json:"dek_nonce"`
 	TenantUuid   pgtype.UUID `json:"tenant_uuid"`
 }
 
-// UpdateTenantDEK mutates the cryptographic Data Encryption Key (DEK) blobs
-// assigned to protect a tenant's field secrets.
-func (q *Queries) UpdateTenantDEK(ctx context.Context, arg UpdateTenantDEKParams) error {
-	_, err := q.db.Exec(ctx, updateTenantDEK, arg.EncryptedDek, arg.DekNonce, arg.TenantUuid)
-	return err
+// SetTenantDEKIfUnset stores the Data Encryption Key (DEK) that protects a tenant's signing keys, only while the
+// tenant has none. Nodes that start together all try; the first one wins and the others read its key.
+func (q *Queries) SetTenantDEKIfUnset(ctx context.Context, arg SetTenantDEKIfUnsetParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setTenantDEKIfUnset, arg.EncryptedDek, arg.DekNonce, arg.TenantUuid)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateTenantDefaultPartition = `-- name: UpdateTenantDefaultPartition :exec
