@@ -47,6 +47,9 @@ var (
 	ErrInvalidRequest       = errors.New("invalid_request")
 	ErrUnsupportedGrantType = errors.New("unsupported_grant_type")
 	ErrInvalidClient        = errors.New("invalid_client")
+	// ErrInvalidDPoPProof is the DPoP proof of a request (RFC 9449) that is missing, malformed, signed wrongly or not
+	// made for this request.
+	ErrInvalidDPoPProof = errors.New("invalid_dpop_proof")
 
 	// Local User Registration Specific Use-Case Errors
 	ErrPasswordTooShort     = errors.New("password must be at least 8 characters long")

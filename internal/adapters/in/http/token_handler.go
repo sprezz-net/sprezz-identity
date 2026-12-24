@@ -54,6 +54,17 @@ func (h *TokenHandler) HandleTokenRequest(w http.ResponseWriter, r *http.Request
 	profile, _ := ProfileFromContext(ctx)
 	group, _ := GroupFromContext(ctx)
 
+	// RFC 9449: at most one DPoP header, and its proof binds the tokens that are issued to the key it is signed with.
+	dpopProofs := r.Header.Values("DPoP")
+	if len(dpopProofs) > 1 {
+		h.writeError(w, http.StatusBadRequest, "invalid_dpop_proof", "more than one DPoP header")
+		return
+	}
+	dpopProof := ""
+	if len(dpopProofs) == 1 {
+		dpopProof = dpopProofs[0]
+	}
+
 	grantType := model.GrantType(r.Form.Get("grant_type"))
 	if grantType == "" {
 		h.writeError(w, http.StatusBadRequest, "invalid_request", "missing mandatory grant_type parameter")
@@ -74,6 +85,7 @@ func (h *TokenHandler) HandleTokenRequest(w http.ResponseWriter, r *http.Request
 
 		tokenResponse, err = h.authUseCase.ExchangeClientCredentials(r.Context(), port.ExchangeClientCredentialsCommand{
 			TenantID:           tenantUUID,
+			DPoPProof:          dpopProof,
 			ClientID:           clientID,
 			Application:        app,
 			ApplicationProfile: profile,
@@ -91,6 +103,7 @@ func (h *TokenHandler) HandleTokenRequest(w http.ResponseWriter, r *http.Request
 
 		tokenResponse, err = h.authUseCase.ExchangeCodeForTokens(r.Context(), port.ExchangeCodeForTokensCommand{
 			TenantID:           tenantUUID,
+			DPoPProof:          dpopProof,
 			ClientID:           clientID,
 			Code:               code,
 			CodeVerifier:       codeVerifier,
@@ -111,6 +124,7 @@ func (h *TokenHandler) HandleTokenRequest(w http.ResponseWriter, r *http.Request
 		// The service layer handles verification, token-family audits, and breach detection.
 		tokenResponse, err = h.authUseCase.RotateRefreshToken(r.Context(), port.RotateRefreshTokenCommand{
 			TenantID:           tenantUUID,
+			DPoPProof:          dpopProof,
 			ClientID:           clientID,
 			RefreshToken:       refreshToken,
 			Application:        app,
@@ -156,6 +170,8 @@ func (h *TokenHandler) HandleTokenRequest(w http.ResponseWriter, r *http.Request
 
 func (h *TokenHandler) handleServiceError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, port.ErrInvalidDPoPProof):
+		h.writeError(w, http.StatusBadRequest, "invalid_dpop_proof", err.Error())
 	case errors.Is(err, port.ErrInvalidGrant):
 		h.writeError(w, http.StatusBadRequest, "invalid_grant", err.Error())
 	case errors.Is(err, port.ErrTenantInactive):

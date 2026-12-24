@@ -623,27 +623,18 @@ Sprezz Identity implements concurrent asymmetric dual-signing. It uses an intern
 
 ### 6.6 Demonstrating Proof-of-Possession at the Application Layer (DPoP - RFC 9449)
 
-Sprezz Identity implements standard RFC 9449 DPoP to bind minted tokens to a client's specific public/private keypair, protecting against token theft and unauthorized sender usage.
+A client that holds a key pair can have its tokens bound to that key, so a stolen token is of no use without the key. The binding is opt-in per request: a client that sends no `DPoP` header gets the bearer tokens it always got.
 
-- **Cryptographic Key Binding**: Token endpoints `/oauth/token` (Authorization Code and Client Credentials grants) accept a signed `DPoP` header (DPoP Proof JWT) containing the client's public key (`jwk`). The server validates the proof's signature, matches its claims (`htm` and `htu` must target the current request method and URL, and `iat` must be within a +/- 2 minute window), and hashes the public key to compute the thumbprint (`jkt` via RFC 7638).
-- **Supported Signing Algorithms**: Sprezz Identity supports a multi-algorithm suite for verifying DPoP proofs:
-  - **RS256**: For standard RSA-2048 keys (`kty: "RSA"`).
-  - **ES256**: For high-performance ECDSA P-256 keys (`kty: "EC"`).
-  - **EdDSA**: For modern Ed25519 OKP keys (`kty: "OKP"`).
-- **Deterministic RFC 7638 Thumbprint Calculation (`jkt`)**: The JWK thumbprint hashes are computed using canonical JSON formatting with lexicographically sorted fields based on key type:
-  - RSA: `{"e","kty","n"}`
-  - EC: `{"crv","kty","x","y"}`
-  - OKP: `{"crv","kty","x"}`
-- **The `"cnf"` (Confirmation) Claim**: If valid, the access token is minted with a `"cnf"` claim mapping the thumbprint:
-    `"cnf": { "jkt": "thumbprint" }`
-    The return `token_type` is dynamically changed from `"Bearer"` to `"DPoP"`.
-- **Replay Prevention**: To prevent DPoP JWT reuse, the proof's unique identifier (`jti`) is persisted inside our single-use `dpop_proofs` database-backed cache. Re-sending a DPoP proof with an already-consumed `jti` is immediately blocked.
-- **Resource and UserInfo Protection**: Downstream resource endpoints (e.g., `/oauth/userinfo`) require DPoP-bound tokens to be accessed with the `DPoP <token>` scheme. The HttpAdapter parses the token, extracts the `cnf.jkt` claim, validates the incoming `DPoP` header, and enforces that the proof's public key matches the token's embedded thumbprint, fully validating the sender's cryptographic proof-of-possession.
-- **Spec-Compliant UserInfo Claims Resolution**: The `/oauth/userinfo` endpoint resolves the human identity directly by retrieving the user profile from storage using the `sub` claim. It dynamically structures and filters returned claims based on authorized OIDC scope claims present in the token:
-  - If `"profile"` scope is present: Returns `"name"` and `"preferred_username"`.
-  - If `"email"` scope is present: Returns `"email"` and `"email_verified"`.
-
-## 7. SSO Session Termination & Federated Logout
+- **Where a Proof Is Accepted**: At `/oauth/token` for every grant that issues tokens (authorization code, refresh token, client credentials), and at `/oauth/userinfo` together with a DPoP-bound access token. The token endpoint accepts one `DPoP` header only; a second one is refused.
+- **The Proof Itself (crypto port, `VerifyDPoPProof`)**: The JWT is typed `dpop+jwt`, signed with one of the algorithms in `model.SupportedSignatureAlgorithms` (RS256, ES256, EdDSA; never `none` or a MAC) and verified with the public key in its own `jwk` header. A `jwk` that holds a private member, a key of another family than the algorithm, an RSA key under 2048 bits, a curve other than P-256 and a point that is not on the curve are refused. The proof must carry `jti`, `htm`, `htu` and `iat`, and may not exceed 8 KiB.
+- **The Request It Was Made For (domain service)**: `htm` must be the method of the request; `htu` must be the URL of the endpoint, compared without query and fragment and with scheme, host and default port normalised; `iat` must be within 2 minutes of the server clock in either direction; and at a resource `ath` must be the base64url SHA-256 of the access token. The URL of the endpoint is built from the tenant, never read from the request, where a proxy could have changed it.
+- **Replay Prevention**: The `jti` is recorded in `dpop_proofs` by one atomic statement (`INSERT ... ON CONFLICT DO UPDATE ... WHERE expires_at <= NOW()`) until `iat` + 2 minutes, which is as long as the proof could still be accepted. Of two requests that carry the same proof at the same moment exactly one wins, on every node, and a record whose window closed is taken over without waiting for the pruning job. The proof is recorded last, after every other check, so a proof refused for another reason is not spent.
+- **Deterministic RFC 7638 Thumbprint (`jkt`)**: Computed from the parsed key, not from the text the client sent, so one key has one thumbprint however it was written. The members are the required ones in lexicographic order (RSA `{"e","kty","n"}`, EC `{"crv","kty","x","y"}` with 32-byte coordinates, OKP `{"crv","kty","x"}`). The tests check it against the vectors of RFC 7638, RFC 8037 and RFC 9449.
+- **Binding**: A valid proof at the token endpoint puts `"cnf": {"jkt": "..."}` in the access token and the ID token, stores the thumbprint with the refresh token (`confirmation_jkt`), and makes the response `token_type` `DPoP`. A wrong proof is answered `400 invalid_dpop_proof`, and the authorization code is not consumed, so the client may try again.
+- **Refresh Tokens**: A refresh token bound to a key is exchanged only together with a proof of that same key, checked before the token is used: a thief with the token but not the key gets `invalid_dpop_proof`, and the token stays unused for its owner. The new tokens stay bound to the key. A refresh token that was not bound is never bound by a later proof (whoever held it could otherwise lock its owner out); it stays a bearer token.
+- **Protected Resource (`/oauth/userinfo`)**: A bound token is honoured only with the `DPoP` authentication scheme and a proof of its key, made for this method and URL and for this token (`ath`). A bound token presented as `Bearer`, without a proof, with a proof of another key or with a replayed proof is refused. A token bound to no key presented as `DPoP` is refused too. A refused proof is a `401` with `WWW-Authenticate: DPoP error="invalid_dpop_proof", algs="RS256 ES256 EdDSA"`; any other failure keeps the Bearer challenge.
+- **Discovery**: `dpop_signing_alg_values_supported` is derived from the same algorithm list as the signing keys.
+- **Not Implemented**: Server-provided nonces (RFC 9449 section 8) and binding an authorization code to a key with `dpop_jkt` (section 10). Without nonces a proof is bounded by the 2-minute window and the replay record, which RFC 9449 section 11.1 allows.
 
 ### 7.1 OIDC Front-Channel Logout 1.0
 

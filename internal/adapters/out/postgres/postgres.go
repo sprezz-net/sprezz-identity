@@ -928,27 +928,17 @@ func (s *PostgresStorage) GetAndConsumePAR(ctx context.Context, tenantID uuid.UU
 	}, nil
 }
 
-// IsDPoPProofUsed audits the database catalog to verify if a unique JTI has already been consumed.
-func (s *PostgresStorage) IsDPoPProofUsed(ctx context.Context, jti string) (bool, error) {
-	// Call your newly generated read validation query block smoothly
-	isUsed, err := s.queries.IsDPoPProofUsed(ctx, jti)
-	if err != nil {
-		return false, fmt.Errorf("storage: failed to evaluate DPoP proof replay tracking status: %w", err)
-	}
-	return isUsed, nil
-}
-
-// SaveDPoPProof registers a high-entropy proof identifier signature into our persistent tracking grids.
-func (s *PostgresStorage) SaveDPoPProof(ctx context.Context, jti string, expiresAt time.Time) error {
-	// Call your newly generated named-parameter sqlc mutator loop safely
-	err := s.queries.SaveDPoPProof(ctx, sqlcdb.SaveDPoPProofParams{
+// ConsumeDPoPProof records the jti of a DPoP proof and reports whether this call did it; a live record of the same jti
+// means the proof is a replay.
+func (s *PostgresStorage) ConsumeDPoPProof(ctx context.Context, jti string, expiresAt time.Time) (bool, error) {
+	rows, err := s.queries.ConsumeDPoPProof(ctx, sqlcdb.ConsumeDPoPProofParams{
 		Jti:       jti,
-		ExpiresAt: toPGTimestamptz(expiresAt), // Encapsulates standard timestamptz conversion
+		ExpiresAt: toPGTimestamptz(expiresAt),
 	})
 	if err != nil {
-		return fmt.Errorf("storage: failed to execute DPoP proof ingestion block: %w", err)
+		return false, fmt.Errorf("storage: failed to record the DPoP proof: %w", err)
 	}
-	return nil
+	return rows == 1, nil
 }
 
 // =========================================================================

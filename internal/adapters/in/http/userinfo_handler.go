@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -35,7 +36,6 @@ func (h *UserInfoHandler) HandleUserInfoRequest(w http.ResponseWriter, r *http.R
 		AuthorizationHeader: r.Header.Get("Authorization"),
 		DPoPProofHeader:     r.Header.Get("DPoP"),
 		HTTPMethod:          r.Method,
-		RequestURL:          r.URL.String(),
 	}
 
 	// 2. Pure Delegation: Execute validations, token parsing, and claims filtering in the domain service
@@ -52,17 +52,27 @@ func (h *UserInfoHandler) HandleUserInfoRequest(w http.ResponseWriter, r *http.R
 	_ = json.NewEncoder(w).Encode(claims)
 }
 
-// writeSpecCompliantOIDCError maps domain failures into RFC 6750 WWW-Authenticate header tokens automatically
+// writeSpecCompliantOIDCError maps domain failures into the WWW-Authenticate challenge of RFC 6750, and of RFC 9449 when
+// the failure is about a DPoP proof. The challenge names the algorithms a proof may use, so a client can pick its key.
 func (h *UserInfoHandler) writeSpecCompliantOIDCError(w http.ResponseWriter, err error) {
 	errCode := "invalid_token"
+	scheme := model.TokenSchemeBearer
 	statusCode := http.StatusUnauthorized
 
-	if errors.Is(err, port.ErrInvalidRequest) {
+	switch {
+	case errors.Is(err, port.ErrInvalidDPoPProof):
+		errCode = "invalid_dpop_proof"
+		scheme = model.TokenSchemeDPoP
+	case errors.Is(err, port.ErrInvalidRequest):
 		errCode = "invalid_request"
 		statusCode = http.StatusBadRequest
 	}
 
-	w.Header().Set("WWW-Authenticate", `Bearer error="`+errCode+`", error_description="`+err.Error()+`"`)
+	challenge := scheme + ` error="` + errCode + `", error_description="` + err.Error() + `"`
+	if scheme == model.TokenSchemeDPoP {
+		challenge += `, algs="` + strings.Join(model.SignatureAlgorithmNames(model.SupportedSignatureAlgorithms()), " ") + `"`
+	}
+	w.Header().Set("WWW-Authenticate", challenge)
 	w.Header().Set(model.HeaderContentType, model.ContentTypeJSON)
 	w.WriteHeader(statusCode)
 	_ = json.NewEncoder(w).Encode(map[string]string{

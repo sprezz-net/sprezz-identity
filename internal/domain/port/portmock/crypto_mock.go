@@ -119,6 +119,13 @@ type CryptoMock struct {
 	beforeSignSoftwareStatementCounter uint64
 	SignSoftwareStatementMock          mCryptoMockSignSoftwareStatement
 
+	funcVerifyDPoPProof          func(proof string) (dp1 *model.DPoPProof, err error)
+	funcVerifyDPoPProofOrigin    string
+	inspectFuncVerifyDPoPProof   func(proof string)
+	afterVerifyDPoPProofCounter  uint64
+	beforeVerifyDPoPProofCounter uint64
+	VerifyDPoPProofMock          mCryptoMockVerifyDPoPProof
+
 	funcVerifyExternalTokenWithProvider          func(ctx context.Context, tokenStr string, jwksURI string, expectedIssuer string) (m1 map[string]any, err error)
 	funcVerifyExternalTokenWithProviderOrigin    string
 	inspectFuncVerifyExternalTokenWithProvider   func(ctx context.Context, tokenStr string, jwksURI string, expectedIssuer string)
@@ -190,6 +197,9 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 
 	m.SignSoftwareStatementMock = mCryptoMockSignSoftwareStatement{mock: m}
 	m.SignSoftwareStatementMock.callArgs = []*CryptoMockSignSoftwareStatementParams{}
+
+	m.VerifyDPoPProofMock = mCryptoMockVerifyDPoPProof{mock: m}
+	m.VerifyDPoPProofMock.callArgs = []*CryptoMockVerifyDPoPProofParams{}
 
 	m.VerifyExternalTokenWithProviderMock = mCryptoMockVerifyExternalTokenWithProvider{mock: m}
 	m.VerifyExternalTokenWithProviderMock.callArgs = []*CryptoMockVerifyExternalTokenWithProviderParams{}
@@ -5350,6 +5360,318 @@ func (m *CryptoMock) MinimockSignSoftwareStatementInspect() {
 	}
 }
 
+type mCryptoMockVerifyDPoPProof struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockVerifyDPoPProofExpectation
+	expectations       []*CryptoMockVerifyDPoPProofExpectation
+
+	callArgs []*CryptoMockVerifyDPoPProofParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockVerifyDPoPProofExpectation specifies expectation struct of the Crypto.VerifyDPoPProof
+type CryptoMockVerifyDPoPProofExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockVerifyDPoPProofParams
+	paramPtrs          *CryptoMockVerifyDPoPProofParamPtrs
+	expectationOrigins CryptoMockVerifyDPoPProofExpectationOrigins
+	results            *CryptoMockVerifyDPoPProofResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockVerifyDPoPProofParams contains parameters of the Crypto.VerifyDPoPProof
+type CryptoMockVerifyDPoPProofParams struct {
+	proof string
+}
+
+// CryptoMockVerifyDPoPProofParamPtrs contains pointers to parameters of the Crypto.VerifyDPoPProof
+type CryptoMockVerifyDPoPProofParamPtrs struct {
+	proof *string
+}
+
+// CryptoMockVerifyDPoPProofResults contains results of the Crypto.VerifyDPoPProof
+type CryptoMockVerifyDPoPProofResults struct {
+	dp1 *model.DPoPProof
+	err error
+}
+
+// CryptoMockVerifyDPoPProofOrigins contains origins of expectations of the Crypto.VerifyDPoPProof
+type CryptoMockVerifyDPoPProofExpectationOrigins struct {
+	origin      string
+	originProof string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Optional() *mCryptoMockVerifyDPoPProof {
+	mmVerifyDPoPProof.optional = true
+	return mmVerifyDPoPProof
+}
+
+// Expect sets up expected params for Crypto.VerifyDPoPProof
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Expect(proof string) *mCryptoMockVerifyDPoPProof {
+	if mmVerifyDPoPProof.mock.funcVerifyDPoPProof != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("CryptoMock.VerifyDPoPProof mock is already set by Set")
+	}
+
+	if mmVerifyDPoPProof.defaultExpectation == nil {
+		mmVerifyDPoPProof.defaultExpectation = &CryptoMockVerifyDPoPProofExpectation{}
+	}
+
+	if mmVerifyDPoPProof.defaultExpectation.paramPtrs != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("CryptoMock.VerifyDPoPProof mock is already set by ExpectParams functions")
+	}
+
+	mmVerifyDPoPProof.defaultExpectation.params = &CryptoMockVerifyDPoPProofParams{proof}
+	mmVerifyDPoPProof.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmVerifyDPoPProof.expectations {
+		if minimock.Equal(e.params, mmVerifyDPoPProof.defaultExpectation.params) {
+			mmVerifyDPoPProof.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmVerifyDPoPProof.defaultExpectation.params)
+		}
+	}
+
+	return mmVerifyDPoPProof
+}
+
+// ExpectProofParam1 sets up expected param proof for Crypto.VerifyDPoPProof
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) ExpectProofParam1(proof string) *mCryptoMockVerifyDPoPProof {
+	if mmVerifyDPoPProof.mock.funcVerifyDPoPProof != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("CryptoMock.VerifyDPoPProof mock is already set by Set")
+	}
+
+	if mmVerifyDPoPProof.defaultExpectation == nil {
+		mmVerifyDPoPProof.defaultExpectation = &CryptoMockVerifyDPoPProofExpectation{}
+	}
+
+	if mmVerifyDPoPProof.defaultExpectation.params != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("CryptoMock.VerifyDPoPProof mock is already set by Expect")
+	}
+
+	if mmVerifyDPoPProof.defaultExpectation.paramPtrs == nil {
+		mmVerifyDPoPProof.defaultExpectation.paramPtrs = &CryptoMockVerifyDPoPProofParamPtrs{}
+	}
+	mmVerifyDPoPProof.defaultExpectation.paramPtrs.proof = &proof
+	mmVerifyDPoPProof.defaultExpectation.expectationOrigins.originProof = minimock.CallerInfo(1)
+
+	return mmVerifyDPoPProof
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.VerifyDPoPProof
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Inspect(f func(proof string)) *mCryptoMockVerifyDPoPProof {
+	if mmVerifyDPoPProof.mock.inspectFuncVerifyDPoPProof != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("Inspect function is already set for CryptoMock.VerifyDPoPProof")
+	}
+
+	mmVerifyDPoPProof.mock.inspectFuncVerifyDPoPProof = f
+
+	return mmVerifyDPoPProof
+}
+
+// Return sets up results that will be returned by Crypto.VerifyDPoPProof
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Return(dp1 *model.DPoPProof, err error) *CryptoMock {
+	if mmVerifyDPoPProof.mock.funcVerifyDPoPProof != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("CryptoMock.VerifyDPoPProof mock is already set by Set")
+	}
+
+	if mmVerifyDPoPProof.defaultExpectation == nil {
+		mmVerifyDPoPProof.defaultExpectation = &CryptoMockVerifyDPoPProofExpectation{mock: mmVerifyDPoPProof.mock}
+	}
+	mmVerifyDPoPProof.defaultExpectation.results = &CryptoMockVerifyDPoPProofResults{dp1, err}
+	mmVerifyDPoPProof.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmVerifyDPoPProof.mock
+}
+
+// Set uses given function f to mock the Crypto.VerifyDPoPProof method
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Set(f func(proof string) (dp1 *model.DPoPProof, err error)) *CryptoMock {
+	if mmVerifyDPoPProof.defaultExpectation != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("Default expectation is already set for the Crypto.VerifyDPoPProof method")
+	}
+
+	if len(mmVerifyDPoPProof.expectations) > 0 {
+		mmVerifyDPoPProof.mock.t.Fatalf("Some expectations are already set for the Crypto.VerifyDPoPProof method")
+	}
+
+	mmVerifyDPoPProof.mock.funcVerifyDPoPProof = f
+	mmVerifyDPoPProof.mock.funcVerifyDPoPProofOrigin = minimock.CallerInfo(1)
+	return mmVerifyDPoPProof.mock
+}
+
+// When sets expectation for the Crypto.VerifyDPoPProof which will trigger the result defined by the following
+// Then helper
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) When(proof string) *CryptoMockVerifyDPoPProofExpectation {
+	if mmVerifyDPoPProof.mock.funcVerifyDPoPProof != nil {
+		mmVerifyDPoPProof.mock.t.Fatalf("CryptoMock.VerifyDPoPProof mock is already set by Set")
+	}
+
+	expectation := &CryptoMockVerifyDPoPProofExpectation{
+		mock:               mmVerifyDPoPProof.mock,
+		params:             &CryptoMockVerifyDPoPProofParams{proof},
+		expectationOrigins: CryptoMockVerifyDPoPProofExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmVerifyDPoPProof.expectations = append(mmVerifyDPoPProof.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.VerifyDPoPProof return parameters for the expectation previously defined by the When method
+func (e *CryptoMockVerifyDPoPProofExpectation) Then(dp1 *model.DPoPProof, err error) *CryptoMock {
+	e.results = &CryptoMockVerifyDPoPProofResults{dp1, err}
+	return e.mock
+}
+
+// Times sets number of times Crypto.VerifyDPoPProof should be invoked
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Times(n uint64) *mCryptoMockVerifyDPoPProof {
+	if n == 0 {
+		mmVerifyDPoPProof.mock.t.Fatalf("Times of CryptoMock.VerifyDPoPProof mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmVerifyDPoPProof.expectedInvocations, n)
+	mmVerifyDPoPProof.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmVerifyDPoPProof
+}
+
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) invocationsDone() bool {
+	if len(mmVerifyDPoPProof.expectations) == 0 && mmVerifyDPoPProof.defaultExpectation == nil && mmVerifyDPoPProof.mock.funcVerifyDPoPProof == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmVerifyDPoPProof.mock.afterVerifyDPoPProofCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmVerifyDPoPProof.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// VerifyDPoPProof implements mm_port.Crypto
+func (mmVerifyDPoPProof *CryptoMock) VerifyDPoPProof(proof string) (dp1 *model.DPoPProof, err error) {
+	mm_atomic.AddUint64(&mmVerifyDPoPProof.beforeVerifyDPoPProofCounter, 1)
+	defer mm_atomic.AddUint64(&mmVerifyDPoPProof.afterVerifyDPoPProofCounter, 1)
+
+	mmVerifyDPoPProof.t.Helper()
+
+	if mmVerifyDPoPProof.inspectFuncVerifyDPoPProof != nil {
+		mmVerifyDPoPProof.inspectFuncVerifyDPoPProof(proof)
+	}
+
+	mm_params := CryptoMockVerifyDPoPProofParams{proof}
+
+	// Record call args
+	mmVerifyDPoPProof.VerifyDPoPProofMock.mutex.Lock()
+	mmVerifyDPoPProof.VerifyDPoPProofMock.callArgs = append(mmVerifyDPoPProof.VerifyDPoPProofMock.callArgs, &mm_params)
+	mmVerifyDPoPProof.VerifyDPoPProofMock.mutex.Unlock()
+
+	for _, e := range mmVerifyDPoPProof.VerifyDPoPProofMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.dp1, e.results.err
+		}
+	}
+
+	if mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation.Counter, 1)
+		mm_want := mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation.params
+		mm_want_ptrs := mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockVerifyDPoPProofParams{proof}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.proof != nil && !minimock.Equal(*mm_want_ptrs.proof, mm_got.proof) {
+				mmVerifyDPoPProof.t.Errorf("CryptoMock.VerifyDPoPProof got unexpected parameter proof, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation.expectationOrigins.originProof, *mm_want_ptrs.proof, mm_got.proof, minimock.Diff(*mm_want_ptrs.proof, mm_got.proof))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmVerifyDPoPProof.t.Errorf("CryptoMock.VerifyDPoPProof got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmVerifyDPoPProof.VerifyDPoPProofMock.defaultExpectation.results
+		if mm_results == nil {
+			mmVerifyDPoPProof.t.Fatal("No results are set for the CryptoMock.VerifyDPoPProof")
+		}
+		return (*mm_results).dp1, (*mm_results).err
+	}
+	if mmVerifyDPoPProof.funcVerifyDPoPProof != nil {
+		return mmVerifyDPoPProof.funcVerifyDPoPProof(proof)
+	}
+	mmVerifyDPoPProof.t.Fatalf("Unexpected call to CryptoMock.VerifyDPoPProof. %v", proof)
+	return
+}
+
+// VerifyDPoPProofAfterCounter returns a count of finished CryptoMock.VerifyDPoPProof invocations
+func (mmVerifyDPoPProof *CryptoMock) VerifyDPoPProofAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmVerifyDPoPProof.afterVerifyDPoPProofCounter)
+}
+
+// VerifyDPoPProofBeforeCounter returns a count of CryptoMock.VerifyDPoPProof invocations
+func (mmVerifyDPoPProof *CryptoMock) VerifyDPoPProofBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmVerifyDPoPProof.beforeVerifyDPoPProofCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.VerifyDPoPProof.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmVerifyDPoPProof *mCryptoMockVerifyDPoPProof) Calls() []*CryptoMockVerifyDPoPProofParams {
+	mmVerifyDPoPProof.mutex.RLock()
+
+	argCopy := make([]*CryptoMockVerifyDPoPProofParams, len(mmVerifyDPoPProof.callArgs))
+	copy(argCopy, mmVerifyDPoPProof.callArgs)
+
+	mmVerifyDPoPProof.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockVerifyDPoPProofDone returns true if the count of the VerifyDPoPProof invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockVerifyDPoPProofDone() bool {
+	if m.VerifyDPoPProofMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.VerifyDPoPProofMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.VerifyDPoPProofMock.invocationsDone()
+}
+
+// MinimockVerifyDPoPProofInspect logs each unmet expectation
+func (m *CryptoMock) MinimockVerifyDPoPProofInspect() {
+	for _, e := range m.VerifyDPoPProofMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.VerifyDPoPProof at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterVerifyDPoPProofCounter := mm_atomic.LoadUint64(&m.afterVerifyDPoPProofCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.VerifyDPoPProofMock.defaultExpectation != nil && afterVerifyDPoPProofCounter < 1 {
+		if m.VerifyDPoPProofMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.VerifyDPoPProof at\n%s", m.VerifyDPoPProofMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.VerifyDPoPProof at\n%s with params: %#v", m.VerifyDPoPProofMock.defaultExpectation.expectationOrigins.origin, *m.VerifyDPoPProofMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcVerifyDPoPProof != nil && afterVerifyDPoPProofCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.VerifyDPoPProof at\n%s", m.funcVerifyDPoPProofOrigin)
+	}
+
+	if !m.VerifyDPoPProofMock.invocationsDone() && afterVerifyDPoPProofCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.VerifyDPoPProof at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.VerifyDPoPProofMock.expectedInvocations), m.VerifyDPoPProofMock.expectedInvocationsOrigin, afterVerifyDPoPProofCounter)
+	}
+}
+
 type mCryptoMockVerifyExternalTokenWithProvider struct {
 	optional           bool
 	mock               *CryptoMock
@@ -6411,6 +6733,8 @@ func (m *CryptoMock) MinimockFinish() {
 
 			m.MinimockSignSoftwareStatementInspect()
 
+			m.MinimockVerifyDPoPProofInspect()
+
 			m.MinimockVerifyExternalTokenWithProviderInspect()
 
 			m.MinimockVerifyLogoutHintInspect()
@@ -6453,6 +6777,7 @@ func (m *CryptoMock) minimockDone() bool {
 		m.MinimockSignIDTokenDone() &&
 		m.MinimockSignLogoutTokenDone() &&
 		m.MinimockSignSoftwareStatementDone() &&
+		m.MinimockVerifyDPoPProofDone() &&
 		m.MinimockVerifyExternalTokenWithProviderDone() &&
 		m.MinimockVerifyLogoutHintDone() &&
 		m.MinimockVerifyTokenDone()

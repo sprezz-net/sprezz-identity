@@ -106,8 +106,10 @@ type Storage interface {
 
 	SavePAR(ctx context.Context, req model.PushedAuthorizationRequest) error
 	GetAndConsumePAR(ctx context.Context, tenantID uuid.UUID, requestURI string) (*model.PushedAuthorizationRequest, error)
-	IsDPoPProofUsed(ctx context.Context, jti string) (bool, error)
-	SaveDPoPProof(ctx context.Context, jti string, expiresAt time.Time) error
+	// ConsumeDPoPProof records the jti of a DPoP proof until expiresAt and reports whether this call did it. Of two
+	// requests that present the same proof at the same moment exactly one gets true; the other is a replay. A jti whose
+	// time has passed can be recorded again.
+	ConsumeDPoPProof(ctx context.Context, jti string, expiresAt time.Time) (bool, error)
 
 	SaveRefreshToken(ctx context.Context, token model.RefreshToken) error
 	GetRefreshToken(ctx context.Context, tokenID string) (*model.RefreshToken, error)

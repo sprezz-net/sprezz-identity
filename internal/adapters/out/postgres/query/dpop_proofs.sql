@@ -1,22 +1,16 @@
--- name: SaveDPoPProof :exec
--- SaveDPoPProof persists a unique thumbprint identifier (jti) along with its
--- temporal lifecycle expiration frame to stop token replay and cloning exploits.
+-- name: ConsumeDPoPProof :execrows
+-- ConsumeDPoPProof records the unique identifier (jti) of a DPoP proof until its replay window closes. It affects one
+-- row when this call recorded it, and none when a live record of the same jti exists: that is a replay. A record whose
+-- window has closed is taken over, so the answer does not depend on when the pruning last ran. The conflict decides
+-- between requests that arrive together.
 INSERT INTO dpop_proofs (
     jti,
     expires_at
 )
 VALUES (
     @jti,
-    @expires_at::timestamptz -- Explicit type casting hint for driver consistency
+    @expires_at::timestamptz
 )
-ON CONFLICT (jti) DO NOTHING;
-
--- name: IsDPoPProofUsed :one
--- IsDPoPProofUsed checks the system catalog table to determine whether an incoming
--- cryptographic proof thumbprint has already been processed within its active lifetime window.
-SELECT EXISTS (
-    SELECT 1
-    FROM dpop_proofs
-    WHERE jti = @jti
-      AND expires_at > NOW()
-) AS is_used;
+ON CONFLICT (jti) DO UPDATE
+    SET expires_at = EXCLUDED.expires_at
+    WHERE dpop_proofs.expires_at <= NOW();

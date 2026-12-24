@@ -11,44 +11,33 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const isDPoPProofUsed = `-- name: IsDPoPProofUsed :one
-SELECT EXISTS (
-    SELECT 1
-    FROM dpop_proofs
-    WHERE jti = $1
-      AND expires_at > NOW()
-) AS is_used
-`
-
-// IsDPoPProofUsed checks the system catalog table to determine whether an incoming
-// cryptographic proof thumbprint has already been processed within its active lifetime window.
-func (q *Queries) IsDPoPProofUsed(ctx context.Context, jti string) (bool, error) {
-	row := q.db.QueryRow(ctx, isDPoPProofUsed, jti)
-	var is_used bool
-	err := row.Scan(&is_used)
-	return is_used, err
-}
-
-const saveDPoPProof = `-- name: SaveDPoPProof :exec
+const consumeDPoPProof = `-- name: ConsumeDPoPProof :execrows
 INSERT INTO dpop_proofs (
     jti,
     expires_at
 )
 VALUES (
     $1,
-    $2::timestamptz -- Explicit type casting hint for driver consistency
+    $2::timestamptz
 )
-ON CONFLICT (jti) DO NOTHING
+ON CONFLICT (jti) DO UPDATE
+    SET expires_at = EXCLUDED.expires_at
+    WHERE dpop_proofs.expires_at <= NOW()
 `
 
-type SaveDPoPProofParams struct {
+type ConsumeDPoPProofParams struct {
 	Jti       string             `json:"jti"`
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
-// SaveDPoPProof persists a unique thumbprint identifier (jti) along with its
-// temporal lifecycle expiration frame to stop token replay and cloning exploits.
-func (q *Queries) SaveDPoPProof(ctx context.Context, arg SaveDPoPProofParams) error {
-	_, err := q.db.Exec(ctx, saveDPoPProof, arg.Jti, arg.ExpiresAt)
-	return err
+// ConsumeDPoPProof records the unique identifier (jti) of a DPoP proof until its replay window closes. It affects one
+// row when this call recorded it, and none when a live record of the same jti exists: that is a replay. A record whose
+// window has closed is taken over, so the answer does not depend on when the pruning last ran. The conflict decides
+// between requests that arrive together.
+func (q *Queries) ConsumeDPoPProof(ctx context.Context, arg ConsumeDPoPProofParams) (int64, error) {
+	result, err := q.db.Exec(ctx, consumeDPoPProof, arg.Jti, arg.ExpiresAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

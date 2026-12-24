@@ -22,6 +22,13 @@ type StorageMock struct {
 	t          minimock.Tester
 	finishOnce sync.Once
 
+	funcConsumeDPoPProof          func(ctx context.Context, jti string, expiresAt time.Time) (b1 bool, err error)
+	funcConsumeDPoPProofOrigin    string
+	inspectFuncConsumeDPoPProof   func(ctx context.Context, jti string, expiresAt time.Time)
+	afterConsumeDPoPProofCounter  uint64
+	beforeConsumeDPoPProofCounter uint64
+	ConsumeDPoPProofMock          mStorageMockConsumeDPoPProof
+
 	funcDeleteFederatedSession          func(ctx context.Context, tenantUUID uuid.UUID, partitionID int64, sessionID string) (err error)
 	funcDeleteFederatedSessionOrigin    string
 	inspectFuncDeleteFederatedSession   func(ctx context.Context, tenantUUID uuid.UUID, partitionID int64, sessionID string)
@@ -288,13 +295,6 @@ type StorageMock struct {
 	beforeInTransactionCounter uint64
 	InTransactionMock          mStorageMockInTransaction
 
-	funcIsDPoPProofUsed          func(ctx context.Context, jti string) (b1 bool, err error)
-	funcIsDPoPProofUsedOrigin    string
-	inspectFuncIsDPoPProofUsed   func(ctx context.Context, jti string)
-	afterIsDPoPProofUsedCounter  uint64
-	beforeIsDPoPProofUsedCounter uint64
-	IsDPoPProofUsedMock          mStorageMockIsDPoPProofUsed
-
 	funcIsTokenRevoked          func(ctx context.Context, tokenID string) (b1 bool, err error)
 	funcIsTokenRevokedOrigin    string
 	inspectFuncIsTokenRevoked   func(ctx context.Context, tokenID string)
@@ -400,13 +400,6 @@ type StorageMock struct {
 	beforeSaveAuthSessionCounter uint64
 	SaveAuthSessionMock          mStorageMockSaveAuthSession
 
-	funcSaveDPoPProof          func(ctx context.Context, jti string, expiresAt time.Time) (err error)
-	funcSaveDPoPProofOrigin    string
-	inspectFuncSaveDPoPProof   func(ctx context.Context, jti string, expiresAt time.Time)
-	afterSaveDPoPProofCounter  uint64
-	beforeSaveDPoPProofCounter uint64
-	SaveDPoPProofMock          mStorageMockSaveDPoPProof
-
 	funcSaveFederatedSession          func(ctx context.Context, session model.FederatedSession) (err error)
 	funcSaveFederatedSessionOrigin    string
 	inspectFuncSaveFederatedSession   func(ctx context.Context, session model.FederatedSession)
@@ -499,6 +492,9 @@ func NewStorageMock(t minimock.Tester) *StorageMock {
 	if controller, ok := t.(minimock.MockController); ok {
 		controller.RegisterMocker(m)
 	}
+
+	m.ConsumeDPoPProofMock = mStorageMockConsumeDPoPProof{mock: m}
+	m.ConsumeDPoPProofMock.callArgs = []*StorageMockConsumeDPoPProofParams{}
 
 	m.DeleteFederatedSessionMock = mStorageMockDeleteFederatedSession{mock: m}
 	m.DeleteFederatedSessionMock.callArgs = []*StorageMockDeleteFederatedSessionParams{}
@@ -614,9 +610,6 @@ func NewStorageMock(t minimock.Tester) *StorageMock {
 	m.InTransactionMock = mStorageMockInTransaction{mock: m}
 	m.InTransactionMock.callArgs = []*StorageMockInTransactionParams{}
 
-	m.IsDPoPProofUsedMock = mStorageMockIsDPoPProofUsed{mock: m}
-	m.IsDPoPProofUsedMock.callArgs = []*StorageMockIsDPoPProofUsedParams{}
-
 	m.IsTokenRevokedMock = mStorageMockIsTokenRevoked{mock: m}
 	m.IsTokenRevokedMock.callArgs = []*StorageMockIsTokenRevokedParams{}
 
@@ -662,9 +655,6 @@ func NewStorageMock(t minimock.Tester) *StorageMock {
 	m.SaveAuthSessionMock = mStorageMockSaveAuthSession{mock: m}
 	m.SaveAuthSessionMock.callArgs = []*StorageMockSaveAuthSessionParams{}
 
-	m.SaveDPoPProofMock = mStorageMockSaveDPoPProof{mock: m}
-	m.SaveDPoPProofMock.callArgs = []*StorageMockSaveDPoPProofParams{}
-
 	m.SaveFederatedSessionMock = mStorageMockSaveFederatedSession{mock: m}
 	m.SaveFederatedSessionMock.callArgs = []*StorageMockSaveFederatedSessionParams{}
 
@@ -704,6 +694,380 @@ func NewStorageMock(t minimock.Tester) *StorageMock {
 	t.Cleanup(m.MinimockFinish)
 
 	return m
+}
+
+type mStorageMockConsumeDPoPProof struct {
+	optional           bool
+	mock               *StorageMock
+	defaultExpectation *StorageMockConsumeDPoPProofExpectation
+	expectations       []*StorageMockConsumeDPoPProofExpectation
+
+	callArgs []*StorageMockConsumeDPoPProofParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// StorageMockConsumeDPoPProofExpectation specifies expectation struct of the Storage.ConsumeDPoPProof
+type StorageMockConsumeDPoPProofExpectation struct {
+	mock               *StorageMock
+	params             *StorageMockConsumeDPoPProofParams
+	paramPtrs          *StorageMockConsumeDPoPProofParamPtrs
+	expectationOrigins StorageMockConsumeDPoPProofExpectationOrigins
+	results            *StorageMockConsumeDPoPProofResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// StorageMockConsumeDPoPProofParams contains parameters of the Storage.ConsumeDPoPProof
+type StorageMockConsumeDPoPProofParams struct {
+	ctx       context.Context
+	jti       string
+	expiresAt time.Time
+}
+
+// StorageMockConsumeDPoPProofParamPtrs contains pointers to parameters of the Storage.ConsumeDPoPProof
+type StorageMockConsumeDPoPProofParamPtrs struct {
+	ctx       *context.Context
+	jti       *string
+	expiresAt *time.Time
+}
+
+// StorageMockConsumeDPoPProofResults contains results of the Storage.ConsumeDPoPProof
+type StorageMockConsumeDPoPProofResults struct {
+	b1  bool
+	err error
+}
+
+// StorageMockConsumeDPoPProofOrigins contains origins of expectations of the Storage.ConsumeDPoPProof
+type StorageMockConsumeDPoPProofExpectationOrigins struct {
+	origin          string
+	originCtx       string
+	originJti       string
+	originExpiresAt string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Optional() *mStorageMockConsumeDPoPProof {
+	mmConsumeDPoPProof.optional = true
+	return mmConsumeDPoPProof
+}
+
+// Expect sets up expected params for Storage.ConsumeDPoPProof
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Expect(ctx context.Context, jti string, expiresAt time.Time) *mStorageMockConsumeDPoPProof {
+	if mmConsumeDPoPProof.mock.funcConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Set")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation == nil {
+		mmConsumeDPoPProof.defaultExpectation = &StorageMockConsumeDPoPProofExpectation{}
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.paramPtrs != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by ExpectParams functions")
+	}
+
+	mmConsumeDPoPProof.defaultExpectation.params = &StorageMockConsumeDPoPProofParams{ctx, jti, expiresAt}
+	mmConsumeDPoPProof.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmConsumeDPoPProof.expectations {
+		if minimock.Equal(e.params, mmConsumeDPoPProof.defaultExpectation.params) {
+			mmConsumeDPoPProof.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmConsumeDPoPProof.defaultExpectation.params)
+		}
+	}
+
+	return mmConsumeDPoPProof
+}
+
+// ExpectCtxParam1 sets up expected param ctx for Storage.ConsumeDPoPProof
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) ExpectCtxParam1(ctx context.Context) *mStorageMockConsumeDPoPProof {
+	if mmConsumeDPoPProof.mock.funcConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Set")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation == nil {
+		mmConsumeDPoPProof.defaultExpectation = &StorageMockConsumeDPoPProofExpectation{}
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.params != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Expect")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.paramPtrs == nil {
+		mmConsumeDPoPProof.defaultExpectation.paramPtrs = &StorageMockConsumeDPoPProofParamPtrs{}
+	}
+	mmConsumeDPoPProof.defaultExpectation.paramPtrs.ctx = &ctx
+	mmConsumeDPoPProof.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmConsumeDPoPProof
+}
+
+// ExpectJtiParam2 sets up expected param jti for Storage.ConsumeDPoPProof
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) ExpectJtiParam2(jti string) *mStorageMockConsumeDPoPProof {
+	if mmConsumeDPoPProof.mock.funcConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Set")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation == nil {
+		mmConsumeDPoPProof.defaultExpectation = &StorageMockConsumeDPoPProofExpectation{}
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.params != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Expect")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.paramPtrs == nil {
+		mmConsumeDPoPProof.defaultExpectation.paramPtrs = &StorageMockConsumeDPoPProofParamPtrs{}
+	}
+	mmConsumeDPoPProof.defaultExpectation.paramPtrs.jti = &jti
+	mmConsumeDPoPProof.defaultExpectation.expectationOrigins.originJti = minimock.CallerInfo(1)
+
+	return mmConsumeDPoPProof
+}
+
+// ExpectExpiresAtParam3 sets up expected param expiresAt for Storage.ConsumeDPoPProof
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) ExpectExpiresAtParam3(expiresAt time.Time) *mStorageMockConsumeDPoPProof {
+	if mmConsumeDPoPProof.mock.funcConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Set")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation == nil {
+		mmConsumeDPoPProof.defaultExpectation = &StorageMockConsumeDPoPProofExpectation{}
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.params != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Expect")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation.paramPtrs == nil {
+		mmConsumeDPoPProof.defaultExpectation.paramPtrs = &StorageMockConsumeDPoPProofParamPtrs{}
+	}
+	mmConsumeDPoPProof.defaultExpectation.paramPtrs.expiresAt = &expiresAt
+	mmConsumeDPoPProof.defaultExpectation.expectationOrigins.originExpiresAt = minimock.CallerInfo(1)
+
+	return mmConsumeDPoPProof
+}
+
+// Inspect accepts an inspector function that has same arguments as the Storage.ConsumeDPoPProof
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Inspect(f func(ctx context.Context, jti string, expiresAt time.Time)) *mStorageMockConsumeDPoPProof {
+	if mmConsumeDPoPProof.mock.inspectFuncConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("Inspect function is already set for StorageMock.ConsumeDPoPProof")
+	}
+
+	mmConsumeDPoPProof.mock.inspectFuncConsumeDPoPProof = f
+
+	return mmConsumeDPoPProof
+}
+
+// Return sets up results that will be returned by Storage.ConsumeDPoPProof
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Return(b1 bool, err error) *StorageMock {
+	if mmConsumeDPoPProof.mock.funcConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Set")
+	}
+
+	if mmConsumeDPoPProof.defaultExpectation == nil {
+		mmConsumeDPoPProof.defaultExpectation = &StorageMockConsumeDPoPProofExpectation{mock: mmConsumeDPoPProof.mock}
+	}
+	mmConsumeDPoPProof.defaultExpectation.results = &StorageMockConsumeDPoPProofResults{b1, err}
+	mmConsumeDPoPProof.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmConsumeDPoPProof.mock
+}
+
+// Set uses given function f to mock the Storage.ConsumeDPoPProof method
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Set(f func(ctx context.Context, jti string, expiresAt time.Time) (b1 bool, err error)) *StorageMock {
+	if mmConsumeDPoPProof.defaultExpectation != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("Default expectation is already set for the Storage.ConsumeDPoPProof method")
+	}
+
+	if len(mmConsumeDPoPProof.expectations) > 0 {
+		mmConsumeDPoPProof.mock.t.Fatalf("Some expectations are already set for the Storage.ConsumeDPoPProof method")
+	}
+
+	mmConsumeDPoPProof.mock.funcConsumeDPoPProof = f
+	mmConsumeDPoPProof.mock.funcConsumeDPoPProofOrigin = minimock.CallerInfo(1)
+	return mmConsumeDPoPProof.mock
+}
+
+// When sets expectation for the Storage.ConsumeDPoPProof which will trigger the result defined by the following
+// Then helper
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) When(ctx context.Context, jti string, expiresAt time.Time) *StorageMockConsumeDPoPProofExpectation {
+	if mmConsumeDPoPProof.mock.funcConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.mock.t.Fatalf("StorageMock.ConsumeDPoPProof mock is already set by Set")
+	}
+
+	expectation := &StorageMockConsumeDPoPProofExpectation{
+		mock:               mmConsumeDPoPProof.mock,
+		params:             &StorageMockConsumeDPoPProofParams{ctx, jti, expiresAt},
+		expectationOrigins: StorageMockConsumeDPoPProofExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmConsumeDPoPProof.expectations = append(mmConsumeDPoPProof.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Storage.ConsumeDPoPProof return parameters for the expectation previously defined by the When method
+func (e *StorageMockConsumeDPoPProofExpectation) Then(b1 bool, err error) *StorageMock {
+	e.results = &StorageMockConsumeDPoPProofResults{b1, err}
+	return e.mock
+}
+
+// Times sets number of times Storage.ConsumeDPoPProof should be invoked
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Times(n uint64) *mStorageMockConsumeDPoPProof {
+	if n == 0 {
+		mmConsumeDPoPProof.mock.t.Fatalf("Times of StorageMock.ConsumeDPoPProof mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmConsumeDPoPProof.expectedInvocations, n)
+	mmConsumeDPoPProof.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmConsumeDPoPProof
+}
+
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) invocationsDone() bool {
+	if len(mmConsumeDPoPProof.expectations) == 0 && mmConsumeDPoPProof.defaultExpectation == nil && mmConsumeDPoPProof.mock.funcConsumeDPoPProof == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmConsumeDPoPProof.mock.afterConsumeDPoPProofCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmConsumeDPoPProof.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// ConsumeDPoPProof implements mm_port.Storage
+func (mmConsumeDPoPProof *StorageMock) ConsumeDPoPProof(ctx context.Context, jti string, expiresAt time.Time) (b1 bool, err error) {
+	mm_atomic.AddUint64(&mmConsumeDPoPProof.beforeConsumeDPoPProofCounter, 1)
+	defer mm_atomic.AddUint64(&mmConsumeDPoPProof.afterConsumeDPoPProofCounter, 1)
+
+	mmConsumeDPoPProof.t.Helper()
+
+	if mmConsumeDPoPProof.inspectFuncConsumeDPoPProof != nil {
+		mmConsumeDPoPProof.inspectFuncConsumeDPoPProof(ctx, jti, expiresAt)
+	}
+
+	mm_params := StorageMockConsumeDPoPProofParams{ctx, jti, expiresAt}
+
+	// Record call args
+	mmConsumeDPoPProof.ConsumeDPoPProofMock.mutex.Lock()
+	mmConsumeDPoPProof.ConsumeDPoPProofMock.callArgs = append(mmConsumeDPoPProof.ConsumeDPoPProofMock.callArgs, &mm_params)
+	mmConsumeDPoPProof.ConsumeDPoPProofMock.mutex.Unlock()
+
+	for _, e := range mmConsumeDPoPProof.ConsumeDPoPProofMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.b1, e.results.err
+		}
+	}
+
+	if mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.Counter, 1)
+		mm_want := mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.params
+		mm_want_ptrs := mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.paramPtrs
+
+		mm_got := StorageMockConsumeDPoPProofParams{ctx, jti, expiresAt}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmConsumeDPoPProof.t.Errorf("StorageMock.ConsumeDPoPProof got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+			if mm_want_ptrs.jti != nil && !minimock.Equal(*mm_want_ptrs.jti, mm_got.jti) {
+				mmConsumeDPoPProof.t.Errorf("StorageMock.ConsumeDPoPProof got unexpected parameter jti, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.expectationOrigins.originJti, *mm_want_ptrs.jti, mm_got.jti, minimock.Diff(*mm_want_ptrs.jti, mm_got.jti))
+			}
+
+			if mm_want_ptrs.expiresAt != nil && !minimock.Equal(*mm_want_ptrs.expiresAt, mm_got.expiresAt) {
+				mmConsumeDPoPProof.t.Errorf("StorageMock.ConsumeDPoPProof got unexpected parameter expiresAt, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.expectationOrigins.originExpiresAt, *mm_want_ptrs.expiresAt, mm_got.expiresAt, minimock.Diff(*mm_want_ptrs.expiresAt, mm_got.expiresAt))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmConsumeDPoPProof.t.Errorf("StorageMock.ConsumeDPoPProof got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmConsumeDPoPProof.ConsumeDPoPProofMock.defaultExpectation.results
+		if mm_results == nil {
+			mmConsumeDPoPProof.t.Fatal("No results are set for the StorageMock.ConsumeDPoPProof")
+		}
+		return (*mm_results).b1, (*mm_results).err
+	}
+	if mmConsumeDPoPProof.funcConsumeDPoPProof != nil {
+		return mmConsumeDPoPProof.funcConsumeDPoPProof(ctx, jti, expiresAt)
+	}
+	mmConsumeDPoPProof.t.Fatalf("Unexpected call to StorageMock.ConsumeDPoPProof. %v %v %v", ctx, jti, expiresAt)
+	return
+}
+
+// ConsumeDPoPProofAfterCounter returns a count of finished StorageMock.ConsumeDPoPProof invocations
+func (mmConsumeDPoPProof *StorageMock) ConsumeDPoPProofAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmConsumeDPoPProof.afterConsumeDPoPProofCounter)
+}
+
+// ConsumeDPoPProofBeforeCounter returns a count of StorageMock.ConsumeDPoPProof invocations
+func (mmConsumeDPoPProof *StorageMock) ConsumeDPoPProofBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmConsumeDPoPProof.beforeConsumeDPoPProofCounter)
+}
+
+// Calls returns a list of arguments used in each call to StorageMock.ConsumeDPoPProof.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmConsumeDPoPProof *mStorageMockConsumeDPoPProof) Calls() []*StorageMockConsumeDPoPProofParams {
+	mmConsumeDPoPProof.mutex.RLock()
+
+	argCopy := make([]*StorageMockConsumeDPoPProofParams, len(mmConsumeDPoPProof.callArgs))
+	copy(argCopy, mmConsumeDPoPProof.callArgs)
+
+	mmConsumeDPoPProof.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockConsumeDPoPProofDone returns true if the count of the ConsumeDPoPProof invocations corresponds
+// the number of defined expectations
+func (m *StorageMock) MinimockConsumeDPoPProofDone() bool {
+	if m.ConsumeDPoPProofMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.ConsumeDPoPProofMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.ConsumeDPoPProofMock.invocationsDone()
+}
+
+// MinimockConsumeDPoPProofInspect logs each unmet expectation
+func (m *StorageMock) MinimockConsumeDPoPProofInspect() {
+	for _, e := range m.ConsumeDPoPProofMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to StorageMock.ConsumeDPoPProof at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterConsumeDPoPProofCounter := mm_atomic.LoadUint64(&m.afterConsumeDPoPProofCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.ConsumeDPoPProofMock.defaultExpectation != nil && afterConsumeDPoPProofCounter < 1 {
+		if m.ConsumeDPoPProofMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to StorageMock.ConsumeDPoPProof at\n%s", m.ConsumeDPoPProofMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to StorageMock.ConsumeDPoPProof at\n%s with params: %#v", m.ConsumeDPoPProofMock.defaultExpectation.expectationOrigins.origin, *m.ConsumeDPoPProofMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcConsumeDPoPProof != nil && afterConsumeDPoPProofCounter < 1 {
+		m.t.Errorf("Expected call to StorageMock.ConsumeDPoPProof at\n%s", m.funcConsumeDPoPProofOrigin)
+	}
+
+	if !m.ConsumeDPoPProofMock.invocationsDone() && afterConsumeDPoPProofCounter > 0 {
+		m.t.Errorf("Expected %d calls to StorageMock.ConsumeDPoPProof at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.ConsumeDPoPProofMock.expectedInvocations), m.ConsumeDPoPProofMock.expectedInvocationsOrigin, afterConsumeDPoPProofCounter)
+	}
 }
 
 type mStorageMockDeleteFederatedSession struct {
@@ -15319,349 +15683,6 @@ func (m *StorageMock) MinimockInTransactionInspect() {
 	}
 }
 
-type mStorageMockIsDPoPProofUsed struct {
-	optional           bool
-	mock               *StorageMock
-	defaultExpectation *StorageMockIsDPoPProofUsedExpectation
-	expectations       []*StorageMockIsDPoPProofUsedExpectation
-
-	callArgs []*StorageMockIsDPoPProofUsedParams
-	mutex    sync.RWMutex
-
-	expectedInvocations       uint64
-	expectedInvocationsOrigin string
-}
-
-// StorageMockIsDPoPProofUsedExpectation specifies expectation struct of the Storage.IsDPoPProofUsed
-type StorageMockIsDPoPProofUsedExpectation struct {
-	mock               *StorageMock
-	params             *StorageMockIsDPoPProofUsedParams
-	paramPtrs          *StorageMockIsDPoPProofUsedParamPtrs
-	expectationOrigins StorageMockIsDPoPProofUsedExpectationOrigins
-	results            *StorageMockIsDPoPProofUsedResults
-	returnOrigin       string
-	Counter            uint64
-}
-
-// StorageMockIsDPoPProofUsedParams contains parameters of the Storage.IsDPoPProofUsed
-type StorageMockIsDPoPProofUsedParams struct {
-	ctx context.Context
-	jti string
-}
-
-// StorageMockIsDPoPProofUsedParamPtrs contains pointers to parameters of the Storage.IsDPoPProofUsed
-type StorageMockIsDPoPProofUsedParamPtrs struct {
-	ctx *context.Context
-	jti *string
-}
-
-// StorageMockIsDPoPProofUsedResults contains results of the Storage.IsDPoPProofUsed
-type StorageMockIsDPoPProofUsedResults struct {
-	b1  bool
-	err error
-}
-
-// StorageMockIsDPoPProofUsedOrigins contains origins of expectations of the Storage.IsDPoPProofUsed
-type StorageMockIsDPoPProofUsedExpectationOrigins struct {
-	origin    string
-	originCtx string
-	originJti string
-}
-
-// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
-// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
-// Optional() makes method check to work in '0 or more' mode.
-// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
-// catch the problems when the expected method call is totally skipped during test run.
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Optional() *mStorageMockIsDPoPProofUsed {
-	mmIsDPoPProofUsed.optional = true
-	return mmIsDPoPProofUsed
-}
-
-// Expect sets up expected params for Storage.IsDPoPProofUsed
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Expect(ctx context.Context, jti string) *mStorageMockIsDPoPProofUsed {
-	if mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Set")
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation == nil {
-		mmIsDPoPProofUsed.defaultExpectation = &StorageMockIsDPoPProofUsedExpectation{}
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation.paramPtrs != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by ExpectParams functions")
-	}
-
-	mmIsDPoPProofUsed.defaultExpectation.params = &StorageMockIsDPoPProofUsedParams{ctx, jti}
-	mmIsDPoPProofUsed.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
-	for _, e := range mmIsDPoPProofUsed.expectations {
-		if minimock.Equal(e.params, mmIsDPoPProofUsed.defaultExpectation.params) {
-			mmIsDPoPProofUsed.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmIsDPoPProofUsed.defaultExpectation.params)
-		}
-	}
-
-	return mmIsDPoPProofUsed
-}
-
-// ExpectCtxParam1 sets up expected param ctx for Storage.IsDPoPProofUsed
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) ExpectCtxParam1(ctx context.Context) *mStorageMockIsDPoPProofUsed {
-	if mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Set")
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation == nil {
-		mmIsDPoPProofUsed.defaultExpectation = &StorageMockIsDPoPProofUsedExpectation{}
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation.params != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Expect")
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation.paramPtrs == nil {
-		mmIsDPoPProofUsed.defaultExpectation.paramPtrs = &StorageMockIsDPoPProofUsedParamPtrs{}
-	}
-	mmIsDPoPProofUsed.defaultExpectation.paramPtrs.ctx = &ctx
-	mmIsDPoPProofUsed.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
-
-	return mmIsDPoPProofUsed
-}
-
-// ExpectJtiParam2 sets up expected param jti for Storage.IsDPoPProofUsed
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) ExpectJtiParam2(jti string) *mStorageMockIsDPoPProofUsed {
-	if mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Set")
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation == nil {
-		mmIsDPoPProofUsed.defaultExpectation = &StorageMockIsDPoPProofUsedExpectation{}
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation.params != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Expect")
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation.paramPtrs == nil {
-		mmIsDPoPProofUsed.defaultExpectation.paramPtrs = &StorageMockIsDPoPProofUsedParamPtrs{}
-	}
-	mmIsDPoPProofUsed.defaultExpectation.paramPtrs.jti = &jti
-	mmIsDPoPProofUsed.defaultExpectation.expectationOrigins.originJti = minimock.CallerInfo(1)
-
-	return mmIsDPoPProofUsed
-}
-
-// Inspect accepts an inspector function that has same arguments as the Storage.IsDPoPProofUsed
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Inspect(f func(ctx context.Context, jti string)) *mStorageMockIsDPoPProofUsed {
-	if mmIsDPoPProofUsed.mock.inspectFuncIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("Inspect function is already set for StorageMock.IsDPoPProofUsed")
-	}
-
-	mmIsDPoPProofUsed.mock.inspectFuncIsDPoPProofUsed = f
-
-	return mmIsDPoPProofUsed
-}
-
-// Return sets up results that will be returned by Storage.IsDPoPProofUsed
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Return(b1 bool, err error) *StorageMock {
-	if mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Set")
-	}
-
-	if mmIsDPoPProofUsed.defaultExpectation == nil {
-		mmIsDPoPProofUsed.defaultExpectation = &StorageMockIsDPoPProofUsedExpectation{mock: mmIsDPoPProofUsed.mock}
-	}
-	mmIsDPoPProofUsed.defaultExpectation.results = &StorageMockIsDPoPProofUsedResults{b1, err}
-	mmIsDPoPProofUsed.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
-	return mmIsDPoPProofUsed.mock
-}
-
-// Set uses given function f to mock the Storage.IsDPoPProofUsed method
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Set(f func(ctx context.Context, jti string) (b1 bool, err error)) *StorageMock {
-	if mmIsDPoPProofUsed.defaultExpectation != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("Default expectation is already set for the Storage.IsDPoPProofUsed method")
-	}
-
-	if len(mmIsDPoPProofUsed.expectations) > 0 {
-		mmIsDPoPProofUsed.mock.t.Fatalf("Some expectations are already set for the Storage.IsDPoPProofUsed method")
-	}
-
-	mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed = f
-	mmIsDPoPProofUsed.mock.funcIsDPoPProofUsedOrigin = minimock.CallerInfo(1)
-	return mmIsDPoPProofUsed.mock
-}
-
-// When sets expectation for the Storage.IsDPoPProofUsed which will trigger the result defined by the following
-// Then helper
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) When(ctx context.Context, jti string) *StorageMockIsDPoPProofUsedExpectation {
-	if mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.mock.t.Fatalf("StorageMock.IsDPoPProofUsed mock is already set by Set")
-	}
-
-	expectation := &StorageMockIsDPoPProofUsedExpectation{
-		mock:               mmIsDPoPProofUsed.mock,
-		params:             &StorageMockIsDPoPProofUsedParams{ctx, jti},
-		expectationOrigins: StorageMockIsDPoPProofUsedExpectationOrigins{origin: minimock.CallerInfo(1)},
-	}
-	mmIsDPoPProofUsed.expectations = append(mmIsDPoPProofUsed.expectations, expectation)
-	return expectation
-}
-
-// Then sets up Storage.IsDPoPProofUsed return parameters for the expectation previously defined by the When method
-func (e *StorageMockIsDPoPProofUsedExpectation) Then(b1 bool, err error) *StorageMock {
-	e.results = &StorageMockIsDPoPProofUsedResults{b1, err}
-	return e.mock
-}
-
-// Times sets number of times Storage.IsDPoPProofUsed should be invoked
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Times(n uint64) *mStorageMockIsDPoPProofUsed {
-	if n == 0 {
-		mmIsDPoPProofUsed.mock.t.Fatalf("Times of StorageMock.IsDPoPProofUsed mock can not be zero")
-	}
-	mm_atomic.StoreUint64(&mmIsDPoPProofUsed.expectedInvocations, n)
-	mmIsDPoPProofUsed.expectedInvocationsOrigin = minimock.CallerInfo(1)
-	return mmIsDPoPProofUsed
-}
-
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) invocationsDone() bool {
-	if len(mmIsDPoPProofUsed.expectations) == 0 && mmIsDPoPProofUsed.defaultExpectation == nil && mmIsDPoPProofUsed.mock.funcIsDPoPProofUsed == nil {
-		return true
-	}
-
-	totalInvocations := mm_atomic.LoadUint64(&mmIsDPoPProofUsed.mock.afterIsDPoPProofUsedCounter)
-	expectedInvocations := mm_atomic.LoadUint64(&mmIsDPoPProofUsed.expectedInvocations)
-
-	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
-}
-
-// IsDPoPProofUsed implements mm_port.Storage
-func (mmIsDPoPProofUsed *StorageMock) IsDPoPProofUsed(ctx context.Context, jti string) (b1 bool, err error) {
-	mm_atomic.AddUint64(&mmIsDPoPProofUsed.beforeIsDPoPProofUsedCounter, 1)
-	defer mm_atomic.AddUint64(&mmIsDPoPProofUsed.afterIsDPoPProofUsedCounter, 1)
-
-	mmIsDPoPProofUsed.t.Helper()
-
-	if mmIsDPoPProofUsed.inspectFuncIsDPoPProofUsed != nil {
-		mmIsDPoPProofUsed.inspectFuncIsDPoPProofUsed(ctx, jti)
-	}
-
-	mm_params := StorageMockIsDPoPProofUsedParams{ctx, jti}
-
-	// Record call args
-	mmIsDPoPProofUsed.IsDPoPProofUsedMock.mutex.Lock()
-	mmIsDPoPProofUsed.IsDPoPProofUsedMock.callArgs = append(mmIsDPoPProofUsed.IsDPoPProofUsedMock.callArgs, &mm_params)
-	mmIsDPoPProofUsed.IsDPoPProofUsedMock.mutex.Unlock()
-
-	for _, e := range mmIsDPoPProofUsed.IsDPoPProofUsedMock.expectations {
-		if minimock.Equal(*e.params, mm_params) {
-			mm_atomic.AddUint64(&e.Counter, 1)
-			return e.results.b1, e.results.err
-		}
-	}
-
-	if mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation != nil {
-		mm_atomic.AddUint64(&mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.Counter, 1)
-		mm_want := mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.params
-		mm_want_ptrs := mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.paramPtrs
-
-		mm_got := StorageMockIsDPoPProofUsedParams{ctx, jti}
-
-		if mm_want_ptrs != nil {
-
-			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
-				mmIsDPoPProofUsed.t.Errorf("StorageMock.IsDPoPProofUsed got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
-			}
-
-			if mm_want_ptrs.jti != nil && !minimock.Equal(*mm_want_ptrs.jti, mm_got.jti) {
-				mmIsDPoPProofUsed.t.Errorf("StorageMock.IsDPoPProofUsed got unexpected parameter jti, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.expectationOrigins.originJti, *mm_want_ptrs.jti, mm_got.jti, minimock.Diff(*mm_want_ptrs.jti, mm_got.jti))
-			}
-
-		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
-			mmIsDPoPProofUsed.t.Errorf("StorageMock.IsDPoPProofUsed got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-				mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
-		}
-
-		mm_results := mmIsDPoPProofUsed.IsDPoPProofUsedMock.defaultExpectation.results
-		if mm_results == nil {
-			mmIsDPoPProofUsed.t.Fatal("No results are set for the StorageMock.IsDPoPProofUsed")
-		}
-		return (*mm_results).b1, (*mm_results).err
-	}
-	if mmIsDPoPProofUsed.funcIsDPoPProofUsed != nil {
-		return mmIsDPoPProofUsed.funcIsDPoPProofUsed(ctx, jti)
-	}
-	mmIsDPoPProofUsed.t.Fatalf("Unexpected call to StorageMock.IsDPoPProofUsed. %v %v", ctx, jti)
-	return
-}
-
-// IsDPoPProofUsedAfterCounter returns a count of finished StorageMock.IsDPoPProofUsed invocations
-func (mmIsDPoPProofUsed *StorageMock) IsDPoPProofUsedAfterCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmIsDPoPProofUsed.afterIsDPoPProofUsedCounter)
-}
-
-// IsDPoPProofUsedBeforeCounter returns a count of StorageMock.IsDPoPProofUsed invocations
-func (mmIsDPoPProofUsed *StorageMock) IsDPoPProofUsedBeforeCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmIsDPoPProofUsed.beforeIsDPoPProofUsedCounter)
-}
-
-// Calls returns a list of arguments used in each call to StorageMock.IsDPoPProofUsed.
-// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
-func (mmIsDPoPProofUsed *mStorageMockIsDPoPProofUsed) Calls() []*StorageMockIsDPoPProofUsedParams {
-	mmIsDPoPProofUsed.mutex.RLock()
-
-	argCopy := make([]*StorageMockIsDPoPProofUsedParams, len(mmIsDPoPProofUsed.callArgs))
-	copy(argCopy, mmIsDPoPProofUsed.callArgs)
-
-	mmIsDPoPProofUsed.mutex.RUnlock()
-
-	return argCopy
-}
-
-// MinimockIsDPoPProofUsedDone returns true if the count of the IsDPoPProofUsed invocations corresponds
-// the number of defined expectations
-func (m *StorageMock) MinimockIsDPoPProofUsedDone() bool {
-	if m.IsDPoPProofUsedMock.optional {
-		// Optional methods provide '0 or more' call count restriction.
-		return true
-	}
-
-	for _, e := range m.IsDPoPProofUsedMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			return false
-		}
-	}
-
-	return m.IsDPoPProofUsedMock.invocationsDone()
-}
-
-// MinimockIsDPoPProofUsedInspect logs each unmet expectation
-func (m *StorageMock) MinimockIsDPoPProofUsedInspect() {
-	for _, e := range m.IsDPoPProofUsedMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			m.t.Errorf("Expected call to StorageMock.IsDPoPProofUsed at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
-		}
-	}
-
-	afterIsDPoPProofUsedCounter := mm_atomic.LoadUint64(&m.afterIsDPoPProofUsedCounter)
-	// if default expectation was set then invocations count should be greater than zero
-	if m.IsDPoPProofUsedMock.defaultExpectation != nil && afterIsDPoPProofUsedCounter < 1 {
-		if m.IsDPoPProofUsedMock.defaultExpectation.params == nil {
-			m.t.Errorf("Expected call to StorageMock.IsDPoPProofUsed at\n%s", m.IsDPoPProofUsedMock.defaultExpectation.returnOrigin)
-		} else {
-			m.t.Errorf("Expected call to StorageMock.IsDPoPProofUsed at\n%s with params: %#v", m.IsDPoPProofUsedMock.defaultExpectation.expectationOrigins.origin, *m.IsDPoPProofUsedMock.defaultExpectation.params)
-		}
-	}
-	// if func was set then invocations count should be greater than zero
-	if m.funcIsDPoPProofUsed != nil && afterIsDPoPProofUsedCounter < 1 {
-		m.t.Errorf("Expected call to StorageMock.IsDPoPProofUsed at\n%s", m.funcIsDPoPProofUsedOrigin)
-	}
-
-	if !m.IsDPoPProofUsedMock.invocationsDone() && afterIsDPoPProofUsedCounter > 0 {
-		m.t.Errorf("Expected %d calls to StorageMock.IsDPoPProofUsed at\n%s but found %d calls",
-			mm_atomic.LoadUint64(&m.IsDPoPProofUsedMock.expectedInvocations), m.IsDPoPProofUsedMock.expectedInvocationsOrigin, afterIsDPoPProofUsedCounter)
-	}
-}
-
 type mStorageMockIsTokenRevoked struct {
 	optional           bool
 	mock               *StorageMock
@@ -21107,379 +21128,6 @@ func (m *StorageMock) MinimockSaveAuthSessionInspect() {
 	}
 }
 
-type mStorageMockSaveDPoPProof struct {
-	optional           bool
-	mock               *StorageMock
-	defaultExpectation *StorageMockSaveDPoPProofExpectation
-	expectations       []*StorageMockSaveDPoPProofExpectation
-
-	callArgs []*StorageMockSaveDPoPProofParams
-	mutex    sync.RWMutex
-
-	expectedInvocations       uint64
-	expectedInvocationsOrigin string
-}
-
-// StorageMockSaveDPoPProofExpectation specifies expectation struct of the Storage.SaveDPoPProof
-type StorageMockSaveDPoPProofExpectation struct {
-	mock               *StorageMock
-	params             *StorageMockSaveDPoPProofParams
-	paramPtrs          *StorageMockSaveDPoPProofParamPtrs
-	expectationOrigins StorageMockSaveDPoPProofExpectationOrigins
-	results            *StorageMockSaveDPoPProofResults
-	returnOrigin       string
-	Counter            uint64
-}
-
-// StorageMockSaveDPoPProofParams contains parameters of the Storage.SaveDPoPProof
-type StorageMockSaveDPoPProofParams struct {
-	ctx       context.Context
-	jti       string
-	expiresAt time.Time
-}
-
-// StorageMockSaveDPoPProofParamPtrs contains pointers to parameters of the Storage.SaveDPoPProof
-type StorageMockSaveDPoPProofParamPtrs struct {
-	ctx       *context.Context
-	jti       *string
-	expiresAt *time.Time
-}
-
-// StorageMockSaveDPoPProofResults contains results of the Storage.SaveDPoPProof
-type StorageMockSaveDPoPProofResults struct {
-	err error
-}
-
-// StorageMockSaveDPoPProofOrigins contains origins of expectations of the Storage.SaveDPoPProof
-type StorageMockSaveDPoPProofExpectationOrigins struct {
-	origin          string
-	originCtx       string
-	originJti       string
-	originExpiresAt string
-}
-
-// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
-// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
-// Optional() makes method check to work in '0 or more' mode.
-// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
-// catch the problems when the expected method call is totally skipped during test run.
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Optional() *mStorageMockSaveDPoPProof {
-	mmSaveDPoPProof.optional = true
-	return mmSaveDPoPProof
-}
-
-// Expect sets up expected params for Storage.SaveDPoPProof
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Expect(ctx context.Context, jti string, expiresAt time.Time) *mStorageMockSaveDPoPProof {
-	if mmSaveDPoPProof.mock.funcSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Set")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation == nil {
-		mmSaveDPoPProof.defaultExpectation = &StorageMockSaveDPoPProofExpectation{}
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.paramPtrs != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by ExpectParams functions")
-	}
-
-	mmSaveDPoPProof.defaultExpectation.params = &StorageMockSaveDPoPProofParams{ctx, jti, expiresAt}
-	mmSaveDPoPProof.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
-	for _, e := range mmSaveDPoPProof.expectations {
-		if minimock.Equal(e.params, mmSaveDPoPProof.defaultExpectation.params) {
-			mmSaveDPoPProof.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmSaveDPoPProof.defaultExpectation.params)
-		}
-	}
-
-	return mmSaveDPoPProof
-}
-
-// ExpectCtxParam1 sets up expected param ctx for Storage.SaveDPoPProof
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) ExpectCtxParam1(ctx context.Context) *mStorageMockSaveDPoPProof {
-	if mmSaveDPoPProof.mock.funcSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Set")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation == nil {
-		mmSaveDPoPProof.defaultExpectation = &StorageMockSaveDPoPProofExpectation{}
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.params != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Expect")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.paramPtrs == nil {
-		mmSaveDPoPProof.defaultExpectation.paramPtrs = &StorageMockSaveDPoPProofParamPtrs{}
-	}
-	mmSaveDPoPProof.defaultExpectation.paramPtrs.ctx = &ctx
-	mmSaveDPoPProof.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
-
-	return mmSaveDPoPProof
-}
-
-// ExpectJtiParam2 sets up expected param jti for Storage.SaveDPoPProof
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) ExpectJtiParam2(jti string) *mStorageMockSaveDPoPProof {
-	if mmSaveDPoPProof.mock.funcSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Set")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation == nil {
-		mmSaveDPoPProof.defaultExpectation = &StorageMockSaveDPoPProofExpectation{}
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.params != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Expect")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.paramPtrs == nil {
-		mmSaveDPoPProof.defaultExpectation.paramPtrs = &StorageMockSaveDPoPProofParamPtrs{}
-	}
-	mmSaveDPoPProof.defaultExpectation.paramPtrs.jti = &jti
-	mmSaveDPoPProof.defaultExpectation.expectationOrigins.originJti = minimock.CallerInfo(1)
-
-	return mmSaveDPoPProof
-}
-
-// ExpectExpiresAtParam3 sets up expected param expiresAt for Storage.SaveDPoPProof
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) ExpectExpiresAtParam3(expiresAt time.Time) *mStorageMockSaveDPoPProof {
-	if mmSaveDPoPProof.mock.funcSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Set")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation == nil {
-		mmSaveDPoPProof.defaultExpectation = &StorageMockSaveDPoPProofExpectation{}
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.params != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Expect")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation.paramPtrs == nil {
-		mmSaveDPoPProof.defaultExpectation.paramPtrs = &StorageMockSaveDPoPProofParamPtrs{}
-	}
-	mmSaveDPoPProof.defaultExpectation.paramPtrs.expiresAt = &expiresAt
-	mmSaveDPoPProof.defaultExpectation.expectationOrigins.originExpiresAt = minimock.CallerInfo(1)
-
-	return mmSaveDPoPProof
-}
-
-// Inspect accepts an inspector function that has same arguments as the Storage.SaveDPoPProof
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Inspect(f func(ctx context.Context, jti string, expiresAt time.Time)) *mStorageMockSaveDPoPProof {
-	if mmSaveDPoPProof.mock.inspectFuncSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("Inspect function is already set for StorageMock.SaveDPoPProof")
-	}
-
-	mmSaveDPoPProof.mock.inspectFuncSaveDPoPProof = f
-
-	return mmSaveDPoPProof
-}
-
-// Return sets up results that will be returned by Storage.SaveDPoPProof
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Return(err error) *StorageMock {
-	if mmSaveDPoPProof.mock.funcSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Set")
-	}
-
-	if mmSaveDPoPProof.defaultExpectation == nil {
-		mmSaveDPoPProof.defaultExpectation = &StorageMockSaveDPoPProofExpectation{mock: mmSaveDPoPProof.mock}
-	}
-	mmSaveDPoPProof.defaultExpectation.results = &StorageMockSaveDPoPProofResults{err}
-	mmSaveDPoPProof.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
-	return mmSaveDPoPProof.mock
-}
-
-// Set uses given function f to mock the Storage.SaveDPoPProof method
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Set(f func(ctx context.Context, jti string, expiresAt time.Time) (err error)) *StorageMock {
-	if mmSaveDPoPProof.defaultExpectation != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("Default expectation is already set for the Storage.SaveDPoPProof method")
-	}
-
-	if len(mmSaveDPoPProof.expectations) > 0 {
-		mmSaveDPoPProof.mock.t.Fatalf("Some expectations are already set for the Storage.SaveDPoPProof method")
-	}
-
-	mmSaveDPoPProof.mock.funcSaveDPoPProof = f
-	mmSaveDPoPProof.mock.funcSaveDPoPProofOrigin = minimock.CallerInfo(1)
-	return mmSaveDPoPProof.mock
-}
-
-// When sets expectation for the Storage.SaveDPoPProof which will trigger the result defined by the following
-// Then helper
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) When(ctx context.Context, jti string, expiresAt time.Time) *StorageMockSaveDPoPProofExpectation {
-	if mmSaveDPoPProof.mock.funcSaveDPoPProof != nil {
-		mmSaveDPoPProof.mock.t.Fatalf("StorageMock.SaveDPoPProof mock is already set by Set")
-	}
-
-	expectation := &StorageMockSaveDPoPProofExpectation{
-		mock:               mmSaveDPoPProof.mock,
-		params:             &StorageMockSaveDPoPProofParams{ctx, jti, expiresAt},
-		expectationOrigins: StorageMockSaveDPoPProofExpectationOrigins{origin: minimock.CallerInfo(1)},
-	}
-	mmSaveDPoPProof.expectations = append(mmSaveDPoPProof.expectations, expectation)
-	return expectation
-}
-
-// Then sets up Storage.SaveDPoPProof return parameters for the expectation previously defined by the When method
-func (e *StorageMockSaveDPoPProofExpectation) Then(err error) *StorageMock {
-	e.results = &StorageMockSaveDPoPProofResults{err}
-	return e.mock
-}
-
-// Times sets number of times Storage.SaveDPoPProof should be invoked
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Times(n uint64) *mStorageMockSaveDPoPProof {
-	if n == 0 {
-		mmSaveDPoPProof.mock.t.Fatalf("Times of StorageMock.SaveDPoPProof mock can not be zero")
-	}
-	mm_atomic.StoreUint64(&mmSaveDPoPProof.expectedInvocations, n)
-	mmSaveDPoPProof.expectedInvocationsOrigin = minimock.CallerInfo(1)
-	return mmSaveDPoPProof
-}
-
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) invocationsDone() bool {
-	if len(mmSaveDPoPProof.expectations) == 0 && mmSaveDPoPProof.defaultExpectation == nil && mmSaveDPoPProof.mock.funcSaveDPoPProof == nil {
-		return true
-	}
-
-	totalInvocations := mm_atomic.LoadUint64(&mmSaveDPoPProof.mock.afterSaveDPoPProofCounter)
-	expectedInvocations := mm_atomic.LoadUint64(&mmSaveDPoPProof.expectedInvocations)
-
-	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
-}
-
-// SaveDPoPProof implements mm_port.Storage
-func (mmSaveDPoPProof *StorageMock) SaveDPoPProof(ctx context.Context, jti string, expiresAt time.Time) (err error) {
-	mm_atomic.AddUint64(&mmSaveDPoPProof.beforeSaveDPoPProofCounter, 1)
-	defer mm_atomic.AddUint64(&mmSaveDPoPProof.afterSaveDPoPProofCounter, 1)
-
-	mmSaveDPoPProof.t.Helper()
-
-	if mmSaveDPoPProof.inspectFuncSaveDPoPProof != nil {
-		mmSaveDPoPProof.inspectFuncSaveDPoPProof(ctx, jti, expiresAt)
-	}
-
-	mm_params := StorageMockSaveDPoPProofParams{ctx, jti, expiresAt}
-
-	// Record call args
-	mmSaveDPoPProof.SaveDPoPProofMock.mutex.Lock()
-	mmSaveDPoPProof.SaveDPoPProofMock.callArgs = append(mmSaveDPoPProof.SaveDPoPProofMock.callArgs, &mm_params)
-	mmSaveDPoPProof.SaveDPoPProofMock.mutex.Unlock()
-
-	for _, e := range mmSaveDPoPProof.SaveDPoPProofMock.expectations {
-		if minimock.Equal(*e.params, mm_params) {
-			mm_atomic.AddUint64(&e.Counter, 1)
-			return e.results.err
-		}
-	}
-
-	if mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation != nil {
-		mm_atomic.AddUint64(&mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.Counter, 1)
-		mm_want := mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.params
-		mm_want_ptrs := mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.paramPtrs
-
-		mm_got := StorageMockSaveDPoPProofParams{ctx, jti, expiresAt}
-
-		if mm_want_ptrs != nil {
-
-			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
-				mmSaveDPoPProof.t.Errorf("StorageMock.SaveDPoPProof got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
-			}
-
-			if mm_want_ptrs.jti != nil && !minimock.Equal(*mm_want_ptrs.jti, mm_got.jti) {
-				mmSaveDPoPProof.t.Errorf("StorageMock.SaveDPoPProof got unexpected parameter jti, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.expectationOrigins.originJti, *mm_want_ptrs.jti, mm_got.jti, minimock.Diff(*mm_want_ptrs.jti, mm_got.jti))
-			}
-
-			if mm_want_ptrs.expiresAt != nil && !minimock.Equal(*mm_want_ptrs.expiresAt, mm_got.expiresAt) {
-				mmSaveDPoPProof.t.Errorf("StorageMock.SaveDPoPProof got unexpected parameter expiresAt, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.expectationOrigins.originExpiresAt, *mm_want_ptrs.expiresAt, mm_got.expiresAt, minimock.Diff(*mm_want_ptrs.expiresAt, mm_got.expiresAt))
-			}
-
-		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
-			mmSaveDPoPProof.t.Errorf("StorageMock.SaveDPoPProof got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-				mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
-		}
-
-		mm_results := mmSaveDPoPProof.SaveDPoPProofMock.defaultExpectation.results
-		if mm_results == nil {
-			mmSaveDPoPProof.t.Fatal("No results are set for the StorageMock.SaveDPoPProof")
-		}
-		return (*mm_results).err
-	}
-	if mmSaveDPoPProof.funcSaveDPoPProof != nil {
-		return mmSaveDPoPProof.funcSaveDPoPProof(ctx, jti, expiresAt)
-	}
-	mmSaveDPoPProof.t.Fatalf("Unexpected call to StorageMock.SaveDPoPProof. %v %v %v", ctx, jti, expiresAt)
-	return
-}
-
-// SaveDPoPProofAfterCounter returns a count of finished StorageMock.SaveDPoPProof invocations
-func (mmSaveDPoPProof *StorageMock) SaveDPoPProofAfterCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmSaveDPoPProof.afterSaveDPoPProofCounter)
-}
-
-// SaveDPoPProofBeforeCounter returns a count of StorageMock.SaveDPoPProof invocations
-func (mmSaveDPoPProof *StorageMock) SaveDPoPProofBeforeCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmSaveDPoPProof.beforeSaveDPoPProofCounter)
-}
-
-// Calls returns a list of arguments used in each call to StorageMock.SaveDPoPProof.
-// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
-func (mmSaveDPoPProof *mStorageMockSaveDPoPProof) Calls() []*StorageMockSaveDPoPProofParams {
-	mmSaveDPoPProof.mutex.RLock()
-
-	argCopy := make([]*StorageMockSaveDPoPProofParams, len(mmSaveDPoPProof.callArgs))
-	copy(argCopy, mmSaveDPoPProof.callArgs)
-
-	mmSaveDPoPProof.mutex.RUnlock()
-
-	return argCopy
-}
-
-// MinimockSaveDPoPProofDone returns true if the count of the SaveDPoPProof invocations corresponds
-// the number of defined expectations
-func (m *StorageMock) MinimockSaveDPoPProofDone() bool {
-	if m.SaveDPoPProofMock.optional {
-		// Optional methods provide '0 or more' call count restriction.
-		return true
-	}
-
-	for _, e := range m.SaveDPoPProofMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			return false
-		}
-	}
-
-	return m.SaveDPoPProofMock.invocationsDone()
-}
-
-// MinimockSaveDPoPProofInspect logs each unmet expectation
-func (m *StorageMock) MinimockSaveDPoPProofInspect() {
-	for _, e := range m.SaveDPoPProofMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			m.t.Errorf("Expected call to StorageMock.SaveDPoPProof at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
-		}
-	}
-
-	afterSaveDPoPProofCounter := mm_atomic.LoadUint64(&m.afterSaveDPoPProofCounter)
-	// if default expectation was set then invocations count should be greater than zero
-	if m.SaveDPoPProofMock.defaultExpectation != nil && afterSaveDPoPProofCounter < 1 {
-		if m.SaveDPoPProofMock.defaultExpectation.params == nil {
-			m.t.Errorf("Expected call to StorageMock.SaveDPoPProof at\n%s", m.SaveDPoPProofMock.defaultExpectation.returnOrigin)
-		} else {
-			m.t.Errorf("Expected call to StorageMock.SaveDPoPProof at\n%s with params: %#v", m.SaveDPoPProofMock.defaultExpectation.expectationOrigins.origin, *m.SaveDPoPProofMock.defaultExpectation.params)
-		}
-	}
-	// if func was set then invocations count should be greater than zero
-	if m.funcSaveDPoPProof != nil && afterSaveDPoPProofCounter < 1 {
-		m.t.Errorf("Expected call to StorageMock.SaveDPoPProof at\n%s", m.funcSaveDPoPProofOrigin)
-	}
-
-	if !m.SaveDPoPProofMock.invocationsDone() && afterSaveDPoPProofCounter > 0 {
-		m.t.Errorf("Expected %d calls to StorageMock.SaveDPoPProof at\n%s but found %d calls",
-			mm_atomic.LoadUint64(&m.SaveDPoPProofMock.expectedInvocations), m.SaveDPoPProofMock.expectedInvocationsOrigin, afterSaveDPoPProofCounter)
-	}
-}
-
 type mStorageMockSaveFederatedSession struct {
 	optional           bool
 	mock               *StorageMock
@@ -26177,6 +25825,8 @@ func (m *StorageMock) MinimockUpsertUserIdentityInspect() {
 func (m *StorageMock) MinimockFinish() {
 	m.finishOnce.Do(func() {
 		if !m.minimockDone() {
+			m.MinimockConsumeDPoPProofInspect()
+
 			m.MinimockDeleteFederatedSessionInspect()
 
 			m.MinimockDeleteSSOSessionInspect()
@@ -26253,8 +25903,6 @@ func (m *StorageMock) MinimockFinish() {
 
 			m.MinimockInTransactionInspect()
 
-			m.MinimockIsDPoPProofUsedInspect()
-
 			m.MinimockIsTokenRevokedInspect()
 
 			m.MinimockMarkRefreshTokenUsedInspect()
@@ -26284,8 +25932,6 @@ func (m *StorageMock) MinimockFinish() {
 			m.MinimockRevokeTokenInspect()
 
 			m.MinimockSaveAuthSessionInspect()
-
-			m.MinimockSaveDPoPProofInspect()
 
 			m.MinimockSaveFederatedSessionInspect()
 
@@ -26333,6 +25979,7 @@ func (m *StorageMock) MinimockWait(timeout mm_time.Duration) {
 func (m *StorageMock) minimockDone() bool {
 	done := true
 	return done &&
+		m.MinimockConsumeDPoPProofDone() &&
 		m.MinimockDeleteFederatedSessionDone() &&
 		m.MinimockDeleteSSOSessionDone() &&
 		m.MinimockDeleteSSOSessionsByUserDone() &&
@@ -26371,7 +26018,6 @@ func (m *StorageMock) minimockDone() bool {
 		m.MinimockGetUserProfileByIdentifierDone() &&
 		m.MinimockGetUserProfileByPreferredUsernameDone() &&
 		m.MinimockInTransactionDone() &&
-		m.MinimockIsDPoPProofUsedDone() &&
 		m.MinimockIsTokenRevokedDone() &&
 		m.MinimockMarkRefreshTokenUsedDone() &&
 		m.MinimockPromoteSSOSessionDone() &&
@@ -26387,7 +26033,6 @@ func (m *StorageMock) minimockDone() bool {
 		m.MinimockRevokeSessionDone() &&
 		m.MinimockRevokeTokenDone() &&
 		m.MinimockSaveAuthSessionDone() &&
-		m.MinimockSaveDPoPProofDone() &&
 		m.MinimockSaveFederatedSessionDone() &&
 		m.MinimockSaveInteractionSessionDone() &&
 		m.MinimockSaveOutboundHandshakeDone() &&

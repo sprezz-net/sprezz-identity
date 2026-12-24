@@ -117,7 +117,7 @@ func (s *OAuthService) ProcessDiscoveryMetadata(ctx context.Context, tenantID uu
 		TokenEndpointAuthMethodsSupported:          []string{"client_secret_basic", "client_secret_post", "none"},
 		RevocationEndpointAuthMethodsSupported:     []string{"client_secret_basic", "client_secret_post", "none"},
 		IntrospectionEndpointAuthMethodsSupported:  []string{"client_secret_basic", "client_secret_post"},
-		DPoPSigningAlgValuesSupported:              []string{string(model.AlgRS256), string(model.AlgES256), string(model.AlgEdDSA)},
+		DPoPSigningAlgValuesSupported:              model.SignatureAlgorithmNames(model.SupportedSignatureAlgorithms()),
 		CodeChallengeMethodsSupported:              []string{"S256"},
 		RequestURIParameterSupported:               false,
 		RequirePushedAuthorizationRequests:         false,
@@ -575,7 +575,7 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 		AccessToken:  signedAccessToken,
 		IDToken:      signedIDToken,
 		RefreshToken: refreshTokenID,
-		TokenType:    "Bearer",
+		TokenType:    tokenSchemeOf(cmd.Confirmation),
 		ExpiresIn:    int64(profile.AccessTokenLifetime.Seconds()),
 	}, nil
 }
@@ -586,8 +586,15 @@ func (s *OAuthService) ExchangeCodeForTokens(
 	cmd port.ExchangeCodeForTokensCommand,
 ) (*model.TokenSetResponse, error) {
 	// A deactivated tenant issues nothing, and the check runs before the code is consumed so nothing changes.
-	if _, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID); err != nil {
+	tenantOfRequest, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+
+	// A proof that is wrong is refused before the code is consumed, so the client can try again with a right one.
+	confirmation, err := s.confirmationFromProof(ctx, tenantOfRequest, cmd.DPoPProof)
+	if err != nil {
+		return nil, err
 	}
 
 	now := s.clock.Now()
@@ -674,7 +681,7 @@ func (s *OAuthService) ExchangeCodeForTokens(
 		IdentityProviderAlias: authSession.IdentityProviderAlias,
 		ACR:                   authSession.ACRValues, // Pre-calculated system string injected natively
 		AMR:                   authSession.AMRValues, // Verified authenticators list array injected natively
-		Confirmation:          nil,                   // No confirmation thumbprint signatures during initial basic code trades
+		Confirmation:          confirmation,          // The key of the DPoP proof, when the client sent one
 		ExistingTokenFamilyID: "",                    // Triggers fresh tree lineage family generation
 		OverrideAudiences:     nil,                   // Triggers database application group compilation [5.7]
 		Application:           cmd.Application,
@@ -715,6 +722,13 @@ func (s *OAuthService) RotateRefreshToken(
 		return nil, err
 	}
 
+	// A token bound to a key is refreshed only with a proof of that key, and the check precedes the use of the token: a
+	// request with the wrong key leaves the token as it was.
+	confirmation, err := s.refreshConfirmation(ctx, tenant, cmd.DPoPProof, tokenRecord.ConfirmationJKT)
+	if err != nil {
+		return nil, err
+	}
+
 	// Of two requests with the same token at the same moment exactly one gets to use it; the other is a replay.
 	claimed, err := s.storage.MarkRefreshTokenUsed(ctx, cmd.RefreshToken)
 	if err != nil {
@@ -736,7 +750,7 @@ func (s *OAuthService) RotateRefreshToken(
 		IdentityProviderAlias: tokenRecord.IdentityProviderAlias,
 		ACR:                   tokenRecord.ACR,
 		AMR:                   tokenRecord.AMR,
-		Confirmation:          confirmationOf(tokenRecord.ConfirmationJKT),
+		Confirmation:          confirmation,
 		ExistingTokenFamilyID: tokenRecord.TokenFamilyID, // the lineage the breach detection follows
 		OverrideAudiences:     tokenRecord.Audiences,
 		Application:           cmd.Application,
@@ -794,14 +808,6 @@ func confirmationJKT(c *model.Confirmation) string {
 		return ""
 	}
 	return c.JKT
-}
-
-// confirmationOf rebuilds the key binding of a token from the thumbprint stored with it; an unbound token has none.
-func confirmationOf(jkt string) *model.Confirmation {
-	if jkt == "" {
-		return nil
-	}
-	return &model.Confirmation{JKT: jkt}
 }
 
 // ExchangeExternalToken executes an RFC 8693 compliant Token Exchange workflow,
@@ -970,8 +976,13 @@ func (s *OAuthService) ExchangeExternalToken(
 
 // ExchangeClientCredentials executes machine-to-machine OAuth2 token issuance loops securely.
 func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.ExchangeClientCredentialsCommand) (*model.TokenSetResponse, error) {
-	if _, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID); err != nil {
+	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+	confirmation, err := s.confirmationFromProof(ctx, tenant, cmd.DPoPProof)
+	if err != nil {
+		return nil, err
 	}
 
 	// 1. Fetch client metadata context structures from storage to verify the grant capability ceiling
@@ -996,12 +1007,6 @@ func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.E
 	}
 	if !grantAllowed {
 		return nil, fmt.Errorf("%w: client_credentials grant type not allowed for this client profile", port.ErrInvalidGrant)
-	}
-
-	// 3. Multi-Tenant Structural Boundaries Check
-	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
-	if err != nil {
-		return nil, fmt.Errorf("oauth_service: multi-tenant structural boundaries unavailable: %w", err)
 	}
 
 	// 4. Calculate target backend scopes configured on the group
@@ -1040,7 +1045,7 @@ func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.E
 		IdentityProviderAlias: "",
 		ACR:                   "",  // ACR does not apply for M2M tokens
 		AMR:                   nil, // AMR does not apply for M2M tokens
-		Confirmation:          nil,
+		Confirmation:          confirmation,
 		ExistingTokenFamilyID: "",
 		OverrideAudiences:     group.AllowedAudiences, // Inherit microservice resource audience footprints statelessly
 		IsMachineToMachine:    true,                   // Suppresses generation of Refresh and ID Tokens completely
@@ -1378,38 +1383,9 @@ func (s *OAuthService) ProcessUserInfoRequest(ctx context.Context, cmd port.User
 		return nil, fmt.Errorf("%w: target authorization token is inactive or revoked", port.ErrInvalidGrant)
 	}
 
-	// 2. Strict RFC 9449 Sender-Constrained Proof Verification
-	if introspection.TokenType == "DPoP" {
-		if !isDPoPHeaderProvided {
-			return nil, fmt.Errorf("%w: dpop token presented via plain bearer transport", port.ErrInvalidGrant)
-		}
-		if cmd.DPoPProofHeader == "" {
-			return nil, fmt.Errorf("%w: missing mandatory cryptographic dpop proof token", port.ErrInvalidGrant)
-		}
-
-		proofClaims, err := s.crypto.VerifyToken(cmd.DPoPProofHeader)
-		if err != nil {
-			return nil, fmt.Errorf("%w: invalid dpop proof payload signature", port.ErrInvalidGrant)
-		}
-
-		htm, _ := proofClaims["htm"].(string)
-		htu, _ := proofClaims["htu"].(string)
-		jti, _ := proofClaims["jti"].(string)
-
-		if !strings.EqualFold(htm, cmd.HTTPMethod) {
-			return nil, fmt.Errorf("%w: htm parameters mismatch against network method", port.ErrInvalidRequest)
-		}
-
-		// Enforce single-use replay protection
-		isUsed, replayErr := s.storage.IsDPoPProofUsed(ctx, jti)
-		if replayErr != nil || isUsed {
-			return nil, fmt.Errorf("%w: dpop token has already been consumed", port.ErrInvalidRequest)
-		}
-
-		// Track thumbprint confirmation values
-		if introspection.Confirmation == nil || introspection.Confirmation.JKT != htu {
-			return nil, fmt.Errorf("%w: sender cryptographic verification jkt confirmation mismatched", port.ErrInvalidGrant)
-		}
+	// 2. Sender-constrained tokens (RFC 9449): a token bound to a key is honoured only with a proof of that key
+	if err := s.checkDPoPAtResource(ctx, cmd, introspection, tokenStr, isDPoPHeaderProvided); err != nil {
+		return nil, err
 	}
 
 	// 3. Resolve user identity profile from isolated multi-tenant partition bounds
@@ -1765,11 +1741,11 @@ func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTe
 
 	// 5. Handle standard RFC 8705 Proof-of-Possession thumbprint mappings
 	var cnf *model.Confirmation
-	var tokenType = "Bearer"
+	tokenType := model.TokenSchemeBearer
 	if cnfVal, ok := claims["cnf"].(map[string]any); ok {
 		if jktVal, ok := cnfVal["jkt"].(string); ok {
 			cnf = &model.Confirmation{JKT: jktVal}
-			tokenType = "DPoP"
+			tokenType = model.TokenSchemeDPoP
 		}
 	}
 

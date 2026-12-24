@@ -518,24 +518,16 @@ func (s *Storage) GetAndConsumePAR(ctx context.Context, tenantID uuid.UUID, requ
 	return &req, nil
 }
 
-func (s *Storage) IsDPoPProofUsed(ctx context.Context, jti string) (bool, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	exp, ok := s.dpopProofs[jti]
-	if !ok {
-		return false, nil
-	}
-	if time.Now().After(exp) {
-		return false, nil
-	}
-	return true, nil
-}
-
-func (s *Storage) SaveDPoPProof(ctx context.Context, jti string, expiresAt time.Time) error {
+// ConsumeDPoPProof records the jti of a DPoP proof and reports whether this call did it. The lock makes the check and
+// the record one step.
+func (s *Storage) ConsumeDPoPProof(ctx context.Context, jti string, expiresAt time.Time) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if exp, ok := s.dpopProofs[jti]; ok && time.Now().Before(exp) {
+		return false, nil
+	}
 	s.dpopProofs[jti] = expiresAt
-	return nil
+	return true, nil
 }
 
 // =========================================================================

@@ -85,7 +85,6 @@ type UserInfoRequestCommand struct {
 	AuthorizationHeader string
 	DPoPProofHeader     string
 	HTTPMethod          string
-	RequestURL          string
 }
 
 // IntrospectTokenCommand carries transport-validated parameters across the inbound perimeter.
@@ -158,7 +157,10 @@ type LogoutExecutionResult struct {
 }
 
 type ExchangeCodeForTokensCommand struct {
-	TenantID           uuid.UUID
+	TenantID uuid.UUID
+	// DPoPProof is the DPoP header of the request (RFC 9449), empty when the client sent none. A valid proof binds the
+	// tokens to the key it is signed with.
+	DPoPProof          string
 	ClientID           string
 	Code               string
 	CodeVerifier       string
@@ -169,7 +171,10 @@ type ExchangeCodeForTokensCommand struct {
 }
 
 type RotateRefreshTokenCommand struct {
-	TenantID           uuid.UUID
+	TenantID uuid.UUID
+	// DPoPProof is the DPoP header of the request (RFC 9449), empty when the client sent none. A valid proof binds the
+	// tokens to the key it is signed with.
+	DPoPProof          string
 	ClientID           string
 	RefreshToken       string
 	Tenant             *model.Tenant
@@ -179,7 +184,10 @@ type RotateRefreshTokenCommand struct {
 }
 
 type ExchangeClientCredentialsCommand struct {
-	TenantID           uuid.UUID
+	TenantID uuid.UUID
+	// DPoPProof is the DPoP header of the request (RFC 9449), empty when the client sent none. A valid proof binds the
+	// tokens to the key it is signed with.
+	DPoPProof          string
 	ClientID           string
 	Tenant             *model.Tenant
 	Application        *model.Application

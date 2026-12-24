@@ -243,6 +243,9 @@ func (s *JWTSigner) SignAccessToken(ctx context.Context, claims model.TokenClaim
 	return token.SignedString(privateKey)
 }
 
+// p256CoordinateSize is the length in bytes of a coordinate of a P-256 point.
+const p256CoordinateSize = 32
+
 // idTokenType is the "typ" header of an ID token, which VerifyLogoutHint insists on.
 const idTokenType = "JWT"
 
@@ -815,62 +818,70 @@ func (s *JWTSigner) FindPublicKeyInJWKS(jwks []map[string]any, kid string) (any,
 		return nil, fmt.Errorf("crypto: key ID '%s' not found inside the provided JWK set context", kid)
 	}
 
-	kty, _ := targetJWK["kty"].(string)
+	return publicKeyFromJWK(targetJWK)
+}
+
+// publicKeyFromJWK rebuilds the public key a JWK describes (RSA, P-256 or Ed25519). The members come from a key set or,
+// for a DPoP proof, from a client, so every length is checked before it is used.
+func publicKeyFromJWK(jwk map[string]any) (any, error) {
+	kty, _ := jwk["kty"].(string)
 	switch kty {
 	case "RSA":
-		modulusStr, _ := targetJWK["n"].(string)
-		exponentStr, _ := targetJWK["e"].(string)
-
-		rawN, errN := base64.RawURLEncoding.DecodeString(modulusStr)
-		rawE, errE := base64.RawURLEncoding.DecodeString(exponentStr)
-		if errN != nil || errE != nil {
-			return nil, fmt.Errorf("crypto: corrupted RSA public key parameters inside target JWK")
-		}
-
-		var bigE int
-		for _, b := range rawE {
-			bigE = (bigE << 8) | int(b)
-		}
-
-		return &rsa.PublicKey{
-			// Reconstructs the mathematical modulus value safely
-			N: new(big.Int).SetBytes(rawN),
-			E: bigE,
-		}, nil
-
+		return rsaPublicKeyFromJWK(jwk)
 	case "EC":
-		xStr, _ := targetJWK["x"].(string)
-		yStr, _ := targetJWK["y"].(string)
-		crv, _ := targetJWK["crv"].(string)
-
-		rawX, errX := base64.RawURLEncoding.DecodeString(xStr)
-		rawY, errY := base64.RawURLEncoding.DecodeString(yStr)
-		if errX != nil || errY != nil {
-			return nil, fmt.Errorf("crypto: corrupted elliptic curve public key coordinates inside target JWK")
-		}
-
-		var curve elliptic.Curve
-		if crv == "P-256" {
-			curve = elliptic.P256()
-		} else {
-			return nil, fmt.Errorf("crypto: unsupported elliptic curve profile family '%s'", crv)
-		}
-
-		publicKeyBytes := make([]byte, 1+32+32)
-		publicKeyBytes[0] = 0x04 // Uncompressed key format indicator byte
-		copy(publicKeyBytes[1+32-len(rawX):1+32], rawX)
-		copy(publicKeyBytes[1+32+32-len(rawY):1+32+32], rawY)
-
-		return ecdsa.ParseUncompressedPublicKey(curve, publicKeyBytes)
-
+		return ecPublicKeyFromJWK(jwk)
 	case "OKP":
-		x, _ := targetJWK["x"].(string)
-		crv, _ := targetJWK["crv"].(string)
+		x, _ := jwk["x"].(string)
+		crv, _ := jwk["crv"].(string)
 		return parseEd25519PublicKey(crv, x)
-
 	default:
 		return nil, fmt.Errorf("crypto: unsupported cryptographic key family format '%s'", kty)
 	}
+}
+
+func rsaPublicKeyFromJWK(jwk map[string]any) (*rsa.PublicKey, error) {
+	modulusStr, _ := jwk["n"].(string)
+	exponentStr, _ := jwk["e"].(string)
+
+	rawN, errN := base64.RawURLEncoding.DecodeString(modulusStr)
+	rawE, errE := base64.RawURLEncoding.DecodeString(exponentStr)
+	if errN != nil || errE != nil || len(rawN) == 0 || len(rawE) == 0 || len(rawE) > 4 {
+		return nil, fmt.Errorf("crypto: corrupted RSA public key parameters inside target JWK")
+	}
+
+	var bigE int
+	for _, b := range rawE {
+		bigE = (bigE << 8) | int(b)
+	}
+
+	return &rsa.PublicKey{
+		// Reconstructs the mathematical modulus value safely
+		N: new(big.Int).SetBytes(rawN),
+		E: bigE,
+	}, nil
+}
+
+func ecPublicKeyFromJWK(jwk map[string]any) (*ecdsa.PublicKey, error) {
+	xStr, _ := jwk["x"].(string)
+	yStr, _ := jwk["y"].(string)
+	crv, _ := jwk["crv"].(string)
+
+	rawX, errX := base64.RawURLEncoding.DecodeString(xStr)
+	rawY, errY := base64.RawURLEncoding.DecodeString(yStr)
+	if errX != nil || errY != nil || len(rawX) == 0 || len(rawY) == 0 || len(rawX) > p256CoordinateSize || len(rawY) > p256CoordinateSize {
+		return nil, fmt.Errorf("crypto: corrupted elliptic curve public key coordinates inside target JWK")
+	}
+
+	if crv != "P-256" {
+		return nil, fmt.Errorf("crypto: unsupported elliptic curve profile family '%s'", crv)
+	}
+
+	publicKeyBytes := make([]byte, 1+2*p256CoordinateSize)
+	publicKeyBytes[0] = 0x04 // Uncompressed key format indicator byte
+	copy(publicKeyBytes[1+p256CoordinateSize-len(rawX):1+p256CoordinateSize], rawX)
+	copy(publicKeyBytes[1+2*p256CoordinateSize-len(rawY):], rawY)
+
+	return ecdsa.ParseUncompressedPublicKey(elliptic.P256(), publicKeyBytes)
 }
 
 // parseEd25519PublicKey reads the public key of an OKP JWK. Only the Ed25519 curve is signed with here, and the key
@@ -1260,8 +1271,9 @@ func (s *JWTSigner) buildRSAJWK(kid string, privateKey *rsa.PrivateKey) (map[str
 }
 
 func (s *JWTSigner) buildECJWK(kid string, privateKey *ecdsa.PrivateKey) map[string]any {
-	x := base64.RawURLEncoding.EncodeToString(privateKey.X.Bytes())
-	y := base64.RawURLEncoding.EncodeToString(privateKey.Y.Bytes())
+	// RFC 7518 section 6.2.1.2: a coordinate has the full 32 bytes, with its leading zeros.
+	x := base64.RawURLEncoding.EncodeToString(privateKey.X.FillBytes(make([]byte, p256CoordinateSize)))
+	y := base64.RawURLEncoding.EncodeToString(privateKey.Y.FillBytes(make([]byte, p256CoordinateSize)))
 	return map[string]any{
 		"kty": "EC",
 		"crv": "P-256",

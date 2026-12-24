@@ -32,6 +32,11 @@ type Crypto interface {
 	// ParseAndVerifyExternalToken abstracts unverified inspection, dynamic JWKS lookups,
 	// and full cryptographic validation of an inbound third-party assertion token string.
 	ParseAndVerifyExternalToken(ctx context.Context, tokenStr string, jwksURI string, expectedIssuer string) (*model.ExternalTokenClaims, error)
+	// VerifyDPoPProof verifies a DPoP proof JWT (RFC 9449): it is typed dpop+jwt, signed with an algorithm this server
+	// supports and with the public key in its own jwk header, and that key holds no private part. It returns what the
+	// proof says, with the thumbprint of its key. Any error means the proof is not valid. The request it was made for
+	// (method, URL, age, access token) and replay are not judged here.
+	VerifyDPoPProof(proof string) (*model.DPoPProof, error)
 	// ExtractUnverifiedMetadata reads the basic tracking fields from an incoming
 	// unverified third-party token string to assist with downstream provider routing.
 	ExtractUnverifiedMetadata(tokenStr string) (issuer string, email string, err error)
