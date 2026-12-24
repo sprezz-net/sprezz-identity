@@ -111,7 +111,10 @@ type Storage interface {
 
 	SaveRefreshToken(ctx context.Context, token model.RefreshToken) error
 	GetRefreshToken(ctx context.Context, tokenID string) (*model.RefreshToken, error)
-	MarkRefreshTokenUsed(ctx context.Context, tokenID string) error
+	// MarkRefreshTokenUsed marks a refresh token used and reports whether this call did it. Of two requests that present
+	// the same token at the same moment exactly one gets true, so only one of them is allowed to mint new tokens, and
+	// the other is a replay.
+	MarkRefreshTokenUsed(ctx context.Context, tokenID string) (bool, error)
 	RevokeRefreshTokenFamily(ctx context.Context, tokenFamilyID string) error
 	PurgeTenantSessionsAndTokens(ctx context.Context, tenantID uuid.UUID) error
 

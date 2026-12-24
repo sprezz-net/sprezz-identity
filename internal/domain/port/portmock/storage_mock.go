@@ -302,7 +302,7 @@ type StorageMock struct {
 	beforeIsTokenRevokedCounter uint64
 	IsTokenRevokedMock          mStorageMockIsTokenRevoked
 
-	funcMarkRefreshTokenUsed          func(ctx context.Context, tokenID string) (err error)
+	funcMarkRefreshTokenUsed          func(ctx context.Context, tokenID string) (b1 bool, err error)
 	funcMarkRefreshTokenUsedOrigin    string
 	inspectFuncMarkRefreshTokenUsed   func(ctx context.Context, tokenID string)
 	afterMarkRefreshTokenUsedCounter  uint64
@@ -16043,6 +16043,7 @@ type StorageMockMarkRefreshTokenUsedParamPtrs struct {
 
 // StorageMockMarkRefreshTokenUsedResults contains results of the Storage.MarkRefreshTokenUsed
 type StorageMockMarkRefreshTokenUsedResults struct {
+	b1  bool
 	err error
 }
 
@@ -16146,7 +16147,7 @@ func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) Inspect(f func(c
 }
 
 // Return sets up results that will be returned by Storage.MarkRefreshTokenUsed
-func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) Return(err error) *StorageMock {
+func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) Return(b1 bool, err error) *StorageMock {
 	if mmMarkRefreshTokenUsed.mock.funcMarkRefreshTokenUsed != nil {
 		mmMarkRefreshTokenUsed.mock.t.Fatalf("StorageMock.MarkRefreshTokenUsed mock is already set by Set")
 	}
@@ -16154,13 +16155,13 @@ func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) Return(err error
 	if mmMarkRefreshTokenUsed.defaultExpectation == nil {
 		mmMarkRefreshTokenUsed.defaultExpectation = &StorageMockMarkRefreshTokenUsedExpectation{mock: mmMarkRefreshTokenUsed.mock}
 	}
-	mmMarkRefreshTokenUsed.defaultExpectation.results = &StorageMockMarkRefreshTokenUsedResults{err}
+	mmMarkRefreshTokenUsed.defaultExpectation.results = &StorageMockMarkRefreshTokenUsedResults{b1, err}
 	mmMarkRefreshTokenUsed.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
 	return mmMarkRefreshTokenUsed.mock
 }
 
 // Set uses given function f to mock the Storage.MarkRefreshTokenUsed method
-func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) Set(f func(ctx context.Context, tokenID string) (err error)) *StorageMock {
+func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) Set(f func(ctx context.Context, tokenID string) (b1 bool, err error)) *StorageMock {
 	if mmMarkRefreshTokenUsed.defaultExpectation != nil {
 		mmMarkRefreshTokenUsed.mock.t.Fatalf("Default expectation is already set for the Storage.MarkRefreshTokenUsed method")
 	}
@@ -16191,8 +16192,8 @@ func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) When(ctx context
 }
 
 // Then sets up Storage.MarkRefreshTokenUsed return parameters for the expectation previously defined by the When method
-func (e *StorageMockMarkRefreshTokenUsedExpectation) Then(err error) *StorageMock {
-	e.results = &StorageMockMarkRefreshTokenUsedResults{err}
+func (e *StorageMockMarkRefreshTokenUsedExpectation) Then(b1 bool, err error) *StorageMock {
+	e.results = &StorageMockMarkRefreshTokenUsedResults{b1, err}
 	return e.mock
 }
 
@@ -16218,7 +16219,7 @@ func (mmMarkRefreshTokenUsed *mStorageMockMarkRefreshTokenUsed) invocationsDone(
 }
 
 // MarkRefreshTokenUsed implements mm_port.Storage
-func (mmMarkRefreshTokenUsed *StorageMock) MarkRefreshTokenUsed(ctx context.Context, tokenID string) (err error) {
+func (mmMarkRefreshTokenUsed *StorageMock) MarkRefreshTokenUsed(ctx context.Context, tokenID string) (b1 bool, err error) {
 	mm_atomic.AddUint64(&mmMarkRefreshTokenUsed.beforeMarkRefreshTokenUsedCounter, 1)
 	defer mm_atomic.AddUint64(&mmMarkRefreshTokenUsed.afterMarkRefreshTokenUsedCounter, 1)
 
@@ -16238,7 +16239,7 @@ func (mmMarkRefreshTokenUsed *StorageMock) MarkRefreshTokenUsed(ctx context.Cont
 	for _, e := range mmMarkRefreshTokenUsed.MarkRefreshTokenUsedMock.expectations {
 		if minimock.Equal(*e.params, mm_params) {
 			mm_atomic.AddUint64(&e.Counter, 1)
-			return e.results.err
+			return e.results.b1, e.results.err
 		}
 	}
 
@@ -16270,7 +16271,7 @@ func (mmMarkRefreshTokenUsed *StorageMock) MarkRefreshTokenUsed(ctx context.Cont
 		if mm_results == nil {
 			mmMarkRefreshTokenUsed.t.Fatal("No results are set for the StorageMock.MarkRefreshTokenUsed")
 		}
-		return (*mm_results).err
+		return (*mm_results).b1, (*mm_results).err
 	}
 	if mmMarkRefreshTokenUsed.funcMarkRefreshTokenUsed != nil {
 		return mmMarkRefreshTokenUsed.funcMarkRefreshTokenUsed(ctx, tokenID)

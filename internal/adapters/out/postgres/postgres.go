@@ -3659,6 +3659,11 @@ func (s *PostgresStorage) SaveRefreshToken(ctx context.Context, token model.Refr
 		IdentityProviderID:    parsedIDPUUID,
 		IdentityProviderAlias: stringPtr(token.IdentityProviderAlias),
 		SessionID:             stringPtr(token.SessionID),
+		PartitionAlias:        token.PartitionAlias,
+		Acr:                   token.ACR,
+		Amr:                   nonNilAMR(token.AMR), // NOT NULL columns: a nil slice would be sent as NULL
+		Audiences:             nonNilAMR(token.Audiences),
+		ConfirmationJkt:       token.ConfirmationJKT,
 		TenantUuid:            toPGUUID(token.TenantID),
 	})
 	if err != nil {
@@ -3710,15 +3715,22 @@ func (s *PostgresStorage) GetRefreshToken(ctx context.Context, tokenID string) (
 		IdentityProviderID:    localIDPUUID,
 		IdentityProviderAlias: valueOrEmpty(row.IdentityProviderAlias),
 		SessionID:             valueOrEmpty(row.SessionID),
+		PartitionAlias:        row.PartitionAlias,
+		ACR:                   row.Acr,
+		AMR:                   row.Amr,
+		Audiences:             row.Audiences,
+		ConfirmationJKT:       row.ConfirmationJkt,
 	}, nil
 }
 
-func (s *PostgresStorage) MarkRefreshTokenUsed(ctx context.Context, tokenID string) error {
-	err := s.queries.MarkRefreshTokenUsed(ctx, tokenID)
+// MarkRefreshTokenUsed marks the token used, once: the update only matches a token that is not used yet, so of two requests
+// that present it at the same moment one changes the row and gets true, and the other gets false.
+func (s *PostgresStorage) MarkRefreshTokenUsed(ctx context.Context, tokenID string) (bool, error) {
+	rows, err := s.queries.MarkRefreshTokenUsed(ctx, tokenID)
 	if err != nil {
-		return fmt.Errorf("mark refresh token used: %w", err)
+		return false, fmt.Errorf("mark refresh token used: %w", err)
 	}
-	return nil
+	return rows == 1, nil
 }
 
 func (s *PostgresStorage) RevokeRefreshTokenFamily(ctx context.Context, tokenFamilyID string) error {

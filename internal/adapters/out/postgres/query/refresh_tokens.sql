@@ -15,7 +15,12 @@ INSERT INTO refresh_tokens (
     expires_at,
     identity_provider_id,
     identity_provider_alias,
-    session_id
+    session_id,
+    partition_alias,
+    acr,
+    amr,
+    audiences,
+    confirmation_jkt
 )
 SELECT
     @token_id,
@@ -28,7 +33,12 @@ SELECT
     @expires_at::timestamptz,
     @identity_provider_id::uuid,
     @identity_provider_alias,
-    @session_id
+    @session_id,
+    @partition_alias,
+    @acr,
+    @amr::text[],
+    @audiences::text[],
+    @confirmation_jkt
 FROM tenant;
 
 -- name: GetRefreshToken :one
@@ -44,6 +54,11 @@ SELECT
     rt.identity_provider_id,
     rt.identity_provider_alias,
     rt.session_id,
+    rt.partition_alias,
+    rt.acr,
+    rt.amr,
+    rt.audiences,
+    rt.confirmation_jkt,
     t.tenant_uuid
 FROM refresh_tokens rt
 JOIN tenants t ON t.id = rt.tenant_id
@@ -61,10 +76,13 @@ WHERE tenant_id = tenant.id
   AND subject = @subject
   AND client_id = @client_id;
 
--- name: MarkRefreshTokenUsed :exec
+-- name: MarkRefreshTokenUsed :execrows
+-- Marks a refresh token used, only while it is not: of two requests that present the same token at the same moment exactly
+-- one updates the row, and the other is told it lost.
 UPDATE refresh_tokens
 SET is_used = TRUE
-WHERE token_id = @token_id;
+WHERE token_id = @token_id
+  AND NOT is_used;
 
 -- name: RevokeRefreshTokenFamily :exec
 DELETE FROM refresh_tokens

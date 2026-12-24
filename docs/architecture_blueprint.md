@@ -587,12 +587,19 @@ Sprezz Identity implements full Refresh Token Rotation (RTR) with Token Family t
 
 Every rotated refresh token chain is bound to an immutable `token_family_id`. This ID maps a sequence of rotated tokens back to the original human authentication event context.
 
-#### 6.4.3 Breach Detection and Eviction
+#### 6.4.3 What a Refresh Token Is
 
-When a client requests a token exchange using `grant_type=refresh_token`, the server validates the refresh token:
+A refresh token is an opaque random string (32 bytes, base64url) and is **not** a JWT: it names a row of `refresh_tokens`, and that row holds everything the next tokens are built from. A refresh request brings nothing but the token (the old access token has usually expired, and there is no browser cookie), so the row keeps what the first access token carried besides the subject and scopes: the partition alias (`pid`), the assurance the user signed in with (`acr`, `amr`), the audiences resolved at the first issue, and the key the tokens are bound to (`cnf.jkt`, migration 00038). The audiences are the ones the user authorised then, not the ones the group allows now, so a group that changes in between does not widen a refresh. A token stored before migration 00038 has no audiences and is refused with `invalid_grant` ("sign in again").
 
-- **Unused Token**: If the token is valid and has `is_used = false`, the server marks the token as used, generates a brand-new cryptographically secure Refresh Token inheriting the same `token_family_id`, and returns the newly rotated token pair.
-- **Used Token (Replay Attack Detected!)**: If the incoming refresh token's `is_used` property is already `true`, a replay attack is detected! The OIDC engine triggers an atomic transaction that revokes and completely invalidates all active tokens sharing that same `token_family_id`. It immediately returns a strict `invalid_grant` error response, instantly evicting both the attacker and the legitimate user.
+The browser session is deliberately **not** consulted: it lasts hours, a refresh token lasts days to months, and a refresh must keep working after the browser is closed. It is ended only when a family is compromised.
+
+#### 6.4.4 Breach Detection and Eviction
+
+When a client requests a token exchange using `grant_type=refresh_token`, the server looks the token up by its value and refuses it unless it belongs to this tenant and this client, has not expired, and the client, its group and its profile are enabled and the profile still allows the refresh grant. Then:
+
+- **Unused Token**: the server marks the token as used with one conditional update (`WHERE NOT is_used`), generates a brand-new Refresh Token inheriting the same `token_family_id`, and returns the newly rotated token set. Of several requests that present the same token at the same moment exactly one wins the update and the others are treated as replays.
+- **Used Token (Replay Attack Detected!)**: if the token was used already, or a concurrent request used it first, a replay is detected. The server deletes every token that shares the `token_family_id` (the child that replaced the used token included) and ends the browser session the family came from, and returns `invalid_grant`, evicting both the attacker and the legitimate user.
+- **Deactivated tenant**: nothing is exchanged and the token stays unused, so it works again when the tenant is reactivated.
 
 ### 6.5 Cryptographic Strategy, Universal JWKS Layout & Key Rotation
 

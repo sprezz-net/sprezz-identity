@@ -1632,17 +1632,21 @@ func (s *Storage) GetRefreshToken(ctx context.Context, tokenID string) (*model.R
 	return &token, nil
 }
 
-func (s *Storage) MarkRefreshTokenUsed(ctx context.Context, tokenID string) error {
+// MarkRefreshTokenUsed marks the token used and reports whether this call did it: a token that is used already is not
+// changed again, as the conditional update of the database does it.
+func (s *Storage) MarkRefreshTokenUsed(ctx context.Context, tokenID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	token, ok := s.refreshTokens[tokenID]
 	if !ok {
-		return fmt.Errorf("refresh token not found")
+		return false, fmt.Errorf("refresh token %s: %w", tokenID, port.ErrSessionNotFound)
+	}
+	if token.IsUsed {
+		return false, nil
 	}
 	token.IsUsed = true
 	s.refreshTokens[tokenID] = token
-	return nil
+	return true, nil
 }
 
 func (s *Storage) RevokeRefreshTokenFamily(ctx context.Context, tokenFamilyID string) error {

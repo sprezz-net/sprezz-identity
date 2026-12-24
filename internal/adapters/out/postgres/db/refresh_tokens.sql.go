@@ -24,6 +24,11 @@ SELECT
     rt.identity_provider_id,
     rt.identity_provider_alias,
     rt.session_id,
+    rt.partition_alias,
+    rt.acr,
+    rt.amr,
+    rt.audiences,
+    rt.confirmation_jkt,
     t.tenant_uuid
 FROM refresh_tokens rt
 JOIN tenants t ON t.id = rt.tenant_id
@@ -43,6 +48,11 @@ type GetRefreshTokenRow struct {
 	IdentityProviderID    pgtype.UUID        `json:"identity_provider_id"`
 	IdentityProviderAlias *string            `json:"identity_provider_alias"`
 	SessionID             *string            `json:"session_id"`
+	PartitionAlias        string             `json:"partition_alias"`
+	Acr                   string             `json:"acr"`
+	Amr                   []string           `json:"amr"`
+	Audiences             []string           `json:"audiences"`
+	ConfirmationJkt       string             `json:"confirmation_jkt"`
 	TenantUuid            pgtype.UUID        `json:"tenant_uuid"`
 }
 
@@ -61,20 +71,31 @@ func (q *Queries) GetRefreshToken(ctx context.Context, tokenID string) (GetRefre
 		&i.IdentityProviderID,
 		&i.IdentityProviderAlias,
 		&i.SessionID,
+		&i.PartitionAlias,
+		&i.Acr,
+		&i.Amr,
+		&i.Audiences,
+		&i.ConfirmationJkt,
 		&i.TenantUuid,
 	)
 	return i, err
 }
 
-const markRefreshTokenUsed = `-- name: MarkRefreshTokenUsed :exec
+const markRefreshTokenUsed = `-- name: MarkRefreshTokenUsed :execrows
 UPDATE refresh_tokens
 SET is_used = TRUE
 WHERE token_id = $1
+  AND NOT is_used
 `
 
-func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, tokenID string) error {
-	_, err := q.db.Exec(ctx, markRefreshTokenUsed, tokenID)
-	return err
+// Marks a refresh token used, only while it is not: of two requests that present the same token at the same moment exactly
+// one updates the row, and the other is told it lost.
+func (q *Queries) MarkRefreshTokenUsed(ctx context.Context, tokenID string) (int64, error) {
+	result, err := q.db.Exec(ctx, markRefreshTokenUsed, tokenID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const purgeRefreshTokensByTenant = `-- name: PurgeRefreshTokensByTenant :exec
@@ -137,7 +158,12 @@ INSERT INTO refresh_tokens (
     expires_at,
     identity_provider_id,
     identity_provider_alias,
-    session_id
+    session_id,
+    partition_alias,
+    acr,
+    amr,
+    audiences,
+    confirmation_jkt
 )
 SELECT
     $2,
@@ -150,7 +176,12 @@ SELECT
     $8::timestamptz,
     $9::uuid,
     $10,
-    $11
+    $11,
+    $12,
+    $13,
+    $14::text[],
+    $15::text[],
+    $16
 FROM tenant
 `
 
@@ -166,6 +197,11 @@ type SaveRefreshTokenParams struct {
 	IdentityProviderID    pgtype.UUID        `json:"identity_provider_id"`
 	IdentityProviderAlias *string            `json:"identity_provider_alias"`
 	SessionID             *string            `json:"session_id"`
+	PartitionAlias        string             `json:"partition_alias"`
+	Acr                   string             `json:"acr"`
+	Amr                   []string           `json:"amr"`
+	Audiences             []string           `json:"audiences"`
+	ConfirmationJkt       string             `json:"confirmation_jkt"`
 }
 
 func (q *Queries) SaveRefreshToken(ctx context.Context, arg SaveRefreshTokenParams) error {
@@ -181,6 +217,11 @@ func (q *Queries) SaveRefreshToken(ctx context.Context, arg SaveRefreshTokenPara
 		arg.IdentityProviderID,
 		arg.IdentityProviderAlias,
 		arg.SessionID,
+		arg.PartitionAlias,
+		arg.Acr,
+		arg.Amr,
+		arg.Audiences,
+		arg.ConfirmationJkt,
 	)
 	return err
 }

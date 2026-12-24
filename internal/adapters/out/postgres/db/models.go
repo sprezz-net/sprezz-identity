@@ -303,6 +303,11 @@ type RefreshToken struct {
 	IdentityProviderID    pgtype.UUID        `json:"identity_provider_id"`
 	IdentityProviderAlias *string            `json:"identity_provider_alias"`
 	SessionID             *string            `json:"session_id"`
+	PartitionAlias        string             `json:"partition_alias"`
+	Acr                   string             `json:"acr"`
+	Amr                   []string           `json:"amr"`
+	Audiences             []string           `json:"audiences"`
+	ConfirmationJkt       string             `json:"confirmation_jkt"`
 }
 
 type RevokedToken struct {

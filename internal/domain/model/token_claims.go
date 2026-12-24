@@ -85,6 +85,22 @@ type RefreshToken struct {
 	IdentityProviderID    uuid.UUID `json:"identity_provider_id"`
 	IdentityProviderAlias string    `json:"identity_provider_alias"`
 	SessionID             string    `json:"session_id"`
+
+	// What the access token built from this refresh token carries besides the above. A refresh request brings only the
+	// opaque token, so all of it has to be kept here: the partition (the pid claim), the assurance the user signed in
+	// with, the audiences resolved when the token was first issued (a refresh keeps what the user authorised, even when
+	// the group changes in between) and the key the tokens are bound to.
+	PartitionAlias  string   `json:"partition_alias"`
+	ACR             string   `json:"acr"`
+	AMR             []string `json:"amr"`
+	Audiences       []string `json:"audiences"`
+	ConfirmationJKT string   `json:"confirmation_jkt"`
+}
+
+// Complete reports whether the token carries what a new access token is built from. A token stored before these fields
+// existed has no audiences, and is refused: the user signs in again.
+func (t RefreshToken) Complete() bool {
+	return len(t.Audiences) > 0
 }
 
 // TokenSetResponse encapsulates token generation response delivery formats.

@@ -558,6 +558,12 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 			IdentityProviderID:    cmd.IdentityProviderID,
 			IdentityProviderAlias: cmd.IdentityProviderAlias,
 			SessionID:             cmd.SessionID,
+			// What the next access token is built from, since the refresh request brings nothing but this token.
+			PartitionAlias:  cmd.PartitionAlias,
+			ACR:             cmd.ACR,
+			AMR:             cmd.AMR,
+			Audiences:       targetAudiences,
+			ConfirmationJKT: confirmationJKT(cmd.Confirmation),
 		}
 
 		if err := s.storage.SaveRefreshToken(ctx, dbRefreshToken); err != nil {
@@ -677,129 +683,125 @@ func (s *OAuthService) ExchangeCodeForTokens(
 	})
 }
 
-// RotateRefreshToken executes Use Case 3.2: Single-use Refresh Token Rotation using live Access Token claims [5.7]
+// RotateRefreshToken executes Use Case 3.2: single-use refresh token rotation [5.7].
+//
+// A refresh token is an opaque random string that names a row in storage, and that row holds everything the next tokens
+// are built from. The request brings nothing else: not the old access token (it has usually expired, that is why the
+// client refreshes) and no cookie. Presenting a token that was used already means two parties hold it, so the whole
+// family is revoked and the browser session it came from is ended.
 func (s *OAuthService) RotateRefreshToken(
 	ctx context.Context,
 	cmd port.RotateRefreshTokenCommand,
 ) (*model.TokenSetResponse, error) {
 	// A deactivated tenant rotates nothing; the token stays unused and the family intact.
-	if _, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID); err != nil {
+	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
 	}
 
-	// 1. Verify and unpack the raw token string using the injected Crypto adapter port
-	claimsMap, err := s.crypto.VerifyToken(cmd.RefreshToken)
-	if err != nil {
-		return nil, port.ErrInvalidGrant // Invalid signature or expired token lifetime window
-	}
-
-	// 2. Map the raw dictionary into standard type-safe domain structures via your helper
-	tokenClaims := s.mapMapClaimsToTokenClaims(cmd.TenantID, claimsMap)
-
-	// 3. Map raw claims map fields type-safely into internal primitives
-	jti, _ := claimsMap["jti"].(string)
-	familyID, _ := claimsMap["fid"].(string) // Assumes 'fid' maps the immutable TokenFamilyID
-
-	if jti == "" || familyID == "" {
-		return nil, port.ErrInvalidGrant
-	}
-
-	// 4. Fetch the lean reference tracking row from the database registry [7.3]
 	tokenRecord, err := s.storage.GetRefreshToken(ctx, cmd.RefreshToken)
 	if err != nil {
-		return nil, fmt.Errorf("%s: refresh token is unrecognized or invalid: %w", port.ErrInvalidGrant, err)
+		return nil, fmt.Errorf("%w: refresh token is unrecognized or invalid: %w", port.ErrInvalidGrant, err)
+	}
+	if err := s.checkRefreshTokenBinding(tokenRecord, cmd); err != nil {
+		return nil, err
 	}
 
-	// 5. Strict Boundary Verification: Validate multi-tenant and client mapping contexts
-	if tokenRecord.TenantID != cmd.TenantID || tokenRecord.ClientID != cmd.ClientID {
-		return nil, fmt.Errorf("%s: access token context boundary violation", port.ErrInvalidGrant)
-	}
-
-	// 7. Structural Replay Verification: Confirm the incoming Refresh Token is bound to this specific Access Token session
-	if tokenRecord.SessionID != tokenClaims.SessionID {
-		return nil, fmt.Errorf("%s: session tracking token mismatch", port.ErrInvalidGrant)
-	}
-
-	// 8. Temporal Guardrail: Assert token validity window has not expired
-	if s.clock.Now().After(tokenRecord.ExpiresAt) {
-		return nil, fmt.Errorf("%s: refresh token has expired", port.ErrInvalidGrant)
-	}
-
-	// ------------------------------------------------------------------------
-	// AUTOMATED BREACH ESCALATION TRAP (RTR REUSE DETECTION) [5.7]
-	// ------------------------------------------------------------------------
+	// Presenting a used token is the signal of a stolen one: end the family and the session behind it.
 	if tokenRecord.IsUsed {
-		_ = s.storage.RevokeRefreshTokenFamily(ctx, tokenRecord.TokenFamilyID)
-
-		if tokenRecord.SessionID != "" {
-			_ = s.storage.RevokeSession(ctx, cmd.TenantID, tokenRecord.Subject, cmd.ClientID)
-		}
-
-		return nil, fmt.Errorf("%s: structural compromise detected - token family revoked", port.ErrInvalidGrant)
+		return nil, s.revokeCompromisedFamily(ctx, tokenRecord)
+	}
+	if err := s.refuseUnusableClient(cmd); err != nil {
+		return nil, err
 	}
 
-	// 9. Mark the incoming leaf node as used immediately before minting new children (Destructive Update)
-	if err := s.storage.MarkRefreshTokenUsed(ctx, cmd.RefreshToken); err != nil {
+	// Of two requests with the same token at the same moment exactly one gets to use it; the other is a replay.
+	claimed, err := s.storage.MarkRefreshTokenUsed(ctx, cmd.RefreshToken)
+	if err != nil {
 		return nil, fmt.Errorf("oauth_service: token status invalidation pass failed: %w", err)
 	}
-
-	// 10. Gather multi-tenant metadata to resolve stateless wire properties
-	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
-	if err != nil {
-		return nil, fmt.Errorf("oauth_service: multi-tenant structural boundaries unavailable: %w", err)
+	if !claimed {
+		return nil, s.revokeCompromisedFamily(ctx, tokenRecord)
 	}
 
-	// 11. Mint rotated sliding child tokens while preserving historical lineage anchors [1.14]
+	// The child tokens carry what the first ones did, read from the record: the audiences the user authorised stay, even
+	// when the group has changed since.
 	return s.mintTokensFromSession(ctx, tenant, mintTokensCommand{
-		PartitionAlias:        tokenClaims.PartitionAlias, // Inherited zero-lookup partition propagation [5.7]
+		PartitionAlias:        tokenRecord.PartitionAlias,
 		ClientID:              cmd.ClientID,
 		Subject:               tokenRecord.Subject,
 		SessionID:             tokenRecord.SessionID,
 		Scopes:                tokenRecord.Scopes,
 		IdentityProviderID:    tokenRecord.IdentityProviderID,
 		IdentityProviderAlias: tokenRecord.IdentityProviderAlias,
-		ACR:                   tokenClaims.ACR,           // Inherited zero-lookup trust carryover [5.7]
-		AMR:                   tokenClaims.AMR,           // Inherited zero-lookup trust carryover [5.7]
-		Confirmation:          tokenClaims.Confirmation,  // Pass forward proof-of-possession parameters if active
-		ExistingTokenFamilyID: tokenRecord.TokenFamilyID, // Retain historical lineage family anchor
-		OverrideAudiences:     tokenClaims.Audiences,     // Inherited zero-lookup audience footprint arrays [5.7]
+		ACR:                   tokenRecord.ACR,
+		AMR:                   tokenRecord.AMR,
+		Confirmation:          confirmationOf(tokenRecord.ConfirmationJKT),
+		ExistingTokenFamilyID: tokenRecord.TokenFamilyID, // the lineage the breach detection follows
+		OverrideAudiences:     tokenRecord.Audiences,
 		Application:           cmd.Application,
 		ApplicationProfile:    cmd.ApplicationProfile,
 		ApplicationGroup:      cmd.ApplicationGroup,
 	})
 }
 
-func (s *OAuthService) mapMapClaimsToTokenClaims(tenantID uuid.UUID, claims map[string]any) model.TokenClaims {
-	sub, _ := claims["sub"].(string)
-	sid, _ := claims["sid"].(string)
-	pid, _ := claims["pid"].(string)
-	azp, _ := claims["azp"].(string)
-	acr, _ := claims["acr"].(string)
+// checkRefreshTokenBinding refuses a token that belongs to another tenant or client, that has expired, or that was stored
+// before the record held what new tokens are built from.
+func (s *OAuthService) checkRefreshTokenBinding(tokenRecord *model.RefreshToken, cmd port.RotateRefreshTokenCommand) error {
+	if tokenRecord.TenantID != cmd.TenantID || tokenRecord.ClientID != cmd.ClientID {
+		return fmt.Errorf("%w: refresh token context boundary violation", port.ErrInvalidGrant)
+	}
+	if s.clock.Now().After(tokenRecord.ExpiresAt) {
+		return fmt.Errorf("%w: refresh token has expired", port.ErrInvalidGrant)
+	}
+	if !tokenRecord.Complete() {
+		return fmt.Errorf("%w: refresh token predates the claims it needs, sign in again", port.ErrInvalidGrant)
+	}
+	return nil
+}
 
-	var auds []string
-	if rawAud, exists := claims["aud"]; exists {
-		if single, ok := rawAud.(string); ok {
-			auds = []string{single}
-		} else if slice, ok := rawAud.([]any); ok {
-			for _, a := range slice {
-				if str, ok := a.(string); ok {
-					auds = append(auds, str)
-				}
-			}
+// refuseUnusableClient refuses the grant when the client, its group or its profile has been switched off since the token
+// was issued, or when the profile no longer allows refreshing.
+func (s *OAuthService) refuseUnusableClient(cmd port.RotateRefreshTokenCommand) error {
+	if cmd.Application == nil || !cmd.Application.IsEnabled || cmd.ApplicationGroup == nil || !cmd.ApplicationGroup.IsEnabled ||
+		cmd.ApplicationProfile == nil || !cmd.ApplicationProfile.IsEnabled {
+		return fmt.Errorf("%w: the client is disabled", port.ErrInvalidGrant)
+	}
+	if !slices.Contains(cmd.ApplicationProfile.GrantTypes, model.GrantTypeRefreshToken) {
+		return fmt.Errorf("%w: the client may not use the refresh token grant", port.ErrInvalidGrant)
+	}
+	return nil
+}
+
+// revokeCompromisedFamily ends what a replayed refresh token belonged to: every token of its family, and the browser
+// session, so the party that holds the stolen token and the one that holds the real one both have to sign in again. It
+// returns the error the request is answered with.
+func (s *OAuthService) revokeCompromisedFamily(ctx context.Context, tokenRecord *model.RefreshToken) error {
+	if err := s.storage.RevokeRefreshTokenFamily(ctx, tokenRecord.TokenFamilyID); err != nil {
+		slog.Error("RotateRefreshToken: failed to revoke a compromised token family", "family", tokenRecord.TokenFamilyID, "err", err)
+	}
+	if sessionID, err := uuid.Parse(tokenRecord.SessionID); err == nil {
+		if err := s.ssoUseCase.RevokeSession(ctx, tokenRecord.TenantID, sessionID); err != nil {
+			slog.Error("RotateRefreshToken: failed to end the session of a compromised token family", "session_id", tokenRecord.SessionID, "err", err)
 		}
 	}
+	return fmt.Errorf("%w: structural compromise detected - token family revoked", port.ErrInvalidGrant)
+}
 
-	return model.TokenClaims{
-		BaseTokenClaims: model.BaseTokenClaims{
-			Subject:   sub,
-			SessionID: sid,
-			TenantID:  tenantID,
-			ClientID:  azp,
-			ACR:       acr,
-		},
-		Audiences:      auds,
-		PartitionAlias: pid,
+// confirmationJKT is the thumbprint of the key a token is bound to; an unbound token has none.
+func confirmationJKT(c *model.Confirmation) string {
+	if c == nil {
+		return ""
 	}
+	return c.JKT
+}
+
+// confirmationOf rebuilds the key binding of a token from the thumbprint stored with it; an unbound token has none.
+func confirmationOf(jkt string) *model.Confirmation {
+	if jkt == "" {
+		return nil
+	}
+	return &model.Confirmation{JKT: jkt}
 }
 
 // ExchangeExternalToken executes an RFC 8693 compliant Token Exchange workflow,
