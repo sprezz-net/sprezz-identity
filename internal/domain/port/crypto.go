@@ -40,11 +40,11 @@ type Crypto interface {
 	ExtractUnverifiedRevocationMetadata(tokenStr string) (tokenID string, clientID string, err error)
 
 	// --- Platform Key Management Registers ---
-	RotateKeys(ctx context.Context, domain string) error
-	// RetireKeys retires the signing keys of every tenant that were demoted longer than retention ago: they stop
-	// verifying and leave the published key sets, on this node at once and on the others when they run it. A key that
-	// still signs is never retired. It returns how many keys were retired in storage by this call.
-	RetireKeys(ctx context.Context, retention time.Duration) (int64, error)
+	// MaintainKeys keeps the signing keys of every tenant moving: it stages the next keys of the tenants whose signing
+	// keys reached rotationInterval of age (published at once, signing leadTime later), starts signing with the staged
+	// keys whose time has come, and retires the keys demoted longer than retention ago. Every node can run it at the
+	// same time. It returns what it did.
+	MaintainKeys(ctx context.Context, policy KeyPolicy) (KeyMaintenance, error)
 	MarshalJWKSet(ctx context.Context, domain string, scheme string) (string, error)
 	JWKSForTenant(ctx context.Context, domain string, scheme string) ([]map[string]any, error)
 	// FindPublicKeyInJWKS matches a specific 'kid' within a tenant's JWK set
@@ -54,4 +54,22 @@ type Crypto interface {
 	// --- Argon2id Secure Password Invariant Helpers ---
 	HashCredential(secret string) (string, error)
 	CompareCredential(hashedSecret, plainSecret string) (bool, error)
+}
+
+// KeyPolicy is how the signing keys of every tenant are kept.
+type KeyPolicy struct {
+	// RotationInterval is how old the keys that sign may get before their successors are created.
+	RotationInterval time.Duration
+	// LeadTime is how long a new key is published before it starts signing. It has to cover how long clients keep a copy
+	// of the published key set.
+	LeadTime time.Duration
+	// Retention is how long a demoted key keeps verifying.
+	Retention time.Duration
+}
+
+// KeyMaintenance reports what one run of MaintainKeys did.
+type KeyMaintenance struct {
+	Staged    int   // tenants whose next keys were created
+	Activated int64 // keys that started signing
+	Retired   int64 // keys that stopped verifying
 }

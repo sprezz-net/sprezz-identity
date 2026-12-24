@@ -16,6 +16,10 @@ const (
 	TokenTypeSaml2        TokenType = "urn:ietf:params:oauth:token-type:saml2"
 )
 
+// JWKSCacheMaxAge is how long clients may keep a copy of the published key set without asking again (the max-age of the
+// JWKS response). A new signing key is published at least this long before it signs.
+const JWKSCacheMaxAge = 10 * time.Minute
+
 // MaxSignedTokenLifetime is the longest an access or ID token may live. Profiles are validated against it, and a
 // retired signing key has to keep verifying for at least this long, so it is defined once.
 const MaxSignedTokenLifetime = 24 * time.Hour

@@ -534,15 +534,61 @@ func (m *mockStorage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUI
 	return m.add(tenantUUID, keys)
 }
 
-// RotateSigningKeys demotes the active keys, which stay as verification keys, and adds the new ones.
-func (m *mockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey, demotedAt time.Time) error {
-	for i := range m.keys[tenantUUID] {
-		if m.keys[tenantUUID][i].IsActiveSigning {
-			m.keys[tenantUUID][i].IsActiveSigning = false
-			m.keys[tenantUUID][i].DemotedAt = demotedAt
+// StageSigningKeys stores keys as the next keys: published, not signing yet. A tenant with staged keys refuses more.
+func (m *mockStorage) StageSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	for _, k := range m.keys[tenantUUID] {
+		if k.State() == model.KeyStaged {
+			return port.ErrSigningKeyConflict
 		}
 	}
-	return m.add(tenantUUID, keys)
+	for _, k := range keys {
+		k.IsActiveSigning = false
+		m.keys[tenantUUID] = append(m.keys[tenantUUID], k)
+	}
+	return nil
+}
+
+// ActivateSigningKeys starts signing with the staged keys whose time has come and demotes the ones they replace.
+func (m *mockStorage) ActivateSigningKeys(ctx context.Context, now time.Time) (int64, error) {
+	var promoted int64
+	for tenantID, keys := range m.keys {
+		due := map[string]bool{}
+		for _, k := range keys {
+			if k.State() == model.KeyStaged && !k.ActivatesAt.After(now) {
+				due[k.Algorithm] = true
+			}
+		}
+		for i := range keys {
+			switch {
+			case keys[i].IsActiveSigning && due[keys[i].Algorithm]:
+				keys[i].IsActiveSigning, keys[i].DemotedAt = false, now
+			case keys[i].State() == model.KeyStaged && !keys[i].ActivatesAt.After(now):
+				keys[i].IsActiveSigning = true
+				promoted++
+			}
+		}
+		m.keys[tenantID] = keys
+	}
+	return promoted, nil
+}
+
+// TenantsDueForNextKeys lists the tenants whose signing keys are old enough and that have no staged keys.
+func (m *mockStorage) TenantsDueForNextKeys(ctx context.Context, activeBefore time.Time, batch int) ([]uuid.UUID, error) {
+	var due []uuid.UUID
+	for tenantID, keys := range m.keys {
+		var newest time.Time
+		staged := false
+		for _, k := range keys {
+			if k.IsActiveSigning && k.CreatedAt.After(newest) {
+				newest = k.CreatedAt
+			}
+			staged = staged || k.State() == model.KeyStaged
+		}
+		if !newest.IsZero() && !newest.After(activeBefore) && !staged && len(due) < batch {
+			due = append(due, tenantID)
+		}
+	}
+	return due, nil
 }
 
 // add refuses a second active key of an algorithm, as the database does, and stores nothing then.
@@ -564,6 +610,15 @@ func (m *mockStorage) add(tenantUUID uuid.UUID, keys []model.SigningKey) error {
 		m.keys[tenantUUID] = append(m.keys[tenantUUID], k)
 	}
 	return nil
+}
+
+func (m *mockStorage) ResolveTenantByUUID(ctx context.Context, tenantID uuid.UUID) (*model.Tenant, error) {
+	for _, t := range m.tenants {
+		if t.ID == tenantID {
+			return t, nil
+		}
+	}
+	return nil, port.ErrTenantNotFound
 }
 
 func (m *mockStorage) ResolveTenantByDomain(ctx context.Context, domain string) (*model.Tenant, error) {

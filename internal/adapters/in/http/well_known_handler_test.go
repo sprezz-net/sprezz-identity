@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -157,7 +158,11 @@ func TestHttpAdapter_JWKS_CacheControl(t *testing.T) {
 	}
 
 	cacheControl := rec.Header().Get("Cache-Control")
-	expectedCacheControl := "public, max-age=600, stale-while-revalidate=86400"
+	// the max-age is the time clients may cache the key set, which is also how long a new key is published before it signs
+	expectedCacheControl := fmt.Sprintf("public, max-age=%d, stale-while-revalidate=86400", int(model.JWKSCacheMaxAge.Seconds()))
+	if model.JWKSCacheMaxAge != 10*time.Minute {
+		t.Fatalf("the lead time of new keys is validated against this value, and the documentation says ten minutes: %v", model.JWKSCacheMaxAge)
+	}
 	if cacheControl != expectedCacheControl {
 		t.Fatalf("expected Cache-Control %q, got %q", expectedCacheControl, cacheControl)
 	}

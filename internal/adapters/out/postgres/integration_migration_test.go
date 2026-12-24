@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
@@ -114,4 +115,41 @@ func TestIntegration_Migration00036DatesTheKeysThatWereDemotedBefore(t *testing.
 	require.NoError(t, pool.QueryRow(ctx, `SELECT demoted_at IS NOT NULL FROM tenant_signing_keys WHERE kid = 'rsa-now'`).Scan(&nowDated))
 	assert.True(t, oldDated, "a key demoted before the column existed is dated at the migration")
 	assert.False(t, nowDated, "a key that signs has no demotion date")
+}
+
+// Migration 00037 makes created_at a timestamp with a zone and adds the staging column. The keys that exist keep their
+// creation moment, and none of them is staged: a key that signs stays what it was.
+func TestIntegration_Migration00037KeepsExistingKeysAsTheyWere(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 36))
+
+	_, err := pool.Exec(ctx, `INSERT INTO tenants (name, domain_name) VALUES ('T', 'keys.example.com')`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO tenant_signing_keys (tenant_id, kid, algorithm, encrypted_private_key, public_jwk_json, nonce, is_active_signing, created_at)
+		SELECT id, 'rsa-old', 'RS256', '\x00', '{}', '\x00', TRUE, TIMESTAMP '2026-01-02 03:04:05' FROM tenants WHERE domain_name = 'keys.example.com'`)
+	require.NoError(t, err)
+
+	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
+
+	var signing bool
+	var staged *time.Time
+	var created time.Time
+	require.NoError(t, pool.QueryRow(ctx, `SELECT is_active_signing, activates_at, created_at FROM tenant_signing_keys WHERE kid = 'rsa-old'`).Scan(&signing, &staged, &created))
+	assert.True(t, signing, "the key still signs")
+	assert.Nil(t, staged, "and is not a staged key")
+	assert.Equal(t, 2026, created.Year(), "it keeps its creation date")
+
+	// the staged-key index allows one staged key per algorithm and tenant, and nothing else
+	_, err = pool.Exec(ctx, `INSERT INTO tenant_signing_keys (tenant_id, kid, algorithm, encrypted_private_key, public_jwk_json, nonce, is_active_signing, activates_at)
+		SELECT id, 'rsa-next-1', 'RS256', '\x00', '{}', '\x00', FALSE, NOW() FROM tenants WHERE domain_name = 'keys.example.com'`)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO tenant_signing_keys (tenant_id, kid, algorithm, encrypted_private_key, public_jwk_json, nonce, is_active_signing, activates_at)
+		SELECT id, 'rsa-next-2', 'RS256', '\x00', '{}', '\x00', FALSE, NOW() FROM tenants WHERE domain_name = 'keys.example.com'`)
+	assert.Error(t, err, "a second staged key of the algorithm is refused by the database")
 }

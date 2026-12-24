@@ -31,7 +31,8 @@ SELECT
     tsk.algorithm,
     tsk.encrypted_private_key,
     tsk.public_jwk_json,
-    tsk.nonce
+    tsk.nonce,
+    tsk.created_at
 FROM tenant_signing_keys tsk
 INNER JOIN tenant t ON t.id = tsk.tenant_id
 WHERE tsk.is_active_signing = TRUE;
@@ -48,6 +49,9 @@ SELECT
     tsk.kid,
     tsk.algorithm,
     tsk.public_jwk_json,
+    tsk.is_active_signing,
+    tsk.created_at,
+    tsk.activates_at,
     tsk.demoted_at
 FROM tenant_signing_keys tsk
 INNER JOIN tenant t ON t.id = tsk.tenant_id
@@ -70,7 +74,9 @@ INSERT INTO tenant_signing_keys (
     public_jwk_json,
     nonce,
     is_active_signing,
-    is_active_verification
+    is_active_verification,
+    created_at,
+    activates_at
 )
 SELECT
     t.id,
@@ -80,26 +86,53 @@ SELECT
     @public_jwk_json::varchar,
     @nonce::bytea,
     @is_active_signing::boolean,
-    @is_active_verification::boolean
+    @is_active_verification::boolean,
+    COALESCE(sqlc.narg('created_at')::timestamptz, NOW()),
+    sqlc.narg('activates_at')::timestamptz
 FROM tenant t
 RETURNING id;
 
--- name: RotateSigningKeysTransaction :exec
--- Demotes the current active signing key to verification-only, and dates the demotion: the key is retired once it
--- has been demoted for longer than the retention. A new key must be inserted in the same database transaction.
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = @tenant_uuid::uuid
-    LIMIT 1
-)
-UPDATE tenant_signing_keys tsk
+-- name: GetTenantsDueForNextKeys :many
+-- Lists the tenants whose newest signing key was created at or before the given moment and that have no staged keys yet:
+-- the ones that need their successors created. A tenant without signing keys is not listed; its keys are created the
+-- first time they are needed.
+SELECT t.tenant_uuid
+FROM tenants t
+WHERE (SELECT max(k.created_at) FROM tenant_signing_keys k WHERE k.tenant_id = t.id AND k.is_active_signing) <= @active_before::timestamptz
+  AND NOT EXISTS (
+      SELECT 1 FROM tenant_signing_keys s
+      WHERE s.tenant_id = t.id
+        AND s.activates_at IS NOT NULL AND NOT s.is_active_signing AND s.demoted_at IS NULL AND s.is_active_verification
+  )
+ORDER BY t.id
+LIMIT @batch::int;
+
+-- name: DemoteSigningKeysWithDueSuccessor :exec
+-- First half of an activation: the signing keys that have a staged successor of the same algorithm whose time has come
+-- stop signing, dated now. They keep verifying until they are retired.
+UPDATE tenant_signing_keys cur
 SET
     is_active_signing = FALSE,
-    demoted_at = @demoted_at::timestamptz
-FROM tenant t
-WHERE tsk.tenant_id = t.id
-  AND tsk.is_active_signing = TRUE;
+    demoted_at = @now::timestamptz
+WHERE cur.is_active_signing
+  AND EXISTS (
+      SELECT 1 FROM tenant_signing_keys nxt
+      WHERE nxt.tenant_id = cur.tenant_id
+        AND nxt.algorithm = cur.algorithm
+        AND nxt.activates_at IS NOT NULL AND NOT nxt.is_active_signing AND nxt.demoted_at IS NULL
+        AND nxt.is_active_verification
+        AND nxt.activates_at <= @now::timestamptz
+  );
+
+-- name: PromoteDueSigningKeys :execrows
+-- Second half of an activation: the staged keys whose time has come start signing.
+UPDATE tenant_signing_keys
+SET is_active_signing = TRUE
+WHERE activates_at IS NOT NULL
+  AND NOT is_active_signing
+  AND demoted_at IS NULL
+  AND is_active_verification
+  AND activates_at <= @now::timestamptz;
 
 -- name: RetireSigningKeys :execrows
 -- Retires the keys of every tenant that have been demoted since before the given moment: they stop verifying and leave

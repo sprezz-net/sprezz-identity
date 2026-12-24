@@ -586,18 +586,73 @@ func (s *Storage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, k
 	return s.appendSigningKeys(tenantUUID, keys)
 }
 
-// RotateSigningKeys replaces the active keys of a tenant with keys. The previous ones stay as verification keys in the
-// store, so tokens they signed keep verifying.
-func (s *Storage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey, demotedAt time.Time) error {
+// StageSigningKeys stores keys as the next keys of a tenant: published, verifying, not signing until they activate. A
+// tenant with staged keys already is refused, as the database refuses it with a unique index.
+func (s *Storage) StageSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i := range s.signingKeys[tenantUUID] {
-		if s.signingKeys[tenantUUID][i].IsActiveSigning {
-			s.signingKeys[tenantUUID][i].IsActiveSigning = false
-			s.signingKeys[tenantUUID][i].DemotedAt = demotedAt
+	for _, k := range s.signingKeys[tenantUUID] {
+		if k.State() == model.KeyStaged {
+			return port.ErrSigningKeyConflict
 		}
 	}
-	return s.appendSigningKeys(tenantUUID, keys)
+	for _, k := range keys {
+		k.IsActiveSigning = false
+		s.signingKeys[tenantUUID] = append(s.signingKeys[tenantUUID], k)
+	}
+	return nil
+}
+
+// ActivateSigningKeys starts signing with the staged keys whose time has come and demotes the keys of the same algorithm
+// that signed until now.
+func (s *Storage) ActivateSigningKeys(ctx context.Context, now time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var promoted int64
+	for tenantID, keys := range s.signingKeys {
+		due := map[string]bool{}
+		for _, k := range keys {
+			if k.State() == model.KeyStaged && !k.ActivatesAt.After(now) {
+				due[k.Algorithm] = true
+			}
+		}
+		for i := range keys {
+			switch {
+			case keys[i].IsActiveSigning && due[keys[i].Algorithm]:
+				keys[i].IsActiveSigning, keys[i].DemotedAt = false, now
+			case keys[i].State() == model.KeyStaged && !keys[i].ActivatesAt.After(now):
+				keys[i].IsActiveSigning = true
+				promoted++
+			}
+		}
+		s.signingKeys[tenantID] = keys
+	}
+	return promoted, nil
+}
+
+// TenantsDueForNextKeys lists the tenants whose signing keys were created at or before activeBefore and that have no
+// staged keys.
+func (s *Storage) TenantsDueForNextKeys(ctx context.Context, activeBefore time.Time, batch int) ([]uuid.UUID, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var due []uuid.UUID
+	for tenantID, keys := range s.signingKeys {
+		if len(due) >= batch {
+			break
+		}
+		var newest time.Time
+		staged := false
+		for _, k := range keys {
+			if k.IsActiveSigning && k.CreatedAt.After(newest) {
+				newest = k.CreatedAt
+			}
+			staged = staged || k.State() == model.KeyStaged
+		}
+		if !newest.IsZero() && !newest.After(activeBefore) && !staged {
+			due = append(due, tenantID)
+		}
+	}
+	return due, nil
 }
 
 // RetireSigningKeys removes the keys demoted at or before demotedBefore from every tenant: they no longer verify.

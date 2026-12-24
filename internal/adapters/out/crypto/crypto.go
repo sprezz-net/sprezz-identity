@@ -40,6 +40,7 @@ type tenantKeyring struct {
 type Storage interface {
 	port.CryptoStorage
 	ResolveTenantByDomain(ctx context.Context, domain string) (*model.Tenant, error)
+	ResolveTenantByUUID(ctx context.Context, tenantID uuid.UUID) (*model.Tenant, error)
 }
 
 type JWTSigner struct {
@@ -901,82 +902,131 @@ func (s *JWTSigner) MarshalJWKSet(ctx context.Context, domain, scheme string) (s
 	return string(body), nil
 }
 
-func (s *JWTSigner) RotateKeys(ctx context.Context, domain string) error {
-	// 1. FAST READ LOCK: Check memory cache up front without holding up other threads
-	s.mu.RLock()
-	keyring, exists := s.keyrings[domain]
-	s.mu.RUnlock()
-	if !exists {
-		return fmt.Errorf("tenant %s keyring not initialized", domain)
-	}
+// maxTenantsStagedPerRun bounds the work of one maintenance run: creating the keys of a tenant takes a few hundred
+// milliseconds, so a server that was not maintained for long catches up over a few runs instead of one very long one.
+const maxTenantsStagedPerRun = 100
 
-	// 2. UNLOCKED I/O: key generation and the database transaction run without holding the lock
-	tenantModel, err := s.storage.ResolveTenantByDomain(ctx, domain)
-	if err != nil {
-		return fmt.Errorf("resolve tenant by domain: %w", err)
-	}
-	rawDEK, err := s.tenantDEK(ctx, tenantModel.ID)
-	if err != nil {
-		return err
-	}
-	fresh, err := s.generateKeySet(domain, rawDEK)
-	if err != nil {
-		return fmt.Errorf("rotate keys: %w", err)
-	}
-	// Demoting the old keys and storing the new ones is one transaction: a failure leaves the tenant signing with the
-	// keys it had, never with none.
-	if err := s.storage.RotateSigningKeys(ctx, tenantModel.ID, fresh.records, s.clock.Now()); err != nil {
-		return fmt.Errorf("rotate keys: %w", err)
-	}
+// MaintainKeys keeps the signing keys of every tenant moving. It stages the next keys of the tenants whose signing keys
+// reached the rotation interval of age, starts signing with the staged keys whose lead time has passed, retires the keys
+// demoted longer than the retention ago and brings this node's keyrings in line with storage. Nodes may run it at the
+// same time: storage lets one of them stage and one of them activate, and the others find the work done.
+func (s *JWTSigner) MaintainKeys(ctx context.Context, policy port.KeyPolicy) (port.KeyMaintenance, error) {
+	var done port.KeyMaintenance
+	now := s.clock.Now()
+	var errs []error
 
-	// 3. FAST WRITE LOCK: an instant in-memory cache update
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, k := range fresh.keys {
-		keyring.ActiveKids[k.alg] = k.kid
-		keyring.Keys[k.kid] = k.private
-		s.flatPublicKeys[k.kid] = k.public
+	staged, err := s.stageNextKeys(ctx, now, policy)
+	done.Staged = staged
+	if err != nil {
+		errs = append(errs, err)
 	}
-	keyring.JWKS = append(fresh.jwks(), keyring.JWKS...)
-	return nil
+	if done.Activated, err = s.storage.ActivateSigningKeys(ctx, now); err != nil {
+		errs = append(errs, fmt.Errorf("activate keys: %w", err))
+	}
+	if done.Retired, err = s.storage.RetireSigningKeys(ctx, now.Add(-policy.Retention)); err != nil {
+		errs = append(errs, fmt.Errorf("retire keys: %w", err))
+	}
+	if err := s.refreshKeyrings(ctx); err != nil {
+		errs = append(errs, err)
+	}
+	return done, errors.Join(errs...)
 }
 
-// RetireKeys retires the keys that were demoted longer than retention ago, for every tenant: storage stops them from
-// verifying, and this node drops them, and their private keys, from memory. Other nodes do the same when their own
-// worker runs, which is why the in-memory part does not depend on how many keys storage retired in this call.
-func (s *JWTSigner) RetireKeys(ctx context.Context, retention time.Duration) (int64, error) {
-	retired, err := s.storage.RetireSigningKeys(ctx, s.clock.Now().Add(-retention))
+// stageNextKeys creates and publishes the next keys of the tenants that are due. A tenant that fails does not hold up the
+// others: the failures are returned together.
+func (s *JWTSigner) stageNextKeys(ctx context.Context, now time.Time, policy port.KeyPolicy) (int, error) {
+	due, err := s.storage.TenantsDueForNextKeys(ctx, now.Add(-policy.RotationInterval), maxTenantsStagedPerRun)
 	if err != nil {
-		return 0, fmt.Errorf("retire keys: %w", err)
+		return 0, fmt.Errorf("stage keys: %w", err)
 	}
+	var errs []error
+	staged := 0
+	for _, tenantID := range due {
+		if err := ctx.Err(); err != nil {
+			return staged, errors.Join(append(errs, err)...)
+		}
+		ok, err := s.stageTenantKeys(ctx, tenantID, now.Add(policy.LeadTime))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("stage keys of tenant %s: %w", tenantID, err))
+			continue
+		}
+		if ok {
+			staged++
+		}
+	}
+	return staged, errors.Join(errs...)
+}
+
+// stageTenantKeys creates the next key of every supported algorithm for a tenant and stores them as staged keys that start
+// signing at activatesAt. It reports false when another node staged first.
+func (s *JWTSigner) stageTenantKeys(ctx context.Context, tenantID uuid.UUID, activatesAt time.Time) (bool, error) {
+	tenantModel, err := s.storage.ResolveTenantByUUID(ctx, tenantID)
+	if err != nil {
+		return false, fmt.Errorf("resolve tenant: %w", err)
+	}
+	rawDEK, err := s.tenantDEK(ctx, tenantID)
+	if err != nil {
+		return false, err
+	}
+	fresh, err := s.generateKeySet(tenantModel.Domain, rawDEK)
+	if err != nil {
+		return false, err
+	}
+	for i := range fresh.records {
+		fresh.records[i].IsActiveSigning = false
+		fresh.records[i].ActivatesAt = activatesAt
+	}
+	if err := s.storage.StageSigningKeys(ctx, tenantID, fresh.records); err != nil {
+		if errors.Is(err, port.ErrSigningKeyConflict) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// refreshKeyrings brings the keyring of every tenant this node has loaded in line with storage: a staged key that became
+// active starts signing, a staged key is published, and a retired or demoted key leaves memory, its private key too.
+func (s *JWTSigner) refreshKeyrings(ctx context.Context) error {
 	s.mu.RLock()
 	domains := make([]string, 0, len(s.keyrings))
 	for domain := range s.keyrings {
 		domains = append(domains, domain)
 	}
 	s.mu.RUnlock()
+
+	var errs []error
 	for _, domain := range domains {
-		if err := s.dropRetiredKeys(ctx, domain); err != nil {
-			return retired, err
+		if err := s.refreshKeyring(ctx, domain); err != nil {
+			errs = append(errs, err)
 		}
 	}
-	return retired, nil
+	return errors.Join(errs...)
 }
 
-// dropRetiredKeys removes from the cached keyring of a tenant every key that storage no longer lists for verification
-// and that does not sign: its public key leaves the published set, its private key leaves memory.
-func (s *JWTSigner) dropRetiredKeys(ctx context.Context, domain string) error {
+func (s *JWTSigner) refreshKeyring(ctx context.Context, domain string) error {
 	tenantModel, err := s.storage.ResolveTenantByDomain(ctx, domain)
 	if err != nil {
-		return fmt.Errorf("retire keys: resolve tenant %s: %w", domain, err)
+		return fmt.Errorf("refresh keys: resolve tenant %s: %w", domain, err)
 	}
-	verifying, err := s.storage.GetActiveVerificationKeys(ctx, tenantModel.ID)
+	active, err := s.storage.GetActiveSigningKeys(ctx, tenantModel.ID)
 	if err != nil {
-		return fmt.Errorf("retire keys: load the verification keys of %s: %w", domain, err)
+		return fmt.Errorf("refresh keys: load the signing keys of %s: %w", domain, err)
 	}
-	keep := make(map[string]struct{}, len(verifying))
-	for _, k := range verifying {
-		keep[k.Kid] = struct{}{}
+	verification, err := s.storage.GetActiveVerificationKeys(ctx, tenantModel.ID)
+	if err != nil {
+		return fmt.Errorf("refresh keys: load the verification keys of %s: %w", domain, err)
+	}
+	if s.keyringMatches(domain, active, verification) {
+		return nil
+	}
+	rawDEK, err := s.tenantDEK(ctx, tenantModel.ID)
+	if err != nil {
+		return err
+	}
+	built, publics, err := s.assembleKeyring(rawDEK, active, verification)
+	if err != nil {
+		return fmt.Errorf("refresh keys of %s: %w", domain, err)
 	}
 
 	s.mu.Lock()
@@ -985,22 +1035,58 @@ func (s *JWTSigner) dropRetiredKeys(ctx context.Context, domain string) error {
 	if !ok {
 		return nil
 	}
-	for _, kid := range keyring.ActiveKids {
-		keep[kid] = struct{}{} // the key that signs is never dropped
-	}
-	kept := keyring.JWKS[:0:0]
 	for _, jwk := range keyring.JWKS {
 		if kid, _ := jwk["kid"].(string); kid != "" {
-			if _, ok := keep[kid]; !ok {
-				delete(keyring.Keys, kid)
+			if _, kept := publics[kid]; !kept {
 				delete(s.flatPublicKeys, kid)
-				continue
 			}
 		}
-		kept = append(kept, jwk)
 	}
-	keyring.JWKS = kept
+	// The keyring keeps its identity: signers hold the pointer.
+	keyring.ActiveKids, keyring.Keys, keyring.JWKS = built.ActiveKids, built.Keys, built.JWKS
+	for kid, public := range publics {
+		s.flatPublicKeys[kid] = public
+	}
 	return nil
+}
+
+// keyringMatches reports whether the cached keyring of a tenant holds exactly what storage says: the same keys that sign
+// and the same published keys. Nothing is decrypted or parsed when it does.
+func (s *JWTSigner) keyringMatches(domain string, active, verification []model.SigningKey) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	keyring, ok := s.keyrings[domain]
+	if !ok {
+		return true
+	}
+	if len(keyring.ActiveKids) != len(active) {
+		return false
+	}
+	want := map[string]struct{}{}
+	for _, k := range active {
+		if keyring.ActiveKids[model.SignatureAlgorithm(k.Algorithm)] != k.Kid {
+			return false
+		}
+		want[k.Kid] = struct{}{}
+	}
+	for _, k := range verification {
+		want[k.Kid] = struct{}{}
+	}
+	have := map[string]struct{}{}
+	for _, jwk := range keyring.JWKS {
+		if kid, _ := jwk["kid"].(string); kid != "" {
+			have[kid] = struct{}{}
+		}
+	}
+	if len(want) != len(have) {
+		return false
+	}
+	for kid := range want {
+		if _, ok := have[kid]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // tenantDEK returns the unwrapped data encryption key of a tenant, which must exist already.
@@ -1118,7 +1204,7 @@ func (s *JWTSigner) sealKey(k generatedKey, rawDEK []byte) (model.SigningKey, er
 		return model.SigningKey{}, fmt.Errorf("encrypt the %s private key: %w", k.alg, err)
 	}
 	return model.SigningKey{
-		Kid: k.kid, Algorithm: string(k.alg), PublicJWK: k.jwk, IsActiveSigning: true,
+		Kid: k.kid, Algorithm: string(k.alg), PublicJWK: k.jwk, IsActiveSigning: true, CreatedAt: s.clock.Now(),
 		RawEncryptedPrivateKey: ciphertext, CryptoNonce: nonce,
 	}, nil
 }
@@ -1362,65 +1448,73 @@ func (s *JWTSigner) bootstrapKeyring(ctx context.Context, tenant, issuer string,
 }
 
 func (s *JWTSigner) loadKeyringFromDB(ctx context.Context, tenant string, tenantModel *model.Tenant, rawDEK []byte, activeKeys []model.SigningKey) (*tenantKeyring, error) {
-	keysMap := make(map[string]any)
-	activeKids := make(map[model.SignatureAlgorithm]string)
-	var jwks []map[string]any
-
-	for i := range activeKeys {
-		k := activeKeys[i]
-		decryptedPriv, err := s.decrypt(k.RawEncryptedPrivateKey, rawDEK, k.CryptoNonce)
-		if err != nil {
-			return nil, fmt.Errorf("decrypt private key %s: %w", k.Kid, err)
-		}
-
-		parsedKey, err := x509.ParsePKCS8PrivateKey(decryptedPriv)
-		if err != nil {
-			return nil, fmt.Errorf("parse decrypted private key: %w", err)
-		}
-
-		keysMap[k.Kid] = parsedKey
-		alg := model.SignatureAlgorithm(k.Algorithm)
-		activeKids[alg] = k.Kid
-		jwks = append(jwks, k.PublicJWK)
-	}
-
 	verKeys, err := s.storage.GetActiveVerificationKeys(ctx, tenantModel.ID)
-	if err == nil {
-		jwks = mergeVerificationKeys(jwks, verKeys)
+	if err != nil {
+		verKeys = nil // the keys that sign are enough to serve; the older ones are added by the next refresh
+	}
+	newKeyring, publics, err := s.assembleKeyring(rawDEK, activeKeys, verKeys)
+	if err != nil {
+		return nil, err
 	}
 
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if existing, exists := s.keyrings[tenant]; exists {
-		s.mu.Unlock()
 		return existing, nil
 	}
-
-	newKeyring := &tenantKeyring{
-		ActiveKids: activeKids,
-		Keys:       keysMap,
-		JWKS:       jwks,
-	}
 	s.keyrings[tenant] = newKeyring
-
-	// Unpack all decrypted target database private keys to populate public key references
-	for kid, privKey := range keysMap {
-		if pub := publicKeyOf(privKey); pub != nil {
-			s.flatPublicKeys[kid] = pub
-		}
+	for kid, public := range publics {
+		s.flatPublicKeys[kid] = public
 	}
-
-	// Unpack historic verification key fragments to populate public cache references
-	for i := range verKeys {
-		vk := verKeys[i]
-		if _, exists := s.flatPublicKeys[vk.Kid]; !exists {
-			if parsedPubKey, err := s.FindPublicKeyInJWKS(jwks, vk.Kid); err == nil {
-				s.flatPublicKeys[vk.Kid] = parsedPubKey
-			}
-		}
-	}
-
-	s.mu.Unlock() // Explicitly release write lock
 	return newKeyring, nil
+}
+
+// assembleKeyring builds the contents of a tenant's keyring from what storage holds: the private keys of the keys that
+// sign are unwrapped and parsed, and the published key set is every key that verifies, the staged ones included. It also
+// returns the public key of every published key by its ID, for the verification cache.
+func (s *JWTSigner) assembleKeyring(rawDEK []byte, active, verification []model.SigningKey) (*tenantKeyring, map[string]any, error) {
+	keyring := &tenantKeyring{ActiveKids: map[model.SignatureAlgorithm]string{}, Keys: map[string]any{}}
+	publics := map[string]any{}
+	var jwks []map[string]any
+
+	for i := range active {
+		k := active[i]
+		priv, err := s.unsealKey(k, rawDEK)
+		if err != nil {
+			return nil, nil, err
+		}
+		keyring.Keys[k.Kid] = priv
+		keyring.ActiveKids[model.SignatureAlgorithm(k.Algorithm)] = k.Kid
+		if pub := publicKeyOf(priv); pub != nil {
+			publics[k.Kid] = pub
+		}
+		jwks = append(jwks, k.PublicJWK)
+	}
+	jwks = mergeVerificationKeys(jwks, verification)
+	for i := range verification {
+		vk := verification[i]
+		if _, known := publics[vk.Kid]; known {
+			continue
+		}
+		if pub, err := s.FindPublicKeyInJWKS(jwks, vk.Kid); err == nil {
+			publics[vk.Kid] = pub
+		}
+	}
+	keyring.JWKS = jwks
+	return keyring, publics, nil
+}
+
+// unsealKey unwraps and parses the private key of a stored key.
+func (s *JWTSigner) unsealKey(k model.SigningKey, rawDEK []byte) (any, error) {
+	decrypted, err := s.decrypt(k.RawEncryptedPrivateKey, rawDEK, k.CryptoNonce)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt private key %s: %w", k.Kid, err)
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(decrypted)
+	if err != nil {
+		return nil, fmt.Errorf("parse decrypted private key: %w", err)
+	}
+	return parsed, nil
 }
 
 // publicKeyOf returns the public key of a private key in the form the verifier expects: pointers for RSA and ECDSA, a

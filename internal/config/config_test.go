@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"sprezz-identity/internal/domain/model"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -50,4 +52,37 @@ func TestValidateKeyRetention_FollowsALongerSession(t *testing.T) {
 
 	require.Error(t, err, "a session of a week keeps its logout hint for a week")
 	assert.Contains(t, err.Error(), "168h")
+}
+
+func leadTimeConfig(lead, maintenance, rotation time.Duration) IdentityServerConfig {
+	return IdentityServerConfig{KeyLeadTime: lead, KeyMaintenanceInterval: maintenance, KeyRotationInterval: rotation}
+}
+
+// A new key is published before it signs for as long as clients may keep a copy of the published keys, or a client that
+// has a copy meets tokens signed with a key it cannot verify yet.
+func TestValidateKeyLeadTime(t *testing.T) {
+	tests := map[string]struct {
+		cfg     IdentityServerConfig
+		wantErr string
+	}{
+		"the defaults":                           {leadTimeConfig(15*time.Minute, time.Minute, 24*time.Hour), ""},
+		"exactly the cache lifetime":             {leadTimeConfig(model.JWKSCacheMaxAge, time.Minute, 24*time.Hour), ""},
+		"shorter than the cache lifetime":        {leadTimeConfig(5*time.Minute, time.Minute, 24*time.Hour), "key_lead_time"},
+		"no lead time":                           {leadTimeConfig(0, time.Minute, 24*time.Hour), "key_lead_time"},
+		"the maintenance is as slow as the lead": {leadTimeConfig(15*time.Minute, 15*time.Minute, 24*time.Hour), "key_maintenance_interval"},
+		"no maintenance interval":                {leadTimeConfig(15*time.Minute, 0, 24*time.Hour), "key_maintenance_interval"},
+		"a rotation that leaves no time":         {leadTimeConfig(15*time.Minute, time.Minute, 10*time.Minute), "key_rotation_interval"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := tc.cfg.validateKeyLeadTime()
+
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
 }

@@ -13,6 +13,30 @@ const (
 	AlgRS256 SignatureAlgorithm = "RS256"
 )
 
+// KeyState is where a signing key is in its life: staged (published, not signing yet), active (signing), demoted
+// (verifying what it signed) and, after the retention, retired (gone, and not stored with its state).
+type KeyState string
+
+const (
+	KeyStaged  KeyState = "staged"
+	KeyActive  KeyState = "active"
+	KeyDemoted KeyState = "demoted"
+)
+
+// State reports where the key is in its life.
+func (k SigningKey) State() KeyState {
+	switch {
+	case k.IsActiveSigning:
+		return KeyActive
+	case !k.DemotedAt.IsZero():
+		return KeyDemoted
+	case !k.ActivatesAt.IsZero():
+		return KeyStaged
+	default:
+		return KeyDemoted // a key that does not sign and was never staged is a demoted key whose date was never recorded
+	}
+}
+
 // SupportedSignatureAlgorithms lists every algorithm the server can sign tokens with, in the order they are offered.
 // Profile validation, the discovery document and the admin form all read it, and the signer is tested against it, so
 // an algorithm cannot be offered without being signable.
@@ -64,6 +88,14 @@ type SigningKey struct {
 	// IsActiveSigning is true for the key that signs new tokens of its algorithm. A demoted key stays published and
 	// keeps verifying the tokens it signed. Storage sets it; the signer only reads it.
 	IsActiveSigning bool
+
+	// CreatedAt is when the key was created. The keys that sign are replaced once they reach a configured age.
+	CreatedAt time.Time
+
+	// ActivatesAt is when a staged key starts signing; zero for a key that signed from its creation. A staged key is
+	// published and verifies, and does not sign until this moment: clients that cache the published key set for a while
+	// know it by then.
+	ActivatesAt time.Time
 
 	// DemotedAt is when the key stopped signing; zero while it still signs. A demoted key keeps verifying until it is
 	// retired, which is a configured time after this moment.

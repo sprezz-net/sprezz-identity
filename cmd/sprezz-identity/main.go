@@ -173,8 +173,11 @@ func initDependencies(ctx context.Context) *dependencies {
 
 	// 7. Start the continuous asynchronous background loop worker instances
 	startTokenPruningWorker(ctx, storage, cfg.IdentityServer.TokenPruningInterval)
-	startKeyRotationWorker(ctx, cryptoSigner, cfg.IdentityServer.AdminTenantDomain, cfg.IdentityServer.KeyRotationInterval)
-	startKeyRetirementWorker(ctx, cryptoSigner, cfg.IdentityServer.KeyRetention, cfg.IdentityServer.TokenPruningInterval)
+	startKeyMaintenanceWorker(ctx, cryptoSigner, port.KeyPolicy{
+		RotationInterval: cfg.IdentityServer.KeyRotationInterval,
+		LeadTime:         cfg.IdentityServer.KeyLeadTime,
+		Retention:        cfg.IdentityServer.KeyRetention,
+	}, cfg.IdentityServer.KeyMaintenanceInterval)
 
 	notifier := logout.NewLogoutHttpClient(cfg.AppEnv)
 	validator := service.NewOAuthValidatorService(idpService)
@@ -266,53 +269,32 @@ func startTokenPruningWorker(ctx context.Context, storage *postgres.PostgresStor
 	}()
 }
 
-func startKeyRotationWorker(ctx context.Context, signer port.Crypto, domain string, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	go func() {
-		log.Printf("Starting background key rotation worker (interval: %v)...", interval)
-		for {
-			select {
-			case <-ticker.C:
-				log.Printf("Triggering periodic cryptographic key rotation for tenant: %s", domain)
-				if err := signer.RotateKeys(ctx, domain); err != nil {
-					log.Printf("Error during background key rotation: %v", err)
-				} else {
-					log.Printf("Cryptographic keys successfully rotated for tenant: %s. New active key is published to JWKS.", domain)
-				}
-			case <-ctx.Done():
-				ticker.Stop()
-				log.Println("Key rotation worker stopped.")
-				return
-			}
-		}
-	}()
-}
-
-// startKeyRetirementWorker retires the signing keys that were demoted longer than retention ago, on every tick of the
-// interval and once right away. Every node runs it, because each one keeps its own keyring in memory.
-func startKeyRetirementWorker(ctx context.Context, signer port.Crypto, retention, interval time.Duration) {
-	retire := func() {
-		retired, err := signer.RetireKeys(ctx, retention)
+// startKeyMaintenanceWorker keeps the signing keys of every tenant moving, once right away and then on every tick: it
+// stages the next keys of the tenants whose keys are old enough, starts signing with the staged keys whose lead time
+// has passed, and retires the keys that were demoted long enough ago. Every node runs it, because each one keeps its own
+// keyrings in memory and has to follow what storage says; nodes that run it at the same time are safe.
+func startKeyMaintenanceWorker(ctx context.Context, signer port.Crypto, policy port.KeyPolicy, interval time.Duration) {
+	maintain := func() {
+		done, err := signer.MaintainKeys(ctx, policy)
 		if err != nil {
-			log.Printf("Error during background signing key retirement: %v", err)
-			return
+			log.Printf("Error during background signing key maintenance: %v", err)
 		}
-		if retired > 0 {
-			log.Printf("Retired %d signing key(s) demoted more than %v ago; they no longer verify and are gone from the JWKS.", retired, retention)
+		if done.Staged > 0 || done.Activated > 0 || done.Retired > 0 {
+			log.Printf("Signing keys: staged the next keys of %d tenant(s), %d key(s) started signing, %d key(s) retired.", done.Staged, done.Activated, done.Retired)
 		}
 	}
-	retire()
+	maintain()
 
 	ticker := time.NewTicker(interval)
 	go func() {
-		log.Printf("Starting background signing key retirement worker (retention: %v, interval: %v)...", retention, interval)
+		log.Printf("Starting background signing key maintenance worker (rotation: %v, lead time: %v, retention: %v, every %v)...", policy.RotationInterval, policy.LeadTime, policy.Retention, interval)
 		for {
 			select {
 			case <-ticker.C:
-				retire()
+				maintain()
 			case <-ctx.Done():
 				ticker.Stop()
-				log.Println("Key retirement worker stopped.")
+				log.Println("Key maintenance worker stopped.")
 				return
 			}
 		}

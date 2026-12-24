@@ -230,22 +230,23 @@ func TestJWTSigner_AnAlgorithmThatIsNotSupportedIsRefusedNotSignedWithAnotherOne
 	}
 }
 
-// Rotating keeps one active key per algorithm, the Ed25519 key included, and the demoted one keeps verifying.
+// A rotation replaces the Ed25519 key like the others, and the demoted one keeps verifying what it signed.
 func TestJWTSigner_EdDSA_SurvivesARotation(t *testing.T) {
 	ctx := context.Background()
-	signer, _, clock := signerWithClock(t)
-	before, err := signer.SignAccessToken(ctx, accessClaims(), model.AlgEdDSA)
+	w := newRotationWorld(t)
+	before, err := w.signer.SignAccessToken(ctx, accessClaims(), model.AlgEdDSA)
 	require.NoError(t, err)
-	clock.Advance(time.Minute)
+	w.clock.Advance(testPolicy.RotationInterval)
+	w.maintain()
+	w.clock.Advance(testPolicy.LeadTime)
+	w.maintain()
 
-	require.NoError(t, signer.RotateKeys(ctx, "test-tenant.com"))
-
-	after, err := signer.SignAccessToken(ctx, accessClaims(), model.AlgEdDSA)
+	after, err := w.signer.SignAccessToken(ctx, accessClaims(), model.AlgEdDSA)
 	require.NoError(t, err)
 	assert.NotEqual(t, headerOf(t, before)["kid"], headerOf(t, after)["kid"], "the rotation made a new Ed25519 key")
-	_, err = signer.VerifyToken(before)
+	_, err = w.signer.VerifyToken(before)
 	assert.NoError(t, err, "the demoted key still verifies what it signed")
-	_, err = signer.VerifyToken(after)
+	_, err = w.signer.VerifyToken(after)
 	assert.NoError(t, err)
 }
 

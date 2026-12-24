@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 
 	"sprezz-identity/internal/domain/model"
@@ -66,7 +67,7 @@ func (h *WellKnownHandler) HandleJWKS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeJSONResponse(w, http.StatusOK, "public, max-age=600, stale-while-revalidate=86400", jwks)
+	h.writeJSONResponse(w, http.StatusOK, fmt.Sprintf("public, max-age=%d, stale-while-revalidate=86400", int(model.JWKSCacheMaxAge.Seconds())), jwks)
 }
 
 func (h *WellKnownHandler) writeJSONResponse(w http.ResponseWriter, status int, cacheControl string, data any) {

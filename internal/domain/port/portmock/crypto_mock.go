@@ -7,6 +7,7 @@ package portmock
 import (
 	"context"
 	"sprezz-identity/internal/domain/model"
+	mm_port "sprezz-identity/internal/domain/port"
 	"sync"
 	mm_atomic "sync/atomic"
 	"time"
@@ -69,6 +70,13 @@ type CryptoMock struct {
 	beforeJWKSForTenantCounter uint64
 	JWKSForTenantMock          mCryptoMockJWKSForTenant
 
+	funcMaintainKeys          func(ctx context.Context, policy mm_port.KeyPolicy) (k1 mm_port.KeyMaintenance, err error)
+	funcMaintainKeysOrigin    string
+	inspectFuncMaintainKeys   func(ctx context.Context, policy mm_port.KeyPolicy)
+	afterMaintainKeysCounter  uint64
+	beforeMaintainKeysCounter uint64
+	MaintainKeysMock          mCryptoMockMaintainKeys
+
 	funcMarshalJWKSet          func(ctx context.Context, domain string, scheme string) (s1 string, err error)
 	funcMarshalJWKSetOrigin    string
 	inspectFuncMarshalJWKSet   func(ctx context.Context, domain string, scheme string)
@@ -82,20 +90,6 @@ type CryptoMock struct {
 	afterParseAndVerifyExternalTokenCounter  uint64
 	beforeParseAndVerifyExternalTokenCounter uint64
 	ParseAndVerifyExternalTokenMock          mCryptoMockParseAndVerifyExternalToken
-
-	funcRetireKeys          func(ctx context.Context, retention time.Duration) (i1 int64, err error)
-	funcRetireKeysOrigin    string
-	inspectFuncRetireKeys   func(ctx context.Context, retention time.Duration)
-	afterRetireKeysCounter  uint64
-	beforeRetireKeysCounter uint64
-	RetireKeysMock          mCryptoMockRetireKeys
-
-	funcRotateKeys          func(ctx context.Context, domain string) (err error)
-	funcRotateKeysOrigin    string
-	inspectFuncRotateKeys   func(ctx context.Context, domain string)
-	afterRotateKeysCounter  uint64
-	beforeRotateKeysCounter uint64
-	RotateKeysMock          mCryptoMockRotateKeys
 
 	funcSignAccessToken          func(ctx context.Context, claims model.TokenClaims, alg model.SignatureAlgorithm) (s1 string, err error)
 	funcSignAccessTokenOrigin    string
@@ -176,17 +170,14 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 	m.JWKSForTenantMock = mCryptoMockJWKSForTenant{mock: m}
 	m.JWKSForTenantMock.callArgs = []*CryptoMockJWKSForTenantParams{}
 
+	m.MaintainKeysMock = mCryptoMockMaintainKeys{mock: m}
+	m.MaintainKeysMock.callArgs = []*CryptoMockMaintainKeysParams{}
+
 	m.MarshalJWKSetMock = mCryptoMockMarshalJWKSet{mock: m}
 	m.MarshalJWKSetMock.callArgs = []*CryptoMockMarshalJWKSetParams{}
 
 	m.ParseAndVerifyExternalTokenMock = mCryptoMockParseAndVerifyExternalToken{mock: m}
 	m.ParseAndVerifyExternalTokenMock.callArgs = []*CryptoMockParseAndVerifyExternalTokenParams{}
-
-	m.RetireKeysMock = mCryptoMockRetireKeys{mock: m}
-	m.RetireKeysMock.callArgs = []*CryptoMockRetireKeysParams{}
-
-	m.RotateKeysMock = mCryptoMockRotateKeys{mock: m}
-	m.RotateKeysMock.callArgs = []*CryptoMockRotateKeysParams{}
 
 	m.SignAccessTokenMock = mCryptoMockSignAccessToken{mock: m}
 	m.SignAccessTokenMock.callArgs = []*CryptoMockSignAccessTokenParams{}
@@ -2586,6 +2577,349 @@ func (m *CryptoMock) MinimockJWKSForTenantInspect() {
 	}
 }
 
+type mCryptoMockMaintainKeys struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockMaintainKeysExpectation
+	expectations       []*CryptoMockMaintainKeysExpectation
+
+	callArgs []*CryptoMockMaintainKeysParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockMaintainKeysExpectation specifies expectation struct of the Crypto.MaintainKeys
+type CryptoMockMaintainKeysExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockMaintainKeysParams
+	paramPtrs          *CryptoMockMaintainKeysParamPtrs
+	expectationOrigins CryptoMockMaintainKeysExpectationOrigins
+	results            *CryptoMockMaintainKeysResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockMaintainKeysParams contains parameters of the Crypto.MaintainKeys
+type CryptoMockMaintainKeysParams struct {
+	ctx    context.Context
+	policy mm_port.KeyPolicy
+}
+
+// CryptoMockMaintainKeysParamPtrs contains pointers to parameters of the Crypto.MaintainKeys
+type CryptoMockMaintainKeysParamPtrs struct {
+	ctx    *context.Context
+	policy *mm_port.KeyPolicy
+}
+
+// CryptoMockMaintainKeysResults contains results of the Crypto.MaintainKeys
+type CryptoMockMaintainKeysResults struct {
+	k1  mm_port.KeyMaintenance
+	err error
+}
+
+// CryptoMockMaintainKeysOrigins contains origins of expectations of the Crypto.MaintainKeys
+type CryptoMockMaintainKeysExpectationOrigins struct {
+	origin       string
+	originCtx    string
+	originPolicy string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Optional() *mCryptoMockMaintainKeys {
+	mmMaintainKeys.optional = true
+	return mmMaintainKeys
+}
+
+// Expect sets up expected params for Crypto.MaintainKeys
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Expect(ctx context.Context, policy mm_port.KeyPolicy) *mCryptoMockMaintainKeys {
+	if mmMaintainKeys.mock.funcMaintainKeys != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Set")
+	}
+
+	if mmMaintainKeys.defaultExpectation == nil {
+		mmMaintainKeys.defaultExpectation = &CryptoMockMaintainKeysExpectation{}
+	}
+
+	if mmMaintainKeys.defaultExpectation.paramPtrs != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by ExpectParams functions")
+	}
+
+	mmMaintainKeys.defaultExpectation.params = &CryptoMockMaintainKeysParams{ctx, policy}
+	mmMaintainKeys.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmMaintainKeys.expectations {
+		if minimock.Equal(e.params, mmMaintainKeys.defaultExpectation.params) {
+			mmMaintainKeys.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmMaintainKeys.defaultExpectation.params)
+		}
+	}
+
+	return mmMaintainKeys
+}
+
+// ExpectCtxParam1 sets up expected param ctx for Crypto.MaintainKeys
+func (mmMaintainKeys *mCryptoMockMaintainKeys) ExpectCtxParam1(ctx context.Context) *mCryptoMockMaintainKeys {
+	if mmMaintainKeys.mock.funcMaintainKeys != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Set")
+	}
+
+	if mmMaintainKeys.defaultExpectation == nil {
+		mmMaintainKeys.defaultExpectation = &CryptoMockMaintainKeysExpectation{}
+	}
+
+	if mmMaintainKeys.defaultExpectation.params != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Expect")
+	}
+
+	if mmMaintainKeys.defaultExpectation.paramPtrs == nil {
+		mmMaintainKeys.defaultExpectation.paramPtrs = &CryptoMockMaintainKeysParamPtrs{}
+	}
+	mmMaintainKeys.defaultExpectation.paramPtrs.ctx = &ctx
+	mmMaintainKeys.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmMaintainKeys
+}
+
+// ExpectPolicyParam2 sets up expected param policy for Crypto.MaintainKeys
+func (mmMaintainKeys *mCryptoMockMaintainKeys) ExpectPolicyParam2(policy mm_port.KeyPolicy) *mCryptoMockMaintainKeys {
+	if mmMaintainKeys.mock.funcMaintainKeys != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Set")
+	}
+
+	if mmMaintainKeys.defaultExpectation == nil {
+		mmMaintainKeys.defaultExpectation = &CryptoMockMaintainKeysExpectation{}
+	}
+
+	if mmMaintainKeys.defaultExpectation.params != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Expect")
+	}
+
+	if mmMaintainKeys.defaultExpectation.paramPtrs == nil {
+		mmMaintainKeys.defaultExpectation.paramPtrs = &CryptoMockMaintainKeysParamPtrs{}
+	}
+	mmMaintainKeys.defaultExpectation.paramPtrs.policy = &policy
+	mmMaintainKeys.defaultExpectation.expectationOrigins.originPolicy = minimock.CallerInfo(1)
+
+	return mmMaintainKeys
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.MaintainKeys
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Inspect(f func(ctx context.Context, policy mm_port.KeyPolicy)) *mCryptoMockMaintainKeys {
+	if mmMaintainKeys.mock.inspectFuncMaintainKeys != nil {
+		mmMaintainKeys.mock.t.Fatalf("Inspect function is already set for CryptoMock.MaintainKeys")
+	}
+
+	mmMaintainKeys.mock.inspectFuncMaintainKeys = f
+
+	return mmMaintainKeys
+}
+
+// Return sets up results that will be returned by Crypto.MaintainKeys
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Return(k1 mm_port.KeyMaintenance, err error) *CryptoMock {
+	if mmMaintainKeys.mock.funcMaintainKeys != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Set")
+	}
+
+	if mmMaintainKeys.defaultExpectation == nil {
+		mmMaintainKeys.defaultExpectation = &CryptoMockMaintainKeysExpectation{mock: mmMaintainKeys.mock}
+	}
+	mmMaintainKeys.defaultExpectation.results = &CryptoMockMaintainKeysResults{k1, err}
+	mmMaintainKeys.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmMaintainKeys.mock
+}
+
+// Set uses given function f to mock the Crypto.MaintainKeys method
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Set(f func(ctx context.Context, policy mm_port.KeyPolicy) (k1 mm_port.KeyMaintenance, err error)) *CryptoMock {
+	if mmMaintainKeys.defaultExpectation != nil {
+		mmMaintainKeys.mock.t.Fatalf("Default expectation is already set for the Crypto.MaintainKeys method")
+	}
+
+	if len(mmMaintainKeys.expectations) > 0 {
+		mmMaintainKeys.mock.t.Fatalf("Some expectations are already set for the Crypto.MaintainKeys method")
+	}
+
+	mmMaintainKeys.mock.funcMaintainKeys = f
+	mmMaintainKeys.mock.funcMaintainKeysOrigin = minimock.CallerInfo(1)
+	return mmMaintainKeys.mock
+}
+
+// When sets expectation for the Crypto.MaintainKeys which will trigger the result defined by the following
+// Then helper
+func (mmMaintainKeys *mCryptoMockMaintainKeys) When(ctx context.Context, policy mm_port.KeyPolicy) *CryptoMockMaintainKeysExpectation {
+	if mmMaintainKeys.mock.funcMaintainKeys != nil {
+		mmMaintainKeys.mock.t.Fatalf("CryptoMock.MaintainKeys mock is already set by Set")
+	}
+
+	expectation := &CryptoMockMaintainKeysExpectation{
+		mock:               mmMaintainKeys.mock,
+		params:             &CryptoMockMaintainKeysParams{ctx, policy},
+		expectationOrigins: CryptoMockMaintainKeysExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmMaintainKeys.expectations = append(mmMaintainKeys.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.MaintainKeys return parameters for the expectation previously defined by the When method
+func (e *CryptoMockMaintainKeysExpectation) Then(k1 mm_port.KeyMaintenance, err error) *CryptoMock {
+	e.results = &CryptoMockMaintainKeysResults{k1, err}
+	return e.mock
+}
+
+// Times sets number of times Crypto.MaintainKeys should be invoked
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Times(n uint64) *mCryptoMockMaintainKeys {
+	if n == 0 {
+		mmMaintainKeys.mock.t.Fatalf("Times of CryptoMock.MaintainKeys mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmMaintainKeys.expectedInvocations, n)
+	mmMaintainKeys.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmMaintainKeys
+}
+
+func (mmMaintainKeys *mCryptoMockMaintainKeys) invocationsDone() bool {
+	if len(mmMaintainKeys.expectations) == 0 && mmMaintainKeys.defaultExpectation == nil && mmMaintainKeys.mock.funcMaintainKeys == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmMaintainKeys.mock.afterMaintainKeysCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmMaintainKeys.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// MaintainKeys implements mm_port.Crypto
+func (mmMaintainKeys *CryptoMock) MaintainKeys(ctx context.Context, policy mm_port.KeyPolicy) (k1 mm_port.KeyMaintenance, err error) {
+	mm_atomic.AddUint64(&mmMaintainKeys.beforeMaintainKeysCounter, 1)
+	defer mm_atomic.AddUint64(&mmMaintainKeys.afterMaintainKeysCounter, 1)
+
+	mmMaintainKeys.t.Helper()
+
+	if mmMaintainKeys.inspectFuncMaintainKeys != nil {
+		mmMaintainKeys.inspectFuncMaintainKeys(ctx, policy)
+	}
+
+	mm_params := CryptoMockMaintainKeysParams{ctx, policy}
+
+	// Record call args
+	mmMaintainKeys.MaintainKeysMock.mutex.Lock()
+	mmMaintainKeys.MaintainKeysMock.callArgs = append(mmMaintainKeys.MaintainKeysMock.callArgs, &mm_params)
+	mmMaintainKeys.MaintainKeysMock.mutex.Unlock()
+
+	for _, e := range mmMaintainKeys.MaintainKeysMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.k1, e.results.err
+		}
+	}
+
+	if mmMaintainKeys.MaintainKeysMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmMaintainKeys.MaintainKeysMock.defaultExpectation.Counter, 1)
+		mm_want := mmMaintainKeys.MaintainKeysMock.defaultExpectation.params
+		mm_want_ptrs := mmMaintainKeys.MaintainKeysMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockMaintainKeysParams{ctx, policy}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmMaintainKeys.t.Errorf("CryptoMock.MaintainKeys got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmMaintainKeys.MaintainKeysMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+			if mm_want_ptrs.policy != nil && !minimock.Equal(*mm_want_ptrs.policy, mm_got.policy) {
+				mmMaintainKeys.t.Errorf("CryptoMock.MaintainKeys got unexpected parameter policy, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmMaintainKeys.MaintainKeysMock.defaultExpectation.expectationOrigins.originPolicy, *mm_want_ptrs.policy, mm_got.policy, minimock.Diff(*mm_want_ptrs.policy, mm_got.policy))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmMaintainKeys.t.Errorf("CryptoMock.MaintainKeys got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmMaintainKeys.MaintainKeysMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmMaintainKeys.MaintainKeysMock.defaultExpectation.results
+		if mm_results == nil {
+			mmMaintainKeys.t.Fatal("No results are set for the CryptoMock.MaintainKeys")
+		}
+		return (*mm_results).k1, (*mm_results).err
+	}
+	if mmMaintainKeys.funcMaintainKeys != nil {
+		return mmMaintainKeys.funcMaintainKeys(ctx, policy)
+	}
+	mmMaintainKeys.t.Fatalf("Unexpected call to CryptoMock.MaintainKeys. %v %v", ctx, policy)
+	return
+}
+
+// MaintainKeysAfterCounter returns a count of finished CryptoMock.MaintainKeys invocations
+func (mmMaintainKeys *CryptoMock) MaintainKeysAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmMaintainKeys.afterMaintainKeysCounter)
+}
+
+// MaintainKeysBeforeCounter returns a count of CryptoMock.MaintainKeys invocations
+func (mmMaintainKeys *CryptoMock) MaintainKeysBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmMaintainKeys.beforeMaintainKeysCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.MaintainKeys.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmMaintainKeys *mCryptoMockMaintainKeys) Calls() []*CryptoMockMaintainKeysParams {
+	mmMaintainKeys.mutex.RLock()
+
+	argCopy := make([]*CryptoMockMaintainKeysParams, len(mmMaintainKeys.callArgs))
+	copy(argCopy, mmMaintainKeys.callArgs)
+
+	mmMaintainKeys.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockMaintainKeysDone returns true if the count of the MaintainKeys invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockMaintainKeysDone() bool {
+	if m.MaintainKeysMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.MaintainKeysMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.MaintainKeysMock.invocationsDone()
+}
+
+// MinimockMaintainKeysInspect logs each unmet expectation
+func (m *CryptoMock) MinimockMaintainKeysInspect() {
+	for _, e := range m.MaintainKeysMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.MaintainKeys at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterMaintainKeysCounter := mm_atomic.LoadUint64(&m.afterMaintainKeysCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.MaintainKeysMock.defaultExpectation != nil && afterMaintainKeysCounter < 1 {
+		if m.MaintainKeysMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.MaintainKeys at\n%s", m.MaintainKeysMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.MaintainKeys at\n%s with params: %#v", m.MaintainKeysMock.defaultExpectation.expectationOrigins.origin, *m.MaintainKeysMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcMaintainKeys != nil && afterMaintainKeysCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.MaintainKeys at\n%s", m.funcMaintainKeysOrigin)
+	}
+
+	if !m.MaintainKeysMock.invocationsDone() && afterMaintainKeysCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.MaintainKeys at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.MaintainKeysMock.expectedInvocations), m.MaintainKeysMock.expectedInvocationsOrigin, afterMaintainKeysCounter)
+	}
+}
+
 type mCryptoMockMarshalJWKSet struct {
 	optional           bool
 	mock               *CryptoMock
@@ -3362,691 +3696,6 @@ func (m *CryptoMock) MinimockParseAndVerifyExternalTokenInspect() {
 	if !m.ParseAndVerifyExternalTokenMock.invocationsDone() && afterParseAndVerifyExternalTokenCounter > 0 {
 		m.t.Errorf("Expected %d calls to CryptoMock.ParseAndVerifyExternalToken at\n%s but found %d calls",
 			mm_atomic.LoadUint64(&m.ParseAndVerifyExternalTokenMock.expectedInvocations), m.ParseAndVerifyExternalTokenMock.expectedInvocationsOrigin, afterParseAndVerifyExternalTokenCounter)
-	}
-}
-
-type mCryptoMockRetireKeys struct {
-	optional           bool
-	mock               *CryptoMock
-	defaultExpectation *CryptoMockRetireKeysExpectation
-	expectations       []*CryptoMockRetireKeysExpectation
-
-	callArgs []*CryptoMockRetireKeysParams
-	mutex    sync.RWMutex
-
-	expectedInvocations       uint64
-	expectedInvocationsOrigin string
-}
-
-// CryptoMockRetireKeysExpectation specifies expectation struct of the Crypto.RetireKeys
-type CryptoMockRetireKeysExpectation struct {
-	mock               *CryptoMock
-	params             *CryptoMockRetireKeysParams
-	paramPtrs          *CryptoMockRetireKeysParamPtrs
-	expectationOrigins CryptoMockRetireKeysExpectationOrigins
-	results            *CryptoMockRetireKeysResults
-	returnOrigin       string
-	Counter            uint64
-}
-
-// CryptoMockRetireKeysParams contains parameters of the Crypto.RetireKeys
-type CryptoMockRetireKeysParams struct {
-	ctx       context.Context
-	retention time.Duration
-}
-
-// CryptoMockRetireKeysParamPtrs contains pointers to parameters of the Crypto.RetireKeys
-type CryptoMockRetireKeysParamPtrs struct {
-	ctx       *context.Context
-	retention *time.Duration
-}
-
-// CryptoMockRetireKeysResults contains results of the Crypto.RetireKeys
-type CryptoMockRetireKeysResults struct {
-	i1  int64
-	err error
-}
-
-// CryptoMockRetireKeysOrigins contains origins of expectations of the Crypto.RetireKeys
-type CryptoMockRetireKeysExpectationOrigins struct {
-	origin          string
-	originCtx       string
-	originRetention string
-}
-
-// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
-// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
-// Optional() makes method check to work in '0 or more' mode.
-// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
-// catch the problems when the expected method call is totally skipped during test run.
-func (mmRetireKeys *mCryptoMockRetireKeys) Optional() *mCryptoMockRetireKeys {
-	mmRetireKeys.optional = true
-	return mmRetireKeys
-}
-
-// Expect sets up expected params for Crypto.RetireKeys
-func (mmRetireKeys *mCryptoMockRetireKeys) Expect(ctx context.Context, retention time.Duration) *mCryptoMockRetireKeys {
-	if mmRetireKeys.mock.funcRetireKeys != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Set")
-	}
-
-	if mmRetireKeys.defaultExpectation == nil {
-		mmRetireKeys.defaultExpectation = &CryptoMockRetireKeysExpectation{}
-	}
-
-	if mmRetireKeys.defaultExpectation.paramPtrs != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by ExpectParams functions")
-	}
-
-	mmRetireKeys.defaultExpectation.params = &CryptoMockRetireKeysParams{ctx, retention}
-	mmRetireKeys.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
-	for _, e := range mmRetireKeys.expectations {
-		if minimock.Equal(e.params, mmRetireKeys.defaultExpectation.params) {
-			mmRetireKeys.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmRetireKeys.defaultExpectation.params)
-		}
-	}
-
-	return mmRetireKeys
-}
-
-// ExpectCtxParam1 sets up expected param ctx for Crypto.RetireKeys
-func (mmRetireKeys *mCryptoMockRetireKeys) ExpectCtxParam1(ctx context.Context) *mCryptoMockRetireKeys {
-	if mmRetireKeys.mock.funcRetireKeys != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Set")
-	}
-
-	if mmRetireKeys.defaultExpectation == nil {
-		mmRetireKeys.defaultExpectation = &CryptoMockRetireKeysExpectation{}
-	}
-
-	if mmRetireKeys.defaultExpectation.params != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Expect")
-	}
-
-	if mmRetireKeys.defaultExpectation.paramPtrs == nil {
-		mmRetireKeys.defaultExpectation.paramPtrs = &CryptoMockRetireKeysParamPtrs{}
-	}
-	mmRetireKeys.defaultExpectation.paramPtrs.ctx = &ctx
-	mmRetireKeys.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
-
-	return mmRetireKeys
-}
-
-// ExpectRetentionParam2 sets up expected param retention for Crypto.RetireKeys
-func (mmRetireKeys *mCryptoMockRetireKeys) ExpectRetentionParam2(retention time.Duration) *mCryptoMockRetireKeys {
-	if mmRetireKeys.mock.funcRetireKeys != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Set")
-	}
-
-	if mmRetireKeys.defaultExpectation == nil {
-		mmRetireKeys.defaultExpectation = &CryptoMockRetireKeysExpectation{}
-	}
-
-	if mmRetireKeys.defaultExpectation.params != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Expect")
-	}
-
-	if mmRetireKeys.defaultExpectation.paramPtrs == nil {
-		mmRetireKeys.defaultExpectation.paramPtrs = &CryptoMockRetireKeysParamPtrs{}
-	}
-	mmRetireKeys.defaultExpectation.paramPtrs.retention = &retention
-	mmRetireKeys.defaultExpectation.expectationOrigins.originRetention = minimock.CallerInfo(1)
-
-	return mmRetireKeys
-}
-
-// Inspect accepts an inspector function that has same arguments as the Crypto.RetireKeys
-func (mmRetireKeys *mCryptoMockRetireKeys) Inspect(f func(ctx context.Context, retention time.Duration)) *mCryptoMockRetireKeys {
-	if mmRetireKeys.mock.inspectFuncRetireKeys != nil {
-		mmRetireKeys.mock.t.Fatalf("Inspect function is already set for CryptoMock.RetireKeys")
-	}
-
-	mmRetireKeys.mock.inspectFuncRetireKeys = f
-
-	return mmRetireKeys
-}
-
-// Return sets up results that will be returned by Crypto.RetireKeys
-func (mmRetireKeys *mCryptoMockRetireKeys) Return(i1 int64, err error) *CryptoMock {
-	if mmRetireKeys.mock.funcRetireKeys != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Set")
-	}
-
-	if mmRetireKeys.defaultExpectation == nil {
-		mmRetireKeys.defaultExpectation = &CryptoMockRetireKeysExpectation{mock: mmRetireKeys.mock}
-	}
-	mmRetireKeys.defaultExpectation.results = &CryptoMockRetireKeysResults{i1, err}
-	mmRetireKeys.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
-	return mmRetireKeys.mock
-}
-
-// Set uses given function f to mock the Crypto.RetireKeys method
-func (mmRetireKeys *mCryptoMockRetireKeys) Set(f func(ctx context.Context, retention time.Duration) (i1 int64, err error)) *CryptoMock {
-	if mmRetireKeys.defaultExpectation != nil {
-		mmRetireKeys.mock.t.Fatalf("Default expectation is already set for the Crypto.RetireKeys method")
-	}
-
-	if len(mmRetireKeys.expectations) > 0 {
-		mmRetireKeys.mock.t.Fatalf("Some expectations are already set for the Crypto.RetireKeys method")
-	}
-
-	mmRetireKeys.mock.funcRetireKeys = f
-	mmRetireKeys.mock.funcRetireKeysOrigin = minimock.CallerInfo(1)
-	return mmRetireKeys.mock
-}
-
-// When sets expectation for the Crypto.RetireKeys which will trigger the result defined by the following
-// Then helper
-func (mmRetireKeys *mCryptoMockRetireKeys) When(ctx context.Context, retention time.Duration) *CryptoMockRetireKeysExpectation {
-	if mmRetireKeys.mock.funcRetireKeys != nil {
-		mmRetireKeys.mock.t.Fatalf("CryptoMock.RetireKeys mock is already set by Set")
-	}
-
-	expectation := &CryptoMockRetireKeysExpectation{
-		mock:               mmRetireKeys.mock,
-		params:             &CryptoMockRetireKeysParams{ctx, retention},
-		expectationOrigins: CryptoMockRetireKeysExpectationOrigins{origin: minimock.CallerInfo(1)},
-	}
-	mmRetireKeys.expectations = append(mmRetireKeys.expectations, expectation)
-	return expectation
-}
-
-// Then sets up Crypto.RetireKeys return parameters for the expectation previously defined by the When method
-func (e *CryptoMockRetireKeysExpectation) Then(i1 int64, err error) *CryptoMock {
-	e.results = &CryptoMockRetireKeysResults{i1, err}
-	return e.mock
-}
-
-// Times sets number of times Crypto.RetireKeys should be invoked
-func (mmRetireKeys *mCryptoMockRetireKeys) Times(n uint64) *mCryptoMockRetireKeys {
-	if n == 0 {
-		mmRetireKeys.mock.t.Fatalf("Times of CryptoMock.RetireKeys mock can not be zero")
-	}
-	mm_atomic.StoreUint64(&mmRetireKeys.expectedInvocations, n)
-	mmRetireKeys.expectedInvocationsOrigin = minimock.CallerInfo(1)
-	return mmRetireKeys
-}
-
-func (mmRetireKeys *mCryptoMockRetireKeys) invocationsDone() bool {
-	if len(mmRetireKeys.expectations) == 0 && mmRetireKeys.defaultExpectation == nil && mmRetireKeys.mock.funcRetireKeys == nil {
-		return true
-	}
-
-	totalInvocations := mm_atomic.LoadUint64(&mmRetireKeys.mock.afterRetireKeysCounter)
-	expectedInvocations := mm_atomic.LoadUint64(&mmRetireKeys.expectedInvocations)
-
-	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
-}
-
-// RetireKeys implements mm_port.Crypto
-func (mmRetireKeys *CryptoMock) RetireKeys(ctx context.Context, retention time.Duration) (i1 int64, err error) {
-	mm_atomic.AddUint64(&mmRetireKeys.beforeRetireKeysCounter, 1)
-	defer mm_atomic.AddUint64(&mmRetireKeys.afterRetireKeysCounter, 1)
-
-	mmRetireKeys.t.Helper()
-
-	if mmRetireKeys.inspectFuncRetireKeys != nil {
-		mmRetireKeys.inspectFuncRetireKeys(ctx, retention)
-	}
-
-	mm_params := CryptoMockRetireKeysParams{ctx, retention}
-
-	// Record call args
-	mmRetireKeys.RetireKeysMock.mutex.Lock()
-	mmRetireKeys.RetireKeysMock.callArgs = append(mmRetireKeys.RetireKeysMock.callArgs, &mm_params)
-	mmRetireKeys.RetireKeysMock.mutex.Unlock()
-
-	for _, e := range mmRetireKeys.RetireKeysMock.expectations {
-		if minimock.Equal(*e.params, mm_params) {
-			mm_atomic.AddUint64(&e.Counter, 1)
-			return e.results.i1, e.results.err
-		}
-	}
-
-	if mmRetireKeys.RetireKeysMock.defaultExpectation != nil {
-		mm_atomic.AddUint64(&mmRetireKeys.RetireKeysMock.defaultExpectation.Counter, 1)
-		mm_want := mmRetireKeys.RetireKeysMock.defaultExpectation.params
-		mm_want_ptrs := mmRetireKeys.RetireKeysMock.defaultExpectation.paramPtrs
-
-		mm_got := CryptoMockRetireKeysParams{ctx, retention}
-
-		if mm_want_ptrs != nil {
-
-			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
-				mmRetireKeys.t.Errorf("CryptoMock.RetireKeys got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmRetireKeys.RetireKeysMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
-			}
-
-			if mm_want_ptrs.retention != nil && !minimock.Equal(*mm_want_ptrs.retention, mm_got.retention) {
-				mmRetireKeys.t.Errorf("CryptoMock.RetireKeys got unexpected parameter retention, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmRetireKeys.RetireKeysMock.defaultExpectation.expectationOrigins.originRetention, *mm_want_ptrs.retention, mm_got.retention, minimock.Diff(*mm_want_ptrs.retention, mm_got.retention))
-			}
-
-		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
-			mmRetireKeys.t.Errorf("CryptoMock.RetireKeys got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-				mmRetireKeys.RetireKeysMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
-		}
-
-		mm_results := mmRetireKeys.RetireKeysMock.defaultExpectation.results
-		if mm_results == nil {
-			mmRetireKeys.t.Fatal("No results are set for the CryptoMock.RetireKeys")
-		}
-		return (*mm_results).i1, (*mm_results).err
-	}
-	if mmRetireKeys.funcRetireKeys != nil {
-		return mmRetireKeys.funcRetireKeys(ctx, retention)
-	}
-	mmRetireKeys.t.Fatalf("Unexpected call to CryptoMock.RetireKeys. %v %v", ctx, retention)
-	return
-}
-
-// RetireKeysAfterCounter returns a count of finished CryptoMock.RetireKeys invocations
-func (mmRetireKeys *CryptoMock) RetireKeysAfterCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmRetireKeys.afterRetireKeysCounter)
-}
-
-// RetireKeysBeforeCounter returns a count of CryptoMock.RetireKeys invocations
-func (mmRetireKeys *CryptoMock) RetireKeysBeforeCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmRetireKeys.beforeRetireKeysCounter)
-}
-
-// Calls returns a list of arguments used in each call to CryptoMock.RetireKeys.
-// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
-func (mmRetireKeys *mCryptoMockRetireKeys) Calls() []*CryptoMockRetireKeysParams {
-	mmRetireKeys.mutex.RLock()
-
-	argCopy := make([]*CryptoMockRetireKeysParams, len(mmRetireKeys.callArgs))
-	copy(argCopy, mmRetireKeys.callArgs)
-
-	mmRetireKeys.mutex.RUnlock()
-
-	return argCopy
-}
-
-// MinimockRetireKeysDone returns true if the count of the RetireKeys invocations corresponds
-// the number of defined expectations
-func (m *CryptoMock) MinimockRetireKeysDone() bool {
-	if m.RetireKeysMock.optional {
-		// Optional methods provide '0 or more' call count restriction.
-		return true
-	}
-
-	for _, e := range m.RetireKeysMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			return false
-		}
-	}
-
-	return m.RetireKeysMock.invocationsDone()
-}
-
-// MinimockRetireKeysInspect logs each unmet expectation
-func (m *CryptoMock) MinimockRetireKeysInspect() {
-	for _, e := range m.RetireKeysMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			m.t.Errorf("Expected call to CryptoMock.RetireKeys at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
-		}
-	}
-
-	afterRetireKeysCounter := mm_atomic.LoadUint64(&m.afterRetireKeysCounter)
-	// if default expectation was set then invocations count should be greater than zero
-	if m.RetireKeysMock.defaultExpectation != nil && afterRetireKeysCounter < 1 {
-		if m.RetireKeysMock.defaultExpectation.params == nil {
-			m.t.Errorf("Expected call to CryptoMock.RetireKeys at\n%s", m.RetireKeysMock.defaultExpectation.returnOrigin)
-		} else {
-			m.t.Errorf("Expected call to CryptoMock.RetireKeys at\n%s with params: %#v", m.RetireKeysMock.defaultExpectation.expectationOrigins.origin, *m.RetireKeysMock.defaultExpectation.params)
-		}
-	}
-	// if func was set then invocations count should be greater than zero
-	if m.funcRetireKeys != nil && afterRetireKeysCounter < 1 {
-		m.t.Errorf("Expected call to CryptoMock.RetireKeys at\n%s", m.funcRetireKeysOrigin)
-	}
-
-	if !m.RetireKeysMock.invocationsDone() && afterRetireKeysCounter > 0 {
-		m.t.Errorf("Expected %d calls to CryptoMock.RetireKeys at\n%s but found %d calls",
-			mm_atomic.LoadUint64(&m.RetireKeysMock.expectedInvocations), m.RetireKeysMock.expectedInvocationsOrigin, afterRetireKeysCounter)
-	}
-}
-
-type mCryptoMockRotateKeys struct {
-	optional           bool
-	mock               *CryptoMock
-	defaultExpectation *CryptoMockRotateKeysExpectation
-	expectations       []*CryptoMockRotateKeysExpectation
-
-	callArgs []*CryptoMockRotateKeysParams
-	mutex    sync.RWMutex
-
-	expectedInvocations       uint64
-	expectedInvocationsOrigin string
-}
-
-// CryptoMockRotateKeysExpectation specifies expectation struct of the Crypto.RotateKeys
-type CryptoMockRotateKeysExpectation struct {
-	mock               *CryptoMock
-	params             *CryptoMockRotateKeysParams
-	paramPtrs          *CryptoMockRotateKeysParamPtrs
-	expectationOrigins CryptoMockRotateKeysExpectationOrigins
-	results            *CryptoMockRotateKeysResults
-	returnOrigin       string
-	Counter            uint64
-}
-
-// CryptoMockRotateKeysParams contains parameters of the Crypto.RotateKeys
-type CryptoMockRotateKeysParams struct {
-	ctx    context.Context
-	domain string
-}
-
-// CryptoMockRotateKeysParamPtrs contains pointers to parameters of the Crypto.RotateKeys
-type CryptoMockRotateKeysParamPtrs struct {
-	ctx    *context.Context
-	domain *string
-}
-
-// CryptoMockRotateKeysResults contains results of the Crypto.RotateKeys
-type CryptoMockRotateKeysResults struct {
-	err error
-}
-
-// CryptoMockRotateKeysOrigins contains origins of expectations of the Crypto.RotateKeys
-type CryptoMockRotateKeysExpectationOrigins struct {
-	origin       string
-	originCtx    string
-	originDomain string
-}
-
-// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
-// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
-// Optional() makes method check to work in '0 or more' mode.
-// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
-// catch the problems when the expected method call is totally skipped during test run.
-func (mmRotateKeys *mCryptoMockRotateKeys) Optional() *mCryptoMockRotateKeys {
-	mmRotateKeys.optional = true
-	return mmRotateKeys
-}
-
-// Expect sets up expected params for Crypto.RotateKeys
-func (mmRotateKeys *mCryptoMockRotateKeys) Expect(ctx context.Context, domain string) *mCryptoMockRotateKeys {
-	if mmRotateKeys.mock.funcRotateKeys != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Set")
-	}
-
-	if mmRotateKeys.defaultExpectation == nil {
-		mmRotateKeys.defaultExpectation = &CryptoMockRotateKeysExpectation{}
-	}
-
-	if mmRotateKeys.defaultExpectation.paramPtrs != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by ExpectParams functions")
-	}
-
-	mmRotateKeys.defaultExpectation.params = &CryptoMockRotateKeysParams{ctx, domain}
-	mmRotateKeys.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
-	for _, e := range mmRotateKeys.expectations {
-		if minimock.Equal(e.params, mmRotateKeys.defaultExpectation.params) {
-			mmRotateKeys.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmRotateKeys.defaultExpectation.params)
-		}
-	}
-
-	return mmRotateKeys
-}
-
-// ExpectCtxParam1 sets up expected param ctx for Crypto.RotateKeys
-func (mmRotateKeys *mCryptoMockRotateKeys) ExpectCtxParam1(ctx context.Context) *mCryptoMockRotateKeys {
-	if mmRotateKeys.mock.funcRotateKeys != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Set")
-	}
-
-	if mmRotateKeys.defaultExpectation == nil {
-		mmRotateKeys.defaultExpectation = &CryptoMockRotateKeysExpectation{}
-	}
-
-	if mmRotateKeys.defaultExpectation.params != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Expect")
-	}
-
-	if mmRotateKeys.defaultExpectation.paramPtrs == nil {
-		mmRotateKeys.defaultExpectation.paramPtrs = &CryptoMockRotateKeysParamPtrs{}
-	}
-	mmRotateKeys.defaultExpectation.paramPtrs.ctx = &ctx
-	mmRotateKeys.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
-
-	return mmRotateKeys
-}
-
-// ExpectDomainParam2 sets up expected param domain for Crypto.RotateKeys
-func (mmRotateKeys *mCryptoMockRotateKeys) ExpectDomainParam2(domain string) *mCryptoMockRotateKeys {
-	if mmRotateKeys.mock.funcRotateKeys != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Set")
-	}
-
-	if mmRotateKeys.defaultExpectation == nil {
-		mmRotateKeys.defaultExpectation = &CryptoMockRotateKeysExpectation{}
-	}
-
-	if mmRotateKeys.defaultExpectation.params != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Expect")
-	}
-
-	if mmRotateKeys.defaultExpectation.paramPtrs == nil {
-		mmRotateKeys.defaultExpectation.paramPtrs = &CryptoMockRotateKeysParamPtrs{}
-	}
-	mmRotateKeys.defaultExpectation.paramPtrs.domain = &domain
-	mmRotateKeys.defaultExpectation.expectationOrigins.originDomain = minimock.CallerInfo(1)
-
-	return mmRotateKeys
-}
-
-// Inspect accepts an inspector function that has same arguments as the Crypto.RotateKeys
-func (mmRotateKeys *mCryptoMockRotateKeys) Inspect(f func(ctx context.Context, domain string)) *mCryptoMockRotateKeys {
-	if mmRotateKeys.mock.inspectFuncRotateKeys != nil {
-		mmRotateKeys.mock.t.Fatalf("Inspect function is already set for CryptoMock.RotateKeys")
-	}
-
-	mmRotateKeys.mock.inspectFuncRotateKeys = f
-
-	return mmRotateKeys
-}
-
-// Return sets up results that will be returned by Crypto.RotateKeys
-func (mmRotateKeys *mCryptoMockRotateKeys) Return(err error) *CryptoMock {
-	if mmRotateKeys.mock.funcRotateKeys != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Set")
-	}
-
-	if mmRotateKeys.defaultExpectation == nil {
-		mmRotateKeys.defaultExpectation = &CryptoMockRotateKeysExpectation{mock: mmRotateKeys.mock}
-	}
-	mmRotateKeys.defaultExpectation.results = &CryptoMockRotateKeysResults{err}
-	mmRotateKeys.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
-	return mmRotateKeys.mock
-}
-
-// Set uses given function f to mock the Crypto.RotateKeys method
-func (mmRotateKeys *mCryptoMockRotateKeys) Set(f func(ctx context.Context, domain string) (err error)) *CryptoMock {
-	if mmRotateKeys.defaultExpectation != nil {
-		mmRotateKeys.mock.t.Fatalf("Default expectation is already set for the Crypto.RotateKeys method")
-	}
-
-	if len(mmRotateKeys.expectations) > 0 {
-		mmRotateKeys.mock.t.Fatalf("Some expectations are already set for the Crypto.RotateKeys method")
-	}
-
-	mmRotateKeys.mock.funcRotateKeys = f
-	mmRotateKeys.mock.funcRotateKeysOrigin = minimock.CallerInfo(1)
-	return mmRotateKeys.mock
-}
-
-// When sets expectation for the Crypto.RotateKeys which will trigger the result defined by the following
-// Then helper
-func (mmRotateKeys *mCryptoMockRotateKeys) When(ctx context.Context, domain string) *CryptoMockRotateKeysExpectation {
-	if mmRotateKeys.mock.funcRotateKeys != nil {
-		mmRotateKeys.mock.t.Fatalf("CryptoMock.RotateKeys mock is already set by Set")
-	}
-
-	expectation := &CryptoMockRotateKeysExpectation{
-		mock:               mmRotateKeys.mock,
-		params:             &CryptoMockRotateKeysParams{ctx, domain},
-		expectationOrigins: CryptoMockRotateKeysExpectationOrigins{origin: minimock.CallerInfo(1)},
-	}
-	mmRotateKeys.expectations = append(mmRotateKeys.expectations, expectation)
-	return expectation
-}
-
-// Then sets up Crypto.RotateKeys return parameters for the expectation previously defined by the When method
-func (e *CryptoMockRotateKeysExpectation) Then(err error) *CryptoMock {
-	e.results = &CryptoMockRotateKeysResults{err}
-	return e.mock
-}
-
-// Times sets number of times Crypto.RotateKeys should be invoked
-func (mmRotateKeys *mCryptoMockRotateKeys) Times(n uint64) *mCryptoMockRotateKeys {
-	if n == 0 {
-		mmRotateKeys.mock.t.Fatalf("Times of CryptoMock.RotateKeys mock can not be zero")
-	}
-	mm_atomic.StoreUint64(&mmRotateKeys.expectedInvocations, n)
-	mmRotateKeys.expectedInvocationsOrigin = minimock.CallerInfo(1)
-	return mmRotateKeys
-}
-
-func (mmRotateKeys *mCryptoMockRotateKeys) invocationsDone() bool {
-	if len(mmRotateKeys.expectations) == 0 && mmRotateKeys.defaultExpectation == nil && mmRotateKeys.mock.funcRotateKeys == nil {
-		return true
-	}
-
-	totalInvocations := mm_atomic.LoadUint64(&mmRotateKeys.mock.afterRotateKeysCounter)
-	expectedInvocations := mm_atomic.LoadUint64(&mmRotateKeys.expectedInvocations)
-
-	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
-}
-
-// RotateKeys implements mm_port.Crypto
-func (mmRotateKeys *CryptoMock) RotateKeys(ctx context.Context, domain string) (err error) {
-	mm_atomic.AddUint64(&mmRotateKeys.beforeRotateKeysCounter, 1)
-	defer mm_atomic.AddUint64(&mmRotateKeys.afterRotateKeysCounter, 1)
-
-	mmRotateKeys.t.Helper()
-
-	if mmRotateKeys.inspectFuncRotateKeys != nil {
-		mmRotateKeys.inspectFuncRotateKeys(ctx, domain)
-	}
-
-	mm_params := CryptoMockRotateKeysParams{ctx, domain}
-
-	// Record call args
-	mmRotateKeys.RotateKeysMock.mutex.Lock()
-	mmRotateKeys.RotateKeysMock.callArgs = append(mmRotateKeys.RotateKeysMock.callArgs, &mm_params)
-	mmRotateKeys.RotateKeysMock.mutex.Unlock()
-
-	for _, e := range mmRotateKeys.RotateKeysMock.expectations {
-		if minimock.Equal(*e.params, mm_params) {
-			mm_atomic.AddUint64(&e.Counter, 1)
-			return e.results.err
-		}
-	}
-
-	if mmRotateKeys.RotateKeysMock.defaultExpectation != nil {
-		mm_atomic.AddUint64(&mmRotateKeys.RotateKeysMock.defaultExpectation.Counter, 1)
-		mm_want := mmRotateKeys.RotateKeysMock.defaultExpectation.params
-		mm_want_ptrs := mmRotateKeys.RotateKeysMock.defaultExpectation.paramPtrs
-
-		mm_got := CryptoMockRotateKeysParams{ctx, domain}
-
-		if mm_want_ptrs != nil {
-
-			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
-				mmRotateKeys.t.Errorf("CryptoMock.RotateKeys got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmRotateKeys.RotateKeysMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
-			}
-
-			if mm_want_ptrs.domain != nil && !minimock.Equal(*mm_want_ptrs.domain, mm_got.domain) {
-				mmRotateKeys.t.Errorf("CryptoMock.RotateKeys got unexpected parameter domain, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmRotateKeys.RotateKeysMock.defaultExpectation.expectationOrigins.originDomain, *mm_want_ptrs.domain, mm_got.domain, minimock.Diff(*mm_want_ptrs.domain, mm_got.domain))
-			}
-
-		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
-			mmRotateKeys.t.Errorf("CryptoMock.RotateKeys got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-				mmRotateKeys.RotateKeysMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
-		}
-
-		mm_results := mmRotateKeys.RotateKeysMock.defaultExpectation.results
-		if mm_results == nil {
-			mmRotateKeys.t.Fatal("No results are set for the CryptoMock.RotateKeys")
-		}
-		return (*mm_results).err
-	}
-	if mmRotateKeys.funcRotateKeys != nil {
-		return mmRotateKeys.funcRotateKeys(ctx, domain)
-	}
-	mmRotateKeys.t.Fatalf("Unexpected call to CryptoMock.RotateKeys. %v %v", ctx, domain)
-	return
-}
-
-// RotateKeysAfterCounter returns a count of finished CryptoMock.RotateKeys invocations
-func (mmRotateKeys *CryptoMock) RotateKeysAfterCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmRotateKeys.afterRotateKeysCounter)
-}
-
-// RotateKeysBeforeCounter returns a count of CryptoMock.RotateKeys invocations
-func (mmRotateKeys *CryptoMock) RotateKeysBeforeCounter() uint64 {
-	return mm_atomic.LoadUint64(&mmRotateKeys.beforeRotateKeysCounter)
-}
-
-// Calls returns a list of arguments used in each call to CryptoMock.RotateKeys.
-// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
-func (mmRotateKeys *mCryptoMockRotateKeys) Calls() []*CryptoMockRotateKeysParams {
-	mmRotateKeys.mutex.RLock()
-
-	argCopy := make([]*CryptoMockRotateKeysParams, len(mmRotateKeys.callArgs))
-	copy(argCopy, mmRotateKeys.callArgs)
-
-	mmRotateKeys.mutex.RUnlock()
-
-	return argCopy
-}
-
-// MinimockRotateKeysDone returns true if the count of the RotateKeys invocations corresponds
-// the number of defined expectations
-func (m *CryptoMock) MinimockRotateKeysDone() bool {
-	if m.RotateKeysMock.optional {
-		// Optional methods provide '0 or more' call count restriction.
-		return true
-	}
-
-	for _, e := range m.RotateKeysMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			return false
-		}
-	}
-
-	return m.RotateKeysMock.invocationsDone()
-}
-
-// MinimockRotateKeysInspect logs each unmet expectation
-func (m *CryptoMock) MinimockRotateKeysInspect() {
-	for _, e := range m.RotateKeysMock.expectations {
-		if mm_atomic.LoadUint64(&e.Counter) < 1 {
-			m.t.Errorf("Expected call to CryptoMock.RotateKeys at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
-		}
-	}
-
-	afterRotateKeysCounter := mm_atomic.LoadUint64(&m.afterRotateKeysCounter)
-	// if default expectation was set then invocations count should be greater than zero
-	if m.RotateKeysMock.defaultExpectation != nil && afterRotateKeysCounter < 1 {
-		if m.RotateKeysMock.defaultExpectation.params == nil {
-			m.t.Errorf("Expected call to CryptoMock.RotateKeys at\n%s", m.RotateKeysMock.defaultExpectation.returnOrigin)
-		} else {
-			m.t.Errorf("Expected call to CryptoMock.RotateKeys at\n%s with params: %#v", m.RotateKeysMock.defaultExpectation.expectationOrigins.origin, *m.RotateKeysMock.defaultExpectation.params)
-		}
-	}
-	// if func was set then invocations count should be greater than zero
-	if m.funcRotateKeys != nil && afterRotateKeysCounter < 1 {
-		m.t.Errorf("Expected call to CryptoMock.RotateKeys at\n%s", m.funcRotateKeysOrigin)
-	}
-
-	if !m.RotateKeysMock.invocationsDone() && afterRotateKeysCounter > 0 {
-		m.t.Errorf("Expected %d calls to CryptoMock.RotateKeys at\n%s but found %d calls",
-			mm_atomic.LoadUint64(&m.RotateKeysMock.expectedInvocations), m.RotateKeysMock.expectedInvocationsOrigin, afterRotateKeysCounter)
 	}
 }
 
@@ -6748,13 +6397,11 @@ func (m *CryptoMock) MinimockFinish() {
 
 			m.MinimockJWKSForTenantInspect()
 
+			m.MinimockMaintainKeysInspect()
+
 			m.MinimockMarshalJWKSetInspect()
 
 			m.MinimockParseAndVerifyExternalTokenInspect()
-
-			m.MinimockRetireKeysInspect()
-
-			m.MinimockRotateKeysInspect()
 
 			m.MinimockSignAccessTokenInspect()
 
@@ -6799,10 +6446,9 @@ func (m *CryptoMock) minimockDone() bool {
 		m.MinimockFindPublicKeyInJWKSDone() &&
 		m.MinimockHashCredentialDone() &&
 		m.MinimockJWKSForTenantDone() &&
+		m.MinimockMaintainKeysDone() &&
 		m.MinimockMarshalJWKSetDone() &&
 		m.MinimockParseAndVerifyExternalTokenDone() &&
-		m.MinimockRetireKeysDone() &&
-		m.MinimockRotateKeysDone() &&
 		m.MinimockSignAccessTokenDone() &&
 		m.MinimockSignIDTokenDone() &&
 		m.MinimockSignLogoutTokenDone() &&
