@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 type SignatureAlgorithm string
 
 const (
@@ -24,6 +26,10 @@ type SigningKey struct {
 	// IsActiveSigning is true for the key that signs new tokens of its algorithm. A demoted key stays published and
 	// keeps verifying the tokens it signed. Storage sets it; the signer only reads it.
 	IsActiveSigning bool
+
+	// DemotedAt is when the key stopped signing; zero while it still signs. A demoted key keeps verifying until it is
+	// retired, which is a configured time after this moment.
+	DemotedAt time.Time
 
 	// PublicJWK contains the structured, unencrypted public parameters of the key
 	// formatted cleanly for public exposure via the /.well-known/jwks.json endpoint.

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"testing"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -67,7 +68,7 @@ func TestRotateSigningKeys_KeepsTheOldKeysForVerification(t *testing.T) {
 	tenantID := uuid.New()
 	require.NoError(t, s.InsertSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-1", "RS256"), signingKey("ec-1", "ES256")}))
 
-	require.NoError(t, s.RotateSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-2", "RS256"), signingKey("ec-2", "ES256")}))
+	require.NoError(t, s.RotateSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-2", "RS256"), signingKey("ec-2", "ES256")}, time.Now()))
 
 	active, err := s.GetActiveSigningKeys(ctx, tenantID)
 	require.NoError(t, err)
@@ -94,4 +95,42 @@ func TestInsertTenantDEK_IsSetOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []byte("first"), dek, "the first key stays")
 	assert.Equal(t, []byte("n1"), nonce)
+}
+
+func TestRetireSigningKeys_RetiresOnlyDemotedKeysPastTheCutoff(t *testing.T) {
+	s := NewStorage("production")
+	ctx := context.Background()
+	tenantID := uuid.New()
+	start := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, s.InsertSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-1", "RS256")}))
+	require.NoError(t, s.RotateSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-2", "RS256")}, start))
+	require.NoError(t, s.RotateSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-3", "RS256")}, start.Add(48*time.Hour)))
+	// rsa-1 was demoted at start, rsa-2 two days later, rsa-3 signs
+
+	retired, err := s.RetireSigningKeys(ctx, start.Add(24*time.Hour))
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), retired, "only the key demoted before the cutoff")
+	var kids []string
+	all, err := s.GetActiveVerificationKeys(ctx, tenantID)
+	require.NoError(t, err)
+	for _, k := range all {
+		kids = append(kids, k.Kid)
+	}
+	assert.ElementsMatch(t, []string{"rsa-2", "rsa-3"}, kids)
+}
+
+func TestRetireSigningKeys_NeverRetiresAKeyThatStillSigns(t *testing.T) {
+	s := NewStorage("production")
+	ctx := context.Background()
+	tenantID := uuid.New()
+	require.NoError(t, s.InsertSigningKeys(ctx, tenantID, []model.SigningKey{signingKey("rsa-1", "RS256")}))
+
+	retired, err := s.RetireSigningKeys(ctx, time.Now().Add(1000*time.Hour))
+
+	require.NoError(t, err)
+	assert.Zero(t, retired)
+	active, err := s.GetActiveSigningKeys(ctx, tenantID)
+	require.NoError(t, err)
+	assert.Len(t, active, 1)
 }

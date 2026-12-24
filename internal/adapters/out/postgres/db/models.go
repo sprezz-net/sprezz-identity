@@ -343,16 +343,17 @@ type Tenant struct {
 }
 
 type TenantSigningKey struct {
-	ID                   pgtype.UUID      `json:"id"`
-	TenantID             int32            `json:"tenant_id"`
-	Kid                  string           `json:"kid"`
-	Algorithm            string           `json:"algorithm"`
-	EncryptedPrivateKey  []byte           `json:"encrypted_private_key"`
-	PublicJwkJson        string           `json:"public_jwk_json"`
-	Nonce                []byte           `json:"nonce"`
-	IsActiveSigning      bool             `json:"is_active_signing"`
-	IsActiveVerification bool             `json:"is_active_verification"`
-	CreatedAt            pgtype.Timestamp `json:"created_at"`
+	ID                   pgtype.UUID        `json:"id"`
+	TenantID             int32              `json:"tenant_id"`
+	Kid                  string             `json:"kid"`
+	Algorithm            string             `json:"algorithm"`
+	EncryptedPrivateKey  []byte             `json:"encrypted_private_key"`
+	PublicJwkJson        string             `json:"public_jwk_json"`
+	Nonce                []byte             `json:"nonce"`
+	IsActiveSigning      bool               `json:"is_active_signing"`
+	IsActiveVerification bool               `json:"is_active_verification"`
+	CreatedAt            pgtype.Timestamp   `json:"created_at"`
+	DemotedAt            pgtype.Timestamptz `json:"demoted_at"`
 }
 
 type TmpAppGroupsMap struct {

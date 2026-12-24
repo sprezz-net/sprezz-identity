@@ -588,13 +588,35 @@ func (s *Storage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, k
 
 // RotateSigningKeys replaces the active keys of a tenant with keys. The previous ones stay as verification keys in the
 // store, so tokens they signed keep verifying.
-func (s *Storage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+func (s *Storage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey, demotedAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.signingKeys[tenantUUID] {
-		s.signingKeys[tenantUUID][i].IsActiveSigning = false
+		if s.signingKeys[tenantUUID][i].IsActiveSigning {
+			s.signingKeys[tenantUUID][i].IsActiveSigning = false
+			s.signingKeys[tenantUUID][i].DemotedAt = demotedAt
+		}
 	}
 	return s.appendSigningKeys(tenantUUID, keys)
+}
+
+// RetireSigningKeys removes the keys demoted at or before demotedBefore from every tenant: they no longer verify.
+func (s *Storage) RetireSigningKeys(ctx context.Context, demotedBefore time.Time) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var retired int64
+	for tenantID, keys := range s.signingKeys {
+		kept := keys[:0:0]
+		for _, k := range keys {
+			if !k.IsActiveSigning && !k.DemotedAt.IsZero() && !k.DemotedAt.After(demotedBefore) {
+				retired++
+				continue
+			}
+			kept = append(kept, k)
+		}
+		s.signingKeys[tenantID] = kept
+	}
+	return retired, nil
 }
 
 // appendSigningKeys adds keys as active, unless that would give the tenant two active keys of an algorithm. The caller

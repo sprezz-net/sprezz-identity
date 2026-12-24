@@ -86,3 +86,32 @@ func TestIntegration_Migration00035DemotesDuplicateActiveKeysInsteadOfFailing(t 
 	assert.Equal(t, state{signing: true, verifying: true}, got["rsa-new"], "the newest key keeps signing")
 	assert.Equal(t, state{signing: false, verifying: true}, got["rsa-old"], "the older one is demoted but still verifies")
 }
+
+// Migration 00036 adds demoted_at. Keys demoted before it existed have no date, so they get the moment of the migration:
+// every one of them gets a full retention period from the upgrade, and no token is cut off by it.
+func TestIntegration_Migration00036DatesTheKeysThatWereDemotedBefore(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 35))
+
+	_, err := pool.Exec(ctx, `INSERT INTO tenants (name, domain_name) VALUES ('T', 'old.example.com')`)
+	require.NoError(t, err)
+	for kid, signing := range map[string]bool{"rsa-old": false, "rsa-now": true} {
+		_, err = pool.Exec(ctx, `INSERT INTO tenant_signing_keys (tenant_id, kid, algorithm, encrypted_private_key, public_jwk_json, nonce, is_active_signing)
+			SELECT id, $1, 'RS256', '\x00', '{}', '\x00', $2 FROM tenants WHERE domain_name = 'old.example.com'`, kid, signing)
+		require.NoError(t, err)
+	}
+
+	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
+
+	var oldDated, nowDated bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT demoted_at IS NOT NULL AND demoted_at > NOW() - interval '1 minute' FROM tenant_signing_keys WHERE kid = 'rsa-old'`).Scan(&oldDated))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT demoted_at IS NOT NULL FROM tenant_signing_keys WHERE kid = 'rsa-now'`).Scan(&nowDated))
+	assert.True(t, oldDated, "a key demoted before the column existed is dated at the migration")
+	assert.False(t, nowDated, "a key that signs has no demotion date")
+}

@@ -116,7 +116,8 @@ WITH tenant AS (
 SELECT
     tsk.kid,
     tsk.algorithm,
-    tsk.public_jwk_json
+    tsk.public_jwk_json,
+    tsk.demoted_at
 FROM tenant_signing_keys tsk
 INNER JOIN tenant t ON t.id = tsk.tenant_id
 WHERE tsk.is_active_verification = TRUE
@@ -124,9 +125,10 @@ ORDER BY tsk.id DESC
 `
 
 type GetActiveVerificationKeysRow struct {
-	Kid           string `json:"kid"`
-	Algorithm     string `json:"algorithm"`
-	PublicJwkJson string `json:"public_jwk_json"`
+	Kid           string             `json:"kid"`
+	Algorithm     string             `json:"algorithm"`
+	PublicJwkJson string             `json:"public_jwk_json"`
+	DemotedAt     pgtype.Timestamptz `json:"demoted_at"`
 }
 
 // Loads all keys valid for token validation (overlapping lifecycle).
@@ -139,7 +141,12 @@ func (q *Queries) GetActiveVerificationKeys(ctx context.Context, tenantUuid pgty
 	items := []GetActiveVerificationKeysRow{}
 	for rows.Next() {
 		var i GetActiveVerificationKeysRow
-		if err := rows.Scan(&i.Kid, &i.Algorithm, &i.PublicJwkJson); err != nil {
+		if err := rows.Scan(
+			&i.Kid,
+			&i.Algorithm,
+			&i.PublicJwkJson,
+			&i.DemotedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -208,24 +215,49 @@ func (q *Queries) InsertSigningKey(ctx context.Context, arg InsertSigningKeyPara
 	return id, err
 }
 
+const retireSigningKeys = `-- name: RetireSigningKeys :execrows
+UPDATE tenant_signing_keys
+SET is_active_verification = FALSE
+WHERE NOT is_active_signing
+  AND is_active_verification
+  AND demoted_at IS NOT NULL
+  AND demoted_at <= $1::timestamptz
+`
+
+// Retires the keys of every tenant that have been demoted since before the given moment: they stop verifying and leave
+// the published JWKS. A key that still signs is never retired, and a demoted key without a date is left alone.
+func (q *Queries) RetireSigningKeys(ctx context.Context, demotedBefore pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, retireSigningKeys, demotedBefore)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const rotateSigningKeysTransaction = `-- name: RotateSigningKeysTransaction :exec
 WITH tenant AS (
     SELECT id
     FROM tenants
-    WHERE tenant_uuid = $1::uuid
+    WHERE tenant_uuid = $2::uuid
     LIMIT 1
 )
 UPDATE tenant_signing_keys tsk
 SET
-    is_active_signing = FALSE
+    is_active_signing = FALSE,
+    demoted_at = $1::timestamptz
 FROM tenant t
 WHERE tsk.tenant_id = t.id
   AND tsk.is_active_signing = TRUE
 `
 
-// Demotes the current active signing key to verification-only.
-// A new key should be inserted right after this execution within a database transaction.
-func (q *Queries) RotateSigningKeysTransaction(ctx context.Context, tenantUuid pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, rotateSigningKeysTransaction, tenantUuid)
+type RotateSigningKeysTransactionParams struct {
+	DemotedAt  pgtype.Timestamptz `json:"demoted_at"`
+	TenantUuid pgtype.UUID        `json:"tenant_uuid"`
+}
+
+// Demotes the current active signing key to verification-only, and dates the demotion: the key is retired once it
+// has been demoted for longer than the retention. A new key must be inserted in the same database transaction.
+func (q *Queries) RotateSigningKeysTransaction(ctx context.Context, arg RotateSigningKeysTransactionParams) error {
+	_, err := q.db.Exec(ctx, rotateSigningKeysTransaction, arg.DemotedAt, arg.TenantUuid)
 	return err
 }

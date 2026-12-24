@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // TokenType defines a spec-compliant string token indicator profile (RFC 8693) [3.1].
 type TokenType string
 
@@ -13,6 +15,10 @@ const (
 	TokenTypeJWT          TokenType = "urn:ietf:params:oauth:token-type:jwt"
 	TokenTypeSaml2        TokenType = "urn:ietf:params:oauth:token-type:saml2"
 )
+
+// MaxSignedTokenLifetime is the longest an access or ID token may live. Profiles are validated against it, and a
+// retired signing key has to keep verifying for at least this long, so it is defined once.
+const MaxSignedTokenLifetime = 24 * time.Hour
 
 const (
 	AdminUIProfileName    = "sprezz_admin_ui_profile"

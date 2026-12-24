@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -221,9 +222,12 @@ func (m *handlerMockStorage) InsertSigningKeys(ctx context.Context, tenantUUID u
 }
 
 // RotateSigningKeys demotes the active keys, which stay as verification keys, and adds the new ones.
-func (m *handlerMockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+func (m *handlerMockStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey, demotedAt time.Time) error {
 	for i := range m.keys[tenantUUID] {
-		m.keys[tenantUUID][i].IsActiveSigning = false
+		if m.keys[tenantUUID][i].IsActiveSigning {
+			m.keys[tenantUUID][i].IsActiveSigning = false
+			m.keys[tenantUUID][i].DemotedAt = demotedAt
+		}
 	}
 	return m.add(tenantUUID, keys)
 }
@@ -247,4 +251,21 @@ func (m *handlerMockStorage) add(tenantUUID uuid.UUID, keys []model.SigningKey) 
 		m.keys[tenantUUID] = append(m.keys[tenantUUID], k)
 	}
 	return nil
+}
+
+// RetireSigningKeys drops the keys demoted at or before demotedBefore, as storage does.
+func (m *handlerMockStorage) RetireSigningKeys(ctx context.Context, demotedBefore time.Time) (int64, error) {
+	var retired int64
+	for tenantID, keys := range m.keys {
+		kept := keys[:0:0]
+		for _, k := range keys {
+			if !k.IsActiveSigning && !k.DemotedAt.IsZero() && !k.DemotedAt.After(demotedBefore) {
+				retired++
+				continue
+			}
+			kept = append(kept, k)
+		}
+		m.keys[tenantID] = kept
+	}
+	return retired, nil
 }

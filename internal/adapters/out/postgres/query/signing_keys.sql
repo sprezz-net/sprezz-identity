@@ -47,7 +47,8 @@ WITH tenant AS (
 SELECT
     tsk.kid,
     tsk.algorithm,
-    tsk.public_jwk_json
+    tsk.public_jwk_json,
+    tsk.demoted_at
 FROM tenant_signing_keys tsk
 INNER JOIN tenant t ON t.id = tsk.tenant_id
 WHERE tsk.is_active_verification = TRUE
@@ -84,8 +85,8 @@ FROM tenant t
 RETURNING id;
 
 -- name: RotateSigningKeysTransaction :exec
--- Demotes the current active signing key to verification-only.
--- A new key should be inserted right after this execution within a database transaction.
+-- Demotes the current active signing key to verification-only, and dates the demotion: the key is retired once it
+-- has been demoted for longer than the retention. A new key must be inserted in the same database transaction.
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -94,7 +95,18 @@ WITH tenant AS (
 )
 UPDATE tenant_signing_keys tsk
 SET
-    is_active_signing = FALSE
+    is_active_signing = FALSE,
+    demoted_at = @demoted_at::timestamptz
 FROM tenant t
 WHERE tsk.tenant_id = t.id
   AND tsk.is_active_signing = TRUE;
+
+-- name: RetireSigningKeys :execrows
+-- Retires the keys of every tenant that have been demoted since before the given moment: they stop verifying and leave
+-- the published JWKS. A key that still signs is never retired, and a demoted key without a date is left alone.
+UPDATE tenant_signing_keys
+SET is_active_verification = FALSE
+WHERE NOT is_active_signing
+  AND is_active_verification
+  AND demoted_at IS NOT NULL
+  AND demoted_at <= @demoted_before::timestamptz;

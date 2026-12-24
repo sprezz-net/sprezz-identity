@@ -174,6 +174,7 @@ func initDependencies(ctx context.Context) *dependencies {
 	// 7. Start the continuous asynchronous background loop worker instances
 	startTokenPruningWorker(ctx, storage, cfg.IdentityServer.TokenPruningInterval)
 	startKeyRotationWorker(ctx, cryptoSigner, cfg.IdentityServer.AdminTenantDomain, cfg.IdentityServer.KeyRotationInterval)
+	startKeyRetirementWorker(ctx, cryptoSigner, cfg.IdentityServer.KeyRetention, cfg.IdentityServer.TokenPruningInterval)
 
 	notifier := logout.NewLogoutHttpClient(cfg.AppEnv)
 	validator := service.NewOAuthValidatorService(idpService)
@@ -281,6 +282,37 @@ func startKeyRotationWorker(ctx context.Context, signer port.Crypto, domain stri
 			case <-ctx.Done():
 				ticker.Stop()
 				log.Println("Key rotation worker stopped.")
+				return
+			}
+		}
+	}()
+}
+
+// startKeyRetirementWorker retires the signing keys that were demoted longer than retention ago, on every tick of the
+// interval and once right away. Every node runs it, because each one keeps its own keyring in memory.
+func startKeyRetirementWorker(ctx context.Context, signer port.Crypto, retention, interval time.Duration) {
+	retire := func() {
+		retired, err := signer.RetireKeys(ctx, retention)
+		if err != nil {
+			log.Printf("Error during background signing key retirement: %v", err)
+			return
+		}
+		if retired > 0 {
+			log.Printf("Retired %d signing key(s) demoted more than %v ago; they no longer verify and are gone from the JWKS.", retired, retention)
+		}
+	}
+	retire()
+
+	ticker := time.NewTicker(interval)
+	go func() {
+		log.Printf("Starting background signing key retirement worker (retention: %v, interval: %v)...", retention, interval)
+		for {
+			select {
+			case <-ticker.C:
+				retire()
+			case <-ctx.Done():
+				ticker.Stop()
+				log.Println("Key retirement worker stopped.")
 				return
 			}
 		}

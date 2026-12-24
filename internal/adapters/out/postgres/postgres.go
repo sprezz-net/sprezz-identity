@@ -1033,6 +1033,7 @@ func (s *PostgresStorage) GetActiveVerificationKeys(ctx context.Context, tenantU
 			Kid:       row.Kid,
 			Algorithm: row.Algorithm,
 			PublicJWK: jwk,
+			DemotedAt: pgTimestamptzToTimeOrZero(row.DemotedAt),
 		})
 	}
 	return keys, nil
@@ -1059,7 +1060,7 @@ func (s *PostgresStorage) InsertSigningKeys(ctx context.Context, tenantUUID uuid
 // RotateSigningKeys demotes the active signing keys of a tenant to verification-only and stores keys as the new active
 // ones, in one transaction. A failure leaves the tenant with the keys it had; a node that rotated at the same moment
 // wins, and this one gets ErrSigningKeyConflict.
-func (s *PostgresStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+func (s *PostgresStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey, demotedAt time.Time) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("storage: failed to begin the key rotation transaction: %w", err)
@@ -1067,7 +1068,9 @@ func (s *PostgresStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	txQueries := s.queries.WithTx(tx)
-	if err := txQueries.RotateSigningKeysTransaction(ctx, toPGUUID(tenantUUID)); err != nil {
+	if err := txQueries.RotateSigningKeysTransaction(ctx, sqlcdb.RotateSigningKeysTransactionParams{
+		TenantUuid: toPGUUID(tenantUUID), DemotedAt: toPGTimestamptz(demotedAt),
+	}); err != nil {
 		return fmt.Errorf("storage: failed to demote the active signing keys: %w", err)
 	}
 	if err := insertSigningKeys(ctx, txQueries, tenantUUID, keys); err != nil {
@@ -1077,6 +1080,15 @@ func (s *PostgresStorage) RotateSigningKeys(ctx context.Context, tenantUUID uuid
 		return mapSigningKeyConflict(err)
 	}
 	return nil
+}
+
+// RetireSigningKeys stops the keys demoted at or before demotedBefore from verifying, for every tenant.
+func (s *PostgresStorage) RetireSigningKeys(ctx context.Context, demotedBefore time.Time) (int64, error) {
+	retired, err := s.queries.RetireSigningKeys(ctx, toPGTimestamptz(demotedBefore))
+	if err != nil {
+		return 0, fmt.Errorf("storage: failed to retire the old signing keys: %w", err)
+	}
+	return retired, nil
 }
 
 // insertSigningKeys writes every key through the given (transactional) queries.

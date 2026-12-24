@@ -865,7 +865,7 @@ func (s *JWTSigner) RotateKeys(ctx context.Context, domain string) error {
 	}
 	// Demoting the old keys and storing the new ones is one transaction: a failure leaves the tenant signing with the
 	// keys it had, never with none.
-	if err := s.storage.RotateSigningKeys(ctx, tenantModel.ID, fresh.records); err != nil {
+	if err := s.storage.RotateSigningKeys(ctx, tenantModel.ID, fresh.records, s.clock.Now()); err != nil {
 		return fmt.Errorf("rotate keys: %w", err)
 	}
 
@@ -878,6 +878,68 @@ func (s *JWTSigner) RotateKeys(ctx context.Context, domain string) error {
 		s.flatPublicKeys[k.kid] = k.public
 	}
 	keyring.JWKS = append(fresh.jwks(), keyring.JWKS...)
+	return nil
+}
+
+// RetireKeys retires the keys that were demoted longer than retention ago, for every tenant: storage stops them from
+// verifying, and this node drops them, and their private keys, from memory. Other nodes do the same when their own
+// worker runs, which is why the in-memory part does not depend on how many keys storage retired in this call.
+func (s *JWTSigner) RetireKeys(ctx context.Context, retention time.Duration) (int64, error) {
+	retired, err := s.storage.RetireSigningKeys(ctx, s.clock.Now().Add(-retention))
+	if err != nil {
+		return 0, fmt.Errorf("retire keys: %w", err)
+	}
+	s.mu.RLock()
+	domains := make([]string, 0, len(s.keyrings))
+	for domain := range s.keyrings {
+		domains = append(domains, domain)
+	}
+	s.mu.RUnlock()
+	for _, domain := range domains {
+		if err := s.dropRetiredKeys(ctx, domain); err != nil {
+			return retired, err
+		}
+	}
+	return retired, nil
+}
+
+// dropRetiredKeys removes from the cached keyring of a tenant every key that storage no longer lists for verification
+// and that does not sign: its public key leaves the published set, its private key leaves memory.
+func (s *JWTSigner) dropRetiredKeys(ctx context.Context, domain string) error {
+	tenantModel, err := s.storage.ResolveTenantByDomain(ctx, domain)
+	if err != nil {
+		return fmt.Errorf("retire keys: resolve tenant %s: %w", domain, err)
+	}
+	verifying, err := s.storage.GetActiveVerificationKeys(ctx, tenantModel.ID)
+	if err != nil {
+		return fmt.Errorf("retire keys: load the verification keys of %s: %w", domain, err)
+	}
+	keep := make(map[string]struct{}, len(verifying))
+	for _, k := range verifying {
+		keep[k.Kid] = struct{}{}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	keyring, ok := s.keyrings[domain]
+	if !ok {
+		return nil
+	}
+	for _, kid := range keyring.ActiveKids {
+		keep[kid] = struct{}{} // the key that signs is never dropped
+	}
+	kept := keyring.JWKS[:0:0]
+	for _, jwk := range keyring.JWKS {
+		if kid, _ := jwk["kid"].(string); kid != "" {
+			if _, ok := keep[kid]; !ok {
+				delete(keyring.Keys, kid)
+				delete(s.flatPublicKeys, kid)
+				continue
+			}
+		}
+		kept = append(kept, jwk)
+	}
+	keyring.JWKS = kept
 	return nil
 }
 

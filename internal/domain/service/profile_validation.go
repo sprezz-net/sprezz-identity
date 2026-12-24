@@ -10,8 +10,8 @@ import (
 
 const (
 	minTokenLifetime        = 1 * time.Minute
-	maxAccessTokenLifetime  = 24 * time.Hour
-	maxIDTokenLifetime      = 24 * time.Hour
+	maxAccessTokenLifetime  = model.MaxSignedTokenLifetime
+	maxIDTokenLifetime      = model.MaxSignedTokenLifetime
 	maxRefreshTokenLifetime = 90 * 24 * time.Hour
 )
 

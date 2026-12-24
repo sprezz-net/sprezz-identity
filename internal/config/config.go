@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	"sprezz-identity/internal/domain/model"
+
 	"github.com/ilyakaznacheev/cleanenv"
 )
 
@@ -24,6 +26,9 @@ type IdentityServerConfig struct {
 	AdminTenantDomain    string        `yaml:"admin_tenant_domain" env:"ADMIN_TENANT_DOMAIN" env-default:"localhost:8100"`
 	TokenPruningInterval time.Duration `yaml:"token_pruning_interval" env:"TOKEN_PRUNING_INTERVAL" env-default:"15m"`
 	KeyRotationInterval  time.Duration `yaml:"key_rotation_interval" env:"KEY_ROTATION_INTERVAL" env-default:"24h"`
+	// KeyRetention is how long a signing key keeps verifying after a rotation demoted it. Tokens it signed stay valid
+	// for that long, and after it the key leaves the published key set.
+	KeyRetention time.Duration `yaml:"key_retention" env:"KEY_RETENTION" env-default:"72h"`
 
 	// Browser sign-in sessions. The administrative partition has its own, shorter limits.
 	SessionAbsoluteLifetime      time.Duration `yaml:"session_absolute_lifetime" env:"SESSION_ABSOLUTE_LIFETIME" env-default:"24h"`
@@ -100,6 +105,10 @@ func LoadConfig() (*Config, error) {
 		return nil, fmt.Errorf("invalid configuration: either POSTGRES_PASSWORD or DATABASE_URL must be explicitly set")
 	}
 
+	if err := cfg.IdentityServer.validateKeyRetention(); err != nil {
+		return nil, err
+	}
+
 	if cfg.MasterKey == "" {
 		return nil, fmt.Errorf("invalid configuration: SPREZZ_MASTER_KEY must be set")
 	}
@@ -114,4 +123,15 @@ func LoadConfig() (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// validateKeyRetention refuses a retention that would cut off tokens that are still valid. A key demoted at one moment
+// signed tokens that live as long as the longest signed token, and the ID token of a browser session is still used as a
+// logout hint until that session ends, so the retention must cover both.
+func (c IdentityServerConfig) validateKeyRetention() error {
+	needed := max(model.MaxSignedTokenLifetime, c.SessionAbsoluteLifetime, c.AdminSessionAbsoluteLifetime)
+	if c.KeyRetention < needed {
+		return fmt.Errorf("invalid configuration: key_retention (%s) must be at least %s, the longest a token or a session signed by a retired key can still be in use", c.KeyRetention, needed)
+	}
+	return nil
 }

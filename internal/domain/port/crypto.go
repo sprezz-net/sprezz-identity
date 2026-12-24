@@ -41,6 +41,10 @@ type Crypto interface {
 
 	// --- Platform Key Management Registers ---
 	RotateKeys(ctx context.Context, domain string) error
+	// RetireKeys retires the signing keys of every tenant that were demoted longer than retention ago: they stop
+	// verifying and leave the published key sets, on this node at once and on the others when they run it. A key that
+	// still signs is never retired. It returns how many keys were retired in storage by this call.
+	RetireKeys(ctx context.Context, retention time.Duration) (int64, error)
 	MarshalJWKSet(ctx context.Context, domain string, scheme string) (string, error)
 	JWKSForTenant(ctx context.Context, domain string, scheme string) ([]map[string]any, error)
 	// FindPublicKeyInJWKS matches a specific 'kid' within a tenant's JWK set

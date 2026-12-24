@@ -73,7 +73,7 @@ type failingRotateStorage struct {
 	*mockStorage
 }
 
-func (f *failingRotateStorage) RotateSigningKeys(context.Context, uuid.UUID, []model.SigningKey) error {
+func (f *failingRotateStorage) RotateSigningKeys(context.Context, uuid.UUID, []model.SigningKey, time.Time) error {
 	return errors.New("database down")
 }
 
@@ -280,4 +280,145 @@ func TestJWTSigner_RotateKeys_NoDowntime(t *testing.T) {
 	if claimsVerified2["jti"] != "token-2" {
 		t.Errorf("expected token-2, got %v", claimsVerified2["jti"])
 	}
+}
+
+// rotatedTenant is a tenant whose keys were created at the start and rotated once, an hour later. It returns the signer,
+// the storage behind it, the clock, and the key IDs of the keys the rotation demoted.
+func rotatedTenant(t *testing.T) (*JWTSigner, *mockStorage, *portmock.MockClock, []string) {
+	t.Helper()
+	ctx := context.Background()
+	domain := "test-tenant.com"
+	base := newMockStorage()
+	clock := portmock.NewMockClock(time.Now().UTC())
+	signer, err := NewJWTSigner(base, clock, http.DefaultClient, testMasterKey, domain, "unittest")
+	require.NoError(t, err)
+	first, err := signer.JWKSForTenant(ctx, domain, "https")
+	require.NoError(t, err)
+	oldKids := []string{getKidByKty(first, "RSA"), getKidByKty(first, "EC")}
+	clock.Advance(time.Hour)
+	require.NoError(t, signer.RotateKeys(ctx, domain))
+	return signer, base, clock, oldKids
+}
+
+func kidsOf(jwks []map[string]any) []string {
+	kids := make([]string, 0, len(jwks))
+	for _, jwk := range jwks {
+		kids = append(kids, jwk["kid"].(string))
+	}
+	return kids
+}
+
+func TestJWTSigner_RotateKeys_DatesTheDemotionOfTheOldKeys(t *testing.T) {
+	_, base, clock, oldKids := rotatedTenant(t)
+
+	for _, k := range base.keys[base.tenants["test-tenant.com"].ID] {
+		if !k.IsActiveSigning {
+			assert.Contains(t, oldKids, k.Kid)
+			assert.Equal(t, clock.Now(), k.DemotedAt, "a demoted key records when it stopped signing")
+		}
+	}
+}
+
+// A demoted key keeps verifying for the retention, so the tokens it signed stay valid, and then it is gone: from storage,
+// from the published key set and from memory.
+func TestJWTSigner_RetireKeys_RetiresDemotedKeysOnlyAfterTheRetention(t *testing.T) {
+	ctx := context.Background()
+	signer, _, clock, oldKids := rotatedTenant(t)
+	retention := 72 * time.Hour
+
+	clock.Advance(retention - time.Minute)
+	retired, err := signer.RetireKeys(ctx, retention)
+	require.NoError(t, err)
+	assert.Zero(t, retired, "just inside the retention nothing is retired")
+	jwks, err := signer.JWKSForTenant(ctx, "test-tenant.com", "https")
+	require.NoError(t, err)
+	assert.Subset(t, kidsOf(jwks), oldKids, "the old keys are still published")
+	assert.Len(t, jwks, 4)
+
+	clock.Advance(2 * time.Minute)
+	retired, err = signer.RetireKeys(ctx, retention)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), retired)
+	jwks, err = signer.JWKSForTenant(ctx, "test-tenant.com", "https")
+	require.NoError(t, err)
+	assert.Len(t, jwks, 2, "only the keys that sign are published")
+	assert.NotContains(t, kidsOf(jwks), oldKids[0])
+	assert.NotContains(t, kidsOf(jwks), oldKids[1])
+}
+
+func TestJWTSigner_RetireKeys_ATokenOfARetiredKeyNoLongerVerifies(t *testing.T) {
+	ctx := context.Background()
+	domain := "test-tenant.com"
+	base := newMockStorage()
+	clock := portmock.NewMockClock(time.Now().UTC())
+	signer, err := NewJWTSigner(base, clock, http.DefaultClient, testMasterKey, domain, "unittest")
+	require.NoError(t, err)
+	claims := model.TokenClaims{BaseTokenClaims: model.BaseTokenClaims{
+		TokenID: "t1", Issuer: "https://" + domain, ExpiresAt: time.Now().Add(1000 * time.Hour).Unix(),
+	}}
+	old, err := signer.SignAccessToken(ctx, claims, model.AlgRS256)
+	require.NoError(t, err)
+	clock.Advance(time.Hour)
+	require.NoError(t, signer.RotateKeys(ctx, domain))
+	_, err = signer.VerifyToken(old)
+	require.NoError(t, err, "after the rotation the demoted key still verifies")
+
+	clock.Advance(72 * time.Hour)
+	_, err = signer.RetireKeys(ctx, 72*time.Hour)
+	require.NoError(t, err)
+
+	_, err = signer.VerifyToken(old)
+	assert.Error(t, err, "once the key is retired its tokens are refused")
+	fresh, err := signer.SignAccessToken(ctx, claims, model.AlgRS256)
+	require.NoError(t, err)
+	_, err = signer.VerifyToken(fresh)
+	assert.NoError(t, err, "and the current key is untouched")
+}
+
+func TestJWTSigner_RetireKeys_NeverRetiresAKeyThatStillSigns(t *testing.T) {
+	ctx := context.Background()
+	signer, base, clock, _ := rotatedTenant(t)
+	clock.Advance(1000 * time.Hour)
+	signer2, err := NewJWTSigner(base, clock, http.DefaultClient, testMasterKey, "test-tenant.com", "unittest")
+	require.NoError(t, err)
+	_, err = signer2.JWKSForTenant(ctx, "test-tenant.com", "https")
+	require.NoError(t, err)
+
+	_, err = signer.RetireKeys(ctx, time.Hour)
+	require.NoError(t, err)
+
+	active, err := base.GetActiveSigningKeys(ctx, base.tenants["test-tenant.com"].ID)
+	require.NoError(t, err)
+	assert.Len(t, active, 2, "the signing keys survive however old they are")
+	_, err = signer.SignAccessToken(ctx, model.TokenClaims{BaseTokenClaims: model.BaseTokenClaims{Issuer: "https://test-tenant.com"}}, model.AlgRS256)
+	assert.NoError(t, err)
+}
+
+// Another node retired the keys in storage already. This node, which has not run its worker yet, drops them from its own
+// memory when it does, even though storage has nothing left for it to retire.
+func TestJWTSigner_RetireKeys_ANodeDropsKeysThatAnotherNodeRetired(t *testing.T) {
+	ctx := context.Background()
+	domain := "test-tenant.com"
+	signerA, base, clock, oldKids := rotatedTenant(t)
+	signerB, err := NewJWTSigner(base, clock, http.DefaultClient, testMasterKey, domain, "unittest")
+	require.NoError(t, err)
+	// B loads its keyring while the old keys are still in storage
+	_, err = signerB.JWKSForTenant(ctx, domain, "https")
+	require.NoError(t, err)
+	clock.Advance(72 * time.Hour)
+	retiredByA, err := signerA.RetireKeys(ctx, 72*time.Hour)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), retiredByA)
+	bBefore, err := signerB.JWKSForTenant(ctx, domain, "https")
+	require.NoError(t, err)
+	require.Subset(t, kidsOf(bBefore), oldKids, "B has not noticed yet")
+
+	retiredByB, err := signerB.RetireKeys(ctx, 72*time.Hour)
+	require.NoError(t, err)
+
+	assert.Zero(t, retiredByB, "nothing was left for B to retire in storage")
+	bAfter, err := signerB.JWKSForTenant(ctx, domain, "https")
+	require.NoError(t, err)
+	assert.Len(t, bAfter, 2)
+	assert.NotContains(t, kidsOf(bAfter), oldKids[0])
 }
