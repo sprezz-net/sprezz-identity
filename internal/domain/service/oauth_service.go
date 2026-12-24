@@ -129,7 +129,7 @@ func (s *OAuthService) ProcessDiscoveryMetadata(ctx context.Context, tenantID uu
 		res.FrontChannelLogoutSupported = true
 		res.FrontChannelLogoutSessionSupported = true
 		res.ClaimsSupported = []string{"sub", "name", "preferred_username", "email", "email_verified", "tid", "pid"}
-		res.IDTokenSigningAlgValuesSupported = []string{string(model.AlgRS256), string(model.AlgES256)}
+		res.IDTokenSigningAlgValuesSupported = model.SignatureAlgorithmNames(model.SupportedSignatureAlgorithms())
 		res.SubjectTypesSupported = []string{"public"}
 	}
 

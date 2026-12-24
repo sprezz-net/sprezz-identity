@@ -59,6 +59,22 @@ func TestOAuthService_ProcessDiscoveryMetadata_Success(t *testing.T) {
 	}
 }
 
+// The ID token algorithms the discovery document lists are the ones the server signs with: a relying party that reads the
+// document and picks one of them must get a token signed with it.
+func TestOAuthService_ProcessDiscoveryMetadata_ListsTheAlgorithmsTheServerSignsWith(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	storage := portmock.NewStorageMock(ctrl)
+	svc := NewOAuthService(storage, nil, nil, nil, portmock.NewMockClock(time.Now()), nil, nil)
+	tenantUUID := uuid.New()
+	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{ID: tenantUUID, Domain: "idp.example.com", Scheme: "https", IsActive: true}, nil)
+
+	resp, err := svc.ProcessDiscoveryMetadata(context.Background(), tenantUUID, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, model.SignatureAlgorithmNames(model.SupportedSignatureAlgorithms()), resp.IDTokenSigningAlgValuesSupported)
+	assert.Contains(t, resp.IDTokenSigningAlgValuesSupported, "EdDSA")
+}
+
 func TestOAuthService_ProcessDiscoveryMetadata_TenantNotFound(t *testing.T) {
 	ctrl := minimock.NewController(t)
 

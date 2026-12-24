@@ -18,6 +18,9 @@ import (
 
 const testMasterKey = "thisisa32byteplaintextsecretkey!"
 
+// keysPerTenant is how many signing keys a tenant has: one per supported algorithm.
+var keysPerTenant = len(model.SupportedSignatureAlgorithms())
+
 // racingStorage lets another node win the creation of a tenant's keys: when the signer inserts its own keys, the
 // other node's are stored already.
 type racingStorage struct {
@@ -55,10 +58,11 @@ func TestJWTSigner_TwoNodesStartingTogetherEndUpWithTheSameKeys(t *testing.T) {
 	require.NoError(t, err)
 	winnerJWKS, err := winner.JWKSForTenant(ctx, domain, "https")
 	require.NoError(t, err)
-	assert.Len(t, loserJWKS, 2, "one RSA and one EC key, not four")
+	assert.Len(t, loserJWKS, keysPerTenant, "one key per algorithm, not two sets")
 	assert.Equal(t, getKidByKty(winnerJWKS, "RSA"), getKidByKty(loserJWKS, "RSA"), "the loser uses the keys stored first")
 	assert.Equal(t, getKidByKty(winnerJWKS, "EC"), getKidByKty(loserJWKS, "EC"))
-	assert.Len(t, base.keys[base.tenants[domain].ID], 2, "storage holds one set of keys")
+	assert.Equal(t, getKidByKty(winnerJWKS, "OKP"), getKidByKty(loserJWKS, "OKP"))
+	assert.Len(t, base.keys[base.tenants[domain].ID], keysPerTenant, "storage holds one set of keys")
 
 	token, err := loser.SignAccessToken(ctx, model.TokenClaims{BaseTokenClaims: model.BaseTokenClaims{
 		TokenID: "t1", Issuer: "https://" + domain, ExpiresAt: time.Now().Add(time.Hour).Unix(),
@@ -96,7 +100,7 @@ func TestJWTSigner_RotateKeys_AFailedRotationKeepsTheCurrentKeys(t *testing.T) {
 	assert.Equal(t, before, after, "the published keys are unchanged")
 	active, err := base.GetActiveSigningKeys(ctx, base.tenants[domain].ID)
 	require.NoError(t, err)
-	assert.Len(t, active, 2, "the tenant still has its signing keys in storage")
+	assert.Len(t, active, keysPerTenant, "the tenant still has its signing keys in storage")
 	_, err = signer.SignAccessToken(ctx, model.TokenClaims{BaseTokenClaims: model.BaseTokenClaims{Issuer: "https://" + domain}}, model.AlgRS256)
 	assert.NoError(t, err, "and can still sign")
 }
@@ -117,10 +121,10 @@ func TestJWTSigner_RotateKeys_DemotesTheOldKeysButKeepsThemForVerification(t *te
 	tenantID := base.tenants[domain].ID
 	active, err := base.GetActiveSigningKeys(ctx, tenantID)
 	require.NoError(t, err)
-	assert.Len(t, active, 2, "one active key per algorithm")
+	assert.Len(t, active, keysPerTenant, "one active key per algorithm")
 	all, err := base.GetActiveVerificationKeys(ctx, tenantID)
 	require.NoError(t, err)
-	assert.Len(t, all, 4, "the two old keys remain for verification")
+	assert.Len(t, all, 2*keysPerTenant, "the old keys remain for verification")
 }
 
 // The data encryption key of a tenant is set once. A node that generated its own after another node stored one must
@@ -167,8 +171,8 @@ func TestJWTSigner_RotateKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(jwks) != 2 {
-		t.Fatalf("expected 2 keys in JWKS, got %d", len(jwks))
+	if len(jwks) != keysPerTenant {
+		t.Fatalf("expected %d keys in JWKS, got %d", keysPerTenant, len(jwks))
 	}
 
 	initialRSKid := getKidByKty(jwks, "RSA")
@@ -194,8 +198,8 @@ func TestJWTSigner_RotateKeys(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if len(jwksRotated) != 4 {
-		t.Fatalf("expected 4 keys in JWKS after rotation, got %d", len(jwksRotated))
+	if len(jwksRotated) != 2*keysPerTenant {
+		t.Fatalf("expected %d keys in JWKS after rotation, got %d", 2*keysPerTenant, len(jwksRotated))
 	}
 
 	activeRSKid := getKidByKty(jwksRotated, "RSA")
@@ -294,7 +298,7 @@ func rotatedTenant(t *testing.T) (*JWTSigner, *mockStorage, *portmock.MockClock,
 	require.NoError(t, err)
 	first, err := signer.JWKSForTenant(ctx, domain, "https")
 	require.NoError(t, err)
-	oldKids := []string{getKidByKty(first, "RSA"), getKidByKty(first, "EC")}
+	oldKids := kidsOf(first)
 	clock.Advance(time.Hour)
 	require.NoError(t, signer.RotateKeys(ctx, domain))
 	return signer, base, clock, oldKids
@@ -333,17 +337,18 @@ func TestJWTSigner_RetireKeys_RetiresDemotedKeysOnlyAfterTheRetention(t *testing
 	jwks, err := signer.JWKSForTenant(ctx, "test-tenant.com", "https")
 	require.NoError(t, err)
 	assert.Subset(t, kidsOf(jwks), oldKids, "the old keys are still published")
-	assert.Len(t, jwks, 4)
+	assert.Len(t, jwks, 2*keysPerTenant)
 
 	clock.Advance(2 * time.Minute)
 	retired, err = signer.RetireKeys(ctx, retention)
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), retired)
+	assert.Equal(t, int64(keysPerTenant), retired)
 	jwks, err = signer.JWKSForTenant(ctx, "test-tenant.com", "https")
 	require.NoError(t, err)
-	assert.Len(t, jwks, 2, "only the keys that sign are published")
-	assert.NotContains(t, kidsOf(jwks), oldKids[0])
-	assert.NotContains(t, kidsOf(jwks), oldKids[1])
+	assert.Len(t, jwks, keysPerTenant, "only the keys that sign are published")
+	for _, kid := range oldKids {
+		assert.NotContains(t, kidsOf(jwks), kid)
+	}
 }
 
 func TestJWTSigner_RetireKeys_ATokenOfARetiredKeyNoLongerVerifies(t *testing.T) {
@@ -389,7 +394,7 @@ func TestJWTSigner_RetireKeys_NeverRetiresAKeyThatStillSigns(t *testing.T) {
 
 	active, err := base.GetActiveSigningKeys(ctx, base.tenants["test-tenant.com"].ID)
 	require.NoError(t, err)
-	assert.Len(t, active, 2, "the signing keys survive however old they are")
+	assert.Len(t, active, keysPerTenant, "the signing keys survive however old they are")
 	_, err = signer.SignAccessToken(ctx, model.TokenClaims{BaseTokenClaims: model.BaseTokenClaims{Issuer: "https://test-tenant.com"}}, model.AlgRS256)
 	assert.NoError(t, err)
 }
@@ -408,7 +413,7 @@ func TestJWTSigner_RetireKeys_ANodeDropsKeysThatAnotherNodeRetired(t *testing.T)
 	clock.Advance(72 * time.Hour)
 	retiredByA, err := signerA.RetireKeys(ctx, 72*time.Hour)
 	require.NoError(t, err)
-	require.Equal(t, int64(2), retiredByA)
+	require.Equal(t, int64(keysPerTenant), retiredByA)
 	bBefore, err := signerB.JWKSForTenant(ctx, domain, "https")
 	require.NoError(t, err)
 	require.Subset(t, kidsOf(bBefore), oldKids, "B has not noticed yet")
@@ -419,6 +424,8 @@ func TestJWTSigner_RetireKeys_ANodeDropsKeysThatAnotherNodeRetired(t *testing.T)
 	assert.Zero(t, retiredByB, "nothing was left for B to retire in storage")
 	bAfter, err := signerB.JWKSForTenant(ctx, domain, "https")
 	require.NoError(t, err)
-	assert.Len(t, bAfter, 2)
-	assert.NotContains(t, kidsOf(bAfter), oldKids[0])
+	assert.Len(t, bAfter, keysPerTenant)
+	for _, kid := range oldKids {
+		assert.NotContains(t, kidsOf(bAfter), kid)
+	}
 }

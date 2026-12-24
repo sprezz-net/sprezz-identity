@@ -247,23 +247,19 @@ func TestJWTSigner_MarshalJWKSet(t *testing.T) {
 	}
 
 	keys, ok := payload["keys"].([]any)
-	if !ok || len(keys) != 2 {
-		t.Fatalf("expected 2 keys in JWKS (RSA + ECDSA), got %v", len(keys))
+	if !ok || len(keys) != keysPerTenant {
+		t.Fatalf("expected %d keys in JWKS (RSA, ECDSA and Ed25519), got %v", keysPerTenant, len(keys))
 	}
 
-	keyObj1, ok1 := keys[0].(map[string]any)
-	keyObj2, ok2 := keys[1].(map[string]any)
-	if !ok1 || !ok2 {
-		t.Fatalf("JWK is not a JSON object")
+	var kinds []string
+	for _, k := range keys {
+		obj, ok := k.(map[string]any)
+		if !ok {
+			t.Fatalf("JWK is not a JSON object")
+		}
+		kinds = append(kinds, obj["kty"].(string))
 	}
-
-	kty1 := keyObj1["kty"]
-	kty2 := keyObj2["kty"]
-	if (kty1 == "RSA" && kty2 == "EC") || (kty1 == "EC" && kty2 == "RSA") {
-		// Valid combination of generated keys
-	} else {
-		t.Errorf("unexpected key combination: %v, %v", kty1, kty2)
-	}
+	assert.ElementsMatch(t, []string{"RSA", "EC", "OKP"}, kinds, "one key of each family")
 }
 
 func TestJWTSigner_SignLogoutToken_Success(t *testing.T) {

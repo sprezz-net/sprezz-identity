@@ -2,7 +2,7 @@
 
 This document establishes the definitive functional and technical architectural blueprint for **Sprezz Identity**, a standalone, high-performance Identity Provider (IdP) and Token Server. This system is engineered completely independently of any specific resource application, adheres strictly to **Hexagonal Architecture (Ports and Adapters)** principles, and natively provides multi-tenant execution boundaries.
 
-The server implements **OAuth 2.0 with PKCE**, **OpenID Connect (OIDC)**, and **Dynamic Client Registration (DCR)** using concurrent dual-asymmetric cryptographic signatures (**RS256** and **EdDSA**).
+The server implements **OAuth 2.0 with PKCE**, **OpenID Connect (OIDC)**, and **Dynamic Client Registration (DCR)** signing tokens with three asymmetric algorithms side by side (**RS256**, **ES256** and **EdDSA**).
 
 ## 1. System Foundation & Project Topology
 
@@ -49,7 +49,7 @@ sprezz-identity/
 │       │   └── http/                   # HTTP Perimeter Handlers, Cookie Factories, & Request/Form Unpackers
 │       └── out/                        # Outbound Infrastructure Resource Drivers
 │           ├── clock/                  # Deterministic Whole-Second Truncated System Clock Provider
-│           ├── crypto/                 # Multi-Algorithm JWT Signers (RS256/EdDSA) & Argon2id Hashing Engines
+│           ├── crypto/                 # Multi-Algorithm JWT Signers (RS256/ES256/EdDSA) & Argon2id Hashing Engines
 │           ├── logout/                 # Asynchronous Out-of-Band Single Logout HTTP Notification Dispatches
 │           ├── memory/                 # Transient Hot-Memory State Stores & Mock Repositories
 │           └── postgres/               # Relational Database Persistence Frameworks
@@ -67,7 +67,7 @@ sprezz-identity/
 All domain entities use native Go primitives (with `github.com/google/uuid` as the only permitted external dependency). They are entirely independent of third-party libraries (e.g., zero imports of JWT libraries, password hashers, or database drivers). Cryptographic token encoding, claims wrapping, and decoding are strictly isolated behind port contracts and handled inside adapter rings (`internal/adapters/out/crypto/`). Domain models also remain un-annotated by framework database tags, validation micro-framework anchors, or JSON serialization metadata to safeguard domain core purity.
 
 - **`tenant` Component**: Holds internal high-entropy tracking keys, human-readable organization identifiers, and structural canonical tracking domains.
-- **`crypto_types` Component**: Maintains definitions for asymmetric algorithms (`RS256` / `EdDSA`) and structure maps for signing key registries.
+- **`crypto_types` Component**: Maintains definitions for asymmetric algorithms (`RS256` / `ES256` / `EdDSA`, listed once in `model.SupportedSignatureAlgorithms`) and structure maps for signing key registries.
 - **`application` Component Space**: Split into three decoupled architectural entities to isolate security policies from network routing parameters:
   - **`application`**: Represents the unique identity instance, housing immutable Client IDs, cryptographic client secret hashes, and ownership links to its parent Tenant. It remains completely agnostic of internal data partitions.
   - **`application_profile`**: Enforces strict security policy parameters, governing token endpoint authentication methods, allowed grant/response types, and explicit token lifespan matrices (TTL).
@@ -107,7 +107,7 @@ To allow human users and automated clients to interact seamlessly with their spe
 The persistence architecture isolates records by forcing a primary composite multi-tenant index lock across all lookup rows.
 
 - **`tenants` Engine Domain**: Isolates the global identity landscapes. Employs a partial index on domains to provide zero-latency workspace routing for active accounts.
-- **`applications` Engine Domain**: Stores tenant client details. Includes an algorithm identifier (`RS256` or `EdDSA`) and tracks application details via primary composite multi-tenant matrix structures.
+- **`applications` Engine Domain**: Stores tenant client details. Includes an algorithm identifier (`RS256`, `ES256` or `EdDSA`) and tracks application details via primary composite multi-tenant matrix structures.
 - **`auth_sessions` Engine Domain**: Tracks high-entropy short-lived validation codes, state parameters, scopes, and expirations.
 - **`client_sessions` Engine Domain**: Tracks the footprint of client applications accessed by a user within a single single-sign-on lifecycle. It provides an immediate look-up mapping to identify exactly which external resources must be notified when that specific browser session is terminated.
 
@@ -598,7 +598,9 @@ When a client requests a token exchange using `grant_type=refresh_token`, the se
 
 Sprezz Identity implements concurrent asymmetric dual-signing. It uses an internal Key Registry pattern mapping keys by Key ID (`kid`) and signature algorithm type (`alg`).
 
-- **Egress Token Evaluation**: When minting tokens, the service queries the application profile. If `idp_signing_algorithm` matches `EdDSA`, it utilizes the **Ed25519** signing key to yield sub-millisecond encryption footprints. If it matches `RS256`, it applies the **RSA-2048** key for backwards-compatibility.
+- **Egress Token Evaluation**: When minting tokens, the service queries the application profile and signs with the active key of the profile's `signing_algorithm`: `RS256` uses the **RSA-2048** key (the default, for compatibility), `ES256` the **ECDSA P-256** key and `EdDSA` the **Ed25519** key (RFC 8037, published as `kty: "OKP"`, `crv: "Ed25519"`). Every tenant has one active key of each algorithm. An algorithm without an active key is an error and never a token signed with another key.
+- **One List of Algorithms**: `model.SupportedSignatureAlgorithms` is the only list. Profile validation, the admin form and `id_token_signing_alg_values_supported` read it, and a test signs and verifies with every entry, so an algorithm cannot be offered without being signable.
+- **Tenants Created Before an Algorithm**: When a keyring loads and the tenant has no active key of a supported algorithm, the key is created and stored, all missing keys together or none. Nodes that do this at once keep the first key stored (the unique index of §6.5), and the others use it.
 - **The Single-GET JWKS Route**: The infrastructure exposes `/.well-known/jwks.json`, grouping both signatures into an immutable pre-computed memory byte array. To protect against Denials of Service (DoS) and optimize verification latency, the handler explicitly serves a strict cache optimization header: `Cache-Control: public, max-age=600, stale-while-revalidate=86400`.
 - **Dynamic OIDC Issuer Claim Matching**: When minting an identity payload certificate (the ID Token), the crypto engine no longer pushes a static server-wide root domain string. It reads the specific resolved tenant parameters to generate distinct, isolated identity issuers dynamically matching the client's origin (e.g., `"iss": "https://idp.com"`).
 - **The `"tid"` Tenant ID Claim**: Every minted Access Token and ID Token contains a **`"tid"` (Tenant ID) claim** populated with the string representation of the resolved Tenant UUIDv4, allowing downstream resource servers to perform stateless, multi-tenant boundary checks.

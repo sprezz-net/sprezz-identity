@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 type SignatureAlgorithm string
 
@@ -9,6 +12,41 @@ const (
 	AlgES256 SignatureAlgorithm = "ES256"
 	AlgRS256 SignatureAlgorithm = "RS256"
 )
+
+// SupportedSignatureAlgorithms lists every algorithm the server can sign tokens with, in the order they are offered.
+// Profile validation, the discovery document and the admin form all read it, and the signer is tested against it, so
+// an algorithm cannot be offered without being signable.
+func SupportedSignatureAlgorithms() []SignatureAlgorithm {
+	return []SignatureAlgorithm{AlgRS256, AlgES256, AlgEdDSA}
+}
+
+// Label describes the algorithm for people choosing it, for example in the profile form.
+func (a SignatureAlgorithm) Label() string {
+	switch a {
+	case AlgRS256:
+		return "RS256 (RSA with SHA-256)"
+	case AlgES256:
+		return "ES256 (ECDSA with SHA-256)"
+	case AlgEdDSA:
+		return "EdDSA (Ed25519)"
+	default:
+		return string(a)
+	}
+}
+
+// IsSupported reports whether the server signs tokens with the algorithm.
+func (a SignatureAlgorithm) IsSupported() bool {
+	return slices.Contains(SupportedSignatureAlgorithms(), a)
+}
+
+// SignatureAlgorithmNames returns the names of the algorithms, for protocol documents that list them.
+func SignatureAlgorithmNames(algs []SignatureAlgorithm) []string {
+	names := make([]string, 0, len(algs))
+	for _, a := range algs {
+		names = append(names, string(a))
+	}
+	return names
+}
 
 // SigningKey represents an infrastructure-agnostic cryptographic asset
 // used by the OIDC control engine for signing and verifying tokens.

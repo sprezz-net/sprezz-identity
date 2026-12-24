@@ -69,9 +69,7 @@ func validateProfileFields(f profileFields) *port.ValidationError {
 		verr.Add("token_endpoint_auth_method", "choose one of the supported authentication methods")
 	}
 
-	switch f.algorithm {
-	case model.AlgRS256, model.AlgES256, model.AlgEdDSA:
-	default:
+	if !f.algorithm.IsSupported() {
 		verr.Add("signing_algorithm", "choose one of the supported signing algorithms")
 	}
 

@@ -135,6 +135,44 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 		assert.Contains(t, fieldsOf(t, err), "grant_types")
 	})
 
+	// The algorithms a profile may name are the ones the server signs with, so a profile can never be saved with one that
+	// every token request would fail on.
+	for _, alg := range model.SupportedSignatureAlgorithms() {
+		t.Run("signing algorithm "+string(alg)+" is accepted", func(t *testing.T) {
+			before := storedProfile()
+			f := newAppServiceFixture(t)
+			f.stubStoredProfile(before)
+			var saved model.ApplicationProfile
+			f.admin.UpdateApplicationProfileMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, p model.ApplicationProfile) error {
+				saved = p
+				return nil
+			})
+			f.admin.GetApplicationsByProfileMock.Optional().Return(nil, nil)
+
+			err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
+				TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
+				TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, SigningAlgorithm: alg,
+				GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode},
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, alg, saved.SigningAlgorithm)
+		})
+	}
+
+	for _, alg := range []model.SignatureAlgorithm{"HS256", "none", "PS256", ""} {
+		t.Run("signing algorithm "+string(alg)+" is refused", func(t *testing.T) {
+			before := storedProfile()
+			f := newFixture(t, before)
+			err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
+				TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
+				TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, SigningAlgorithm: alg,
+				GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode},
+			})
+			assert.Contains(t, fieldsOf(t, err), "signing_algorithm")
+		})
+	}
+
 	t.Run("blank name", func(t *testing.T) {
 		before := storedProfile()
 		f := newFixture(t, before)

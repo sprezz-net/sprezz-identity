@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -171,12 +172,39 @@ func (s *JWTSigner) decryptDEK(encDEK, nonce []byte) ([]byte, error) {
 	return s.decrypt(encDEK, s.masterKey, nonce)
 }
 
-// Internal mapper
-func (s *JWTSigner) mapAlgorithm(alg model.SignatureAlgorithm) jwt.SigningMethod {
-	if alg == model.AlgES256 {
-		return jwt.SigningMethodES256
+// signingMethod returns the JWT signing method of an algorithm. An algorithm without one is an error: falling back to
+// another method would sign the token with a different algorithm than the profile asked for, and label it as such.
+func signingMethod(alg model.SignatureAlgorithm) (jwt.SigningMethod, error) {
+	switch alg {
+	case model.AlgRS256:
+		return jwt.SigningMethodRS256, nil
+	case model.AlgES256:
+		return jwt.SigningMethodES256, nil
+	case model.AlgEdDSA:
+		return jwt.SigningMethodEdDSA, nil
+	default:
+		return nil, fmt.Errorf("unsupported signing algorithm %s", alg)
 	}
-	return jwt.SigningMethodRS256
+}
+
+// signingMaterial returns what signs a token of an algorithm: the ID of the active key, its private key and the JWT
+// signing method. A tenant without an active key of the algorithm is an error, not a token signed with another key.
+func (s *JWTSigner) signingMaterial(keyring *tenantKeyring, alg model.SignatureAlgorithm) (string, any, jwt.SigningMethod, error) {
+	method, err := signingMethod(alg)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	kid, ok := keyring.ActiveKids[alg]
+	if !ok {
+		return "", nil, nil, fmt.Errorf("the tenant has no active %s signing key", alg)
+	}
+	privateKey, ok := keyring.Keys[kid]
+	if !ok {
+		return "", nil, nil, fmt.Errorf("the active %s signing key %s is not loaded", alg, kid)
+	}
+	return kid, privateKey, method, nil
 }
 
 // ============================================================================
@@ -185,7 +213,7 @@ func (s *JWTSigner) mapAlgorithm(alg model.SignatureAlgorithm) jwt.SigningMethod
 
 // SignAccessToken maps the pure model.TokenClaims struct directly to the jwt signing chain.
 func (s *JWTSigner) SignAccessToken(ctx context.Context, claims model.TokenClaims, alg model.SignatureAlgorithm) (string, error) {
-	if alg != model.AlgRS256 && alg != model.AlgES256 {
+	if !alg.IsSupported() {
 		return "", fmt.Errorf("unsupported signing algorithm %s", alg)
 	}
 
@@ -201,14 +229,13 @@ func (s *JWTSigner) SignAccessToken(ctx context.Context, claims model.TokenClaim
 		return "", err
 	}
 
-	s.mu.RLock()
-	kid := keyring.ActiveKids[alg]
-	privateKey := keyring.Keys[kid]
-	s.mu.RUnlock()
+	kid, privateKey, method, err := s.signingMaterial(keyring, alg)
+	if err != nil {
+		return "", err
+	}
 
 	// The library natively marshals your structured type fields using Go's JSON metadata tags
-	// Natively leverages your existing internal s.mapAlgorithm(alg) helper method safely
-	token := jwt.NewWithClaims(s.mapAlgorithm(alg), &accessTokenClaimsWrapper{TokenClaims: claims})
+	token := jwt.NewWithClaims(method, &accessTokenClaimsWrapper{TokenClaims: claims})
 	token.Header["kid"] = kid
 	token.Header["typ"] = "at+jwt" // RFC 9068 spec-compliant explicit access token indicator profile
 
@@ -220,7 +247,7 @@ const idTokenType = "JWT"
 
 // SignIDToken signs OIDC identity statements while enforcing scope-dependent user privacy gates.
 func (s *JWTSigner) SignIDToken(ctx context.Context, claims model.OIDCTokenClaims, grantedScopes []string, alg model.SignatureAlgorithm) (string, error) {
-	if alg != model.AlgRS256 && alg != model.AlgES256 {
+	if !alg.IsSupported() {
 		return "", fmt.Errorf("unsupported signing algorithm %s", alg)
 	}
 
@@ -237,16 +264,16 @@ func (s *JWTSigner) SignIDToken(ctx context.Context, claims model.OIDCTokenClaim
 		return "", err
 	}
 
-	s.mu.RLock()
-	kid := keyring.ActiveKids[alg]
-	privateKey := keyring.Keys[kid]
-	s.mu.RUnlock()
+	kid, privateKey, method, err := s.signingMaterial(keyring, alg)
+	if err != nil {
+		return "", err
+	}
 
 	// Execute user data minimization scope filtering natively inside the infrastructure layer
 	filteredClaims := claims.FilterByScope(grantedScopes)
 
 	// Passes the structured domain object directly into the library claims pipeline
-	token := jwt.NewWithClaims(s.mapAlgorithm(alg), &oidcTokenClaimsWrapper{OIDCTokenClaims: filteredClaims})
+	token := jwt.NewWithClaims(method, &oidcTokenClaimsWrapper{OIDCTokenClaims: filteredClaims})
 	token.Header["kid"] = kid
 	token.Header["typ"] = idTokenType
 
@@ -255,7 +282,7 @@ func (s *JWTSigner) SignIDToken(ctx context.Context, claims model.OIDCTokenClaim
 
 // SignLogoutToken signs back-channel session revocation tokens according to OIDC Back-Channel Logout profiles.
 func (s *JWTSigner) SignLogoutToken(ctx context.Context, claims model.LogoutTokenClaims, alg model.SignatureAlgorithm) (string, error) {
-	if alg != model.AlgRS256 && alg != model.AlgES256 {
+	if !alg.IsSupported() {
 		return "", fmt.Errorf("unsupported signing algorithm %s", alg)
 	}
 
@@ -272,10 +299,10 @@ func (s *JWTSigner) SignLogoutToken(ctx context.Context, claims model.LogoutToke
 		return "", err
 	}
 
-	s.mu.RLock()
-	kid := keyring.ActiveKids[alg]
-	privateKey := keyring.Keys[kid]
-	s.mu.RUnlock()
+	kid, privateKey, method, err := s.signingMaterial(keyring, alg)
+	if err != nil {
+		return "", err
+	}
 
 	// Assemble back-channel logout payload requirements using primitive mappings natively
 	logoutMapClaims := jwt.MapClaims{
@@ -292,7 +319,7 @@ func (s *JWTSigner) SignLogoutToken(ctx context.Context, claims model.LogoutToke
 		logoutMapClaims["sid"] = claims.SessionID
 	}
 
-	token := jwt.NewWithClaims(s.mapAlgorithm(alg), logoutMapClaims)
+	token := jwt.NewWithClaims(method, logoutMapClaims)
 	token.Header["kid"] = kid
 	token.Header["typ"] = "logout+jwt" // Explicit spec-compliant profile wrapper identifier
 
@@ -367,6 +394,11 @@ func (s *JWTSigner) verifyOwnToken(tokenStr string, allowExpired bool) (map[stri
 			return k, nil
 		case *ecdsa.PublicKey:
 			if _, ok := t.Method.(*jwt.SigningMethodECDSA); !ok {
+				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+			}
+			return k, nil
+		case ed25519.PublicKey:
+			if _, ok := t.Method.(*jwt.SigningMethodEd25519); !ok {
 				return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 			}
 			return k, nil
@@ -483,6 +515,12 @@ func (s *JWTSigner) VerifyExternalTokenWithProvider(ctx context.Context, tokenSt
 			copy(publicKeyBytes[1+32+32-len(rawY):1+32+32], rawY)
 
 			return ecdsa.ParseUncompressedPublicKey(curve, publicKeyBytes)
+
+		case "OKP":
+			if t.Method.Alg() != string(model.AlgEdDSA) {
+				return nil, fmt.Errorf("crypto: signing algorithm family mismatch %s", t.Method.Alg())
+			}
+			return parseEd25519PublicKey(targetKey.Crv, targetKey.X)
 
 		default:
 			return nil, fmt.Errorf("crypto: unsupported key family format %s", targetKey.Kty)
@@ -635,7 +673,7 @@ func (s *JWTSigner) SignSoftwareStatement(ctx context.Context, issuer, audience 
 	}
 
 	// 4. Build and sign the finalized cryptographic token envelope
-	token := jwt.NewWithClaims(s.mapAlgorithm(model.AlgES256), claimsMap)
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, claimsMap)
 	token.Header["kid"] = kid
 	token.Header["typ"] = "JWT"
 
@@ -824,9 +862,31 @@ func (s *JWTSigner) FindPublicKeyInJWKS(jwks []map[string]any, kid string) (any,
 
 		return ecdsa.ParseUncompressedPublicKey(curve, publicKeyBytes)
 
+	case "OKP":
+		x, _ := targetJWK["x"].(string)
+		crv, _ := targetJWK["crv"].(string)
+		return parseEd25519PublicKey(crv, x)
+
 	default:
 		return nil, fmt.Errorf("crypto: unsupported cryptographic key family format '%s'", kty)
 	}
+}
+
+// parseEd25519PublicKey reads the public key of an OKP JWK. Only the Ed25519 curve is signed with here, and the key
+// must be exactly the 32 bytes the curve defines: the JWT library rejects a key of another length at verification, but
+// a clear error here says what is wrong with the key set.
+func parseEd25519PublicKey(crv, x string) (ed25519.PublicKey, error) {
+	if crv != "Ed25519" {
+		return nil, fmt.Errorf("crypto: unsupported OKP curve profile '%s'", crv)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(x)
+	if err != nil {
+		return nil, errors.New("crypto: corrupted Ed25519 public key inside target JWK")
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("crypto: an Ed25519 public key has %d bytes, got %d", ed25519.PublicKeySize, len(raw))
+	}
+	return ed25519.PublicKey(raw), nil
 }
 
 func (s *JWTSigner) MarshalJWKSet(ctx context.Context, domain, scheme string) (string, error) {
@@ -984,40 +1044,57 @@ func (k keySet) jwks() []map[string]any {
 // issuer and the clock, the private keys are wrapped with the tenant's DEK and the public parts are built as JWKs. It
 // is what both a tenant's first keys and every rotation use.
 func (s *JWTSigner) generateKeySet(issuer string, rawDEK []byte) (keySet, error) {
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		return keySet{}, fmt.Errorf("generate rsa key: %w", err)
-	}
-	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return keySet{}, fmt.Errorf("generate ecdsa key: %w", err)
-	}
-	suffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
+	return s.generateKeysFor(issuer, model.SupportedSignatureAlgorithms(), rawDEK)
+}
 
-	rsaKid, err := s.newKid(issuer, model.AlgRS256, suffix)
-	if err != nil {
-		return keySet{}, err
-	}
-	rsaJWK, err := s.buildRSAJWK(rsaKid, rsaKey)
-	if err != nil {
-		return keySet{}, err
-	}
-	ecKid, err := s.newKid(issuer, model.AlgES256, suffix)
-	if err != nil {
-		return keySet{}, err
-	}
-	set := keySet{keys: []generatedKey{
-		{alg: model.AlgRS256, kid: rsaKid, private: rsaKey, public: &rsaKey.PublicKey, jwk: rsaJWK},
-		{alg: model.AlgES256, kid: ecKid, private: ecKey, public: &ecKey.PublicKey, jwk: s.buildECJWK(ecKid, ecKey)},
-	}}
-	for _, k := range set.keys {
-		record, err := s.sealKey(k, rawDEK)
+// generateKeysFor creates a key of each of the given algorithms, sealed with the tenant's DEK.
+func (s *JWTSigner) generateKeysFor(issuer string, algs []model.SignatureAlgorithm, rawDEK []byte) (keySet, error) {
+	suffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
+	var set keySet
+	for _, alg := range algs {
+		key, err := s.generateKey(issuer, alg, suffix)
 		if err != nil {
 			return keySet{}, err
 		}
+		record, err := s.sealKey(key, rawDEK)
+		if err != nil {
+			return keySet{}, err
+		}
+		set.keys = append(set.keys, key)
 		set.records = append(set.records, record)
 	}
 	return set, nil
+}
+
+// generateKey creates one key pair of an algorithm, with its key ID and its public JWK.
+func (s *JWTSigner) generateKey(issuer string, alg model.SignatureAlgorithm, suffix string) (generatedKey, error) {
+	kid, err := s.newKid(issuer, alg, suffix)
+	if err != nil {
+		return generatedKey{}, err
+	}
+	switch alg {
+	case model.AlgRS256:
+		key, err := rsa.GenerateKey(rand.Reader, 2048)
+		if err != nil {
+			return generatedKey{}, fmt.Errorf("generate rsa key: %w", err)
+		}
+		jwk, err := s.buildRSAJWK(kid, key)
+		return generatedKey{alg: alg, kid: kid, private: key, public: &key.PublicKey, jwk: jwk}, err
+	case model.AlgES256:
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return generatedKey{}, fmt.Errorf("generate ecdsa key: %w", err)
+		}
+		return generatedKey{alg: alg, kid: kid, private: key, public: &key.PublicKey, jwk: s.buildECJWK(kid, key)}, nil
+	case model.AlgEdDSA:
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return generatedKey{}, fmt.Errorf("generate ed25519 key: %w", err)
+		}
+		return generatedKey{alg: alg, kid: kid, private: key, public: pub, jwk: s.buildOKPJWK(kid, pub)}, nil
+	default:
+		return generatedKey{}, fmt.Errorf("no key generation for algorithm %s", alg)
+	}
 }
 
 // newKid builds the key ID of an algorithm for an issuer.
@@ -1110,6 +1187,19 @@ func (s *JWTSigner) buildECJWK(kid string, privateKey *ecdsa.PrivateKey) map[str
 	}
 }
 
+// buildOKPJWK builds the public JWK of an Ed25519 key as RFC 8037 defines it: key type OKP, curve Ed25519 and the 32
+// bytes of the public key in x.
+func (s *JWTSigner) buildOKPJWK(kid string, publicKey ed25519.PublicKey) map[string]any {
+	return map[string]any{
+		"kty": "OKP",
+		"crv": "Ed25519",
+		"kid": kid,
+		"use": "sig",
+		"alg": "EdDSA",
+		"x":   base64.RawURLEncoding.EncodeToString(publicKey),
+	}
+}
+
 func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issuer string) (*tenantKeyring, error) {
 	// 1. Read Lock: Fast check if this node already has the keys warm in memory
 	s.mu.RLock()
@@ -1139,6 +1229,10 @@ func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issue
 
 	// CLUSTER GUARD: If keys exist in DB, load them natively instead of generating new ones on the fly!
 	if len(activeKeys) > 0 {
+		activeKeys, err = s.completeKeys(ctx, issuer, tenantModel, rawDEK, activeKeys)
+		if err != nil {
+			return nil, err
+		}
 		return s.loadKeyringFromDB(ctx, tenant, tenantModel, rawDEK, activeKeys)
 	}
 
@@ -1150,6 +1244,44 @@ func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issue
 		return s.loadStoredKeyring(ctx, tenant, tenantModel, rawDEK)
 	}
 	return keyring, err
+}
+
+// completeKeys gives a tenant the keys of the algorithms it lacks. A tenant created before an algorithm was supported
+// has no key of it, and a profile that asks for it would fail at signing until the next rotation. The missing keys are
+// created when the keyring loads, and stored all together or not at all. When another node stored a key of the
+// algorithm first, storage refuses ours and the keys in storage are the ones to use.
+func (s *JWTSigner) completeKeys(ctx context.Context, issuer string, tenantModel *model.Tenant, rawDEK []byte, active []model.SigningKey) ([]model.SigningKey, error) {
+	missing := missingAlgorithms(active)
+	if len(missing) == 0 {
+		return active, nil
+	}
+	fresh, err := s.generateKeysFor(issuer, missing, rawDEK)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: could not create the missing %v signing keys: %w", missing, err)
+	}
+	if err := s.storage.InsertSigningKeys(ctx, tenantModel.ID, fresh.records); err != nil && !errors.Is(err, port.ErrSigningKeyConflict) {
+		return nil, fmt.Errorf("crypto: could not store the missing %v signing keys: %w", missing, err)
+	}
+	reloaded, err := s.storage.GetActiveSigningKeys(ctx, tenantModel.ID)
+	if err != nil {
+		return nil, fmt.Errorf("crypto: active signing keys fetch failed: %w", err)
+	}
+	return reloaded, nil
+}
+
+// missingAlgorithms returns the supported algorithms that none of the active keys is a key of.
+func missingAlgorithms(active []model.SigningKey) []model.SignatureAlgorithm {
+	have := make(map[string]bool, len(active))
+	for _, k := range active {
+		have[k.Algorithm] = true
+	}
+	var missing []model.SignatureAlgorithm
+	for _, alg := range model.SupportedSignatureAlgorithms() {
+		if !have[string(alg)] {
+			missing = append(missing, alg)
+		}
+	}
+	return missing
 }
 
 // loadStoredKeyring builds the keyring of a tenant from the keys in storage.
@@ -1272,11 +1404,8 @@ func (s *JWTSigner) loadKeyringFromDB(ctx context.Context, tenant string, tenant
 
 	// Unpack all decrypted target database private keys to populate public key references
 	for kid, privKey := range keysMap {
-		switch pk := privKey.(type) {
-		case *rsa.PrivateKey:
-			s.flatPublicKeys[kid] = &pk.PublicKey
-		case *ecdsa.PrivateKey:
-			s.flatPublicKeys[kid] = &pk.PublicKey
+		if pub := publicKeyOf(privKey); pub != nil {
+			s.flatPublicKeys[kid] = pub
 		}
 	}
 
@@ -1292,6 +1421,21 @@ func (s *JWTSigner) loadKeyringFromDB(ctx context.Context, tenant string, tenant
 
 	s.mu.Unlock() // Explicitly release write lock
 	return newKeyring, nil
+}
+
+// publicKeyOf returns the public key of a private key in the form the verifier expects: pointers for RSA and ECDSA, a
+// value for Ed25519, which is how the JWT library takes each. It returns nil for a key type it does not know.
+func publicKeyOf(private any) any {
+	switch k := private.(type) {
+	case *rsa.PrivateKey:
+		return &k.PublicKey
+	case *ecdsa.PrivateKey:
+		return &k.PublicKey
+	case ed25519.PrivateKey:
+		return k.Public()
+	default:
+		return nil
+	}
 }
 
 // mergeVerificationKeys appends historical verification keys to the JWKS array
