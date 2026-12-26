@@ -13,13 +13,21 @@ import (
 	"sprezz-identity/internal/domain/port"
 
 	"github.com/gojuno/minimock/v3"
+	"github.com/google/uuid"
 )
 
 func TestHttpAdapter_UserInfo_Success(t *testing.T) {
 	ctrl := minimock.NewController(t)
-	adapter, _, auth, _, _, _, _, _, _ := setupTestEnv(ctrl)
+	adapter, _, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+	tenantID := uuid.New()
+	tuc.ResolveTenantContextMock.Set(func(context.Context, string) (*model.Tenant, error) {
+		return &model.Tenant{ID: tenantID, Domain: "test.com", IsActive: true}, nil
+	})
 
 	auth.ProcessUserInfoRequestMock.Set(func(ctx context.Context, cmd port.UserInfoRequestCommand) (*model.OIDCTokenClaims, error) {
+		if cmd.TenantID != tenantID {
+			t.Errorf("userinfo must be asked for the tenant of the host, got %s", cmd.TenantID)
+		}
 		if !strings.Contains(cmd.AuthorizationHeader, "token123") {
 			t.Errorf("unexpected authorization header: %s", cmd.AuthorizationHeader)
 		}
@@ -53,7 +61,10 @@ func TestHttpAdapter_UserInfo_Success(t *testing.T) {
 
 func TestHttpAdapter_UserInfo_Unauthorized(t *testing.T) {
 	ctrl := minimock.NewController(t)
-	adapter, _, auth, _, _, _, _, _, _ := setupTestEnv(ctrl)
+	adapter, _, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+	tuc.ResolveTenantContextMock.Set(func(context.Context, string) (*model.Tenant, error) {
+		return &model.Tenant{ID: uuid.New(), Domain: "test.com", IsActive: true}, nil
+	})
 
 	auth.ProcessUserInfoRequestMock.Set(func(ctx context.Context, cmd port.UserInfoRequestCommand) (*model.OIDCTokenClaims, error) {
 		return nil, errors.New("invalid signature")

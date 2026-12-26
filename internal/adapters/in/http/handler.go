@@ -173,8 +173,9 @@ func (h *HttpAdapter) registerRoutes() {
 func (h *HttpAdapter) tenantMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
-		// Static assets and userinfo must bypass the tenant initialization gate.
-		if strings.HasPrefix(path, assets.Prefix) || path == "/oauth/userinfo" {
+		// Static files belong to no tenant. Everything else, the userinfo endpoint included, is served at the domain of a
+		// tenant and is checked against that tenant: the access token it is given must be one this tenant issued.
+		if strings.HasPrefix(path, assets.Prefix) {
 			next.ServeHTTP(w, r)
 			return
 		}

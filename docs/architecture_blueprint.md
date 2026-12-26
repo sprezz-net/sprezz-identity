@@ -521,7 +521,7 @@ To maintain complete compatibility with off-the-shelf native app clients, the HT
 | `/oauth/revoke` | `POST` | RFC 7009 | Revokes an active Access Token or Refresh Token (adds JTI to database-backed blacklist). |
 | `/oauth/introspect` | `POST` | RFC 7662 | Validates cryptographically and checks the status of an active Access Token (or Refresh Token). |
 | `/oauth/logout` | `GET` | OIDC Session 1.0 | Log out the user, clear IDP cookies, and propagate Single Logout to active clients. |
-| `/oauth/userinfo` | `GET` | OIDC Core 1.0 | Authenticated user profile retrieval interface (`Authorization: Bearer`). |
+| `/oauth/userinfo` | `GET`, `POST` | OIDC Core 1.0 | Authenticated user profile retrieval interface (`Authorization: Bearer` or `DPoP`). Served at the domain of the tenant that issued the token, like every other route: the tenant comes from the `Host`, and a token of another tenant is inactive. |
 | **Dynamic Routing Middleware** | `Intercept` | HTTP Host Header Context | Resolves incoming raw server domains (`Host`) to a valid internal `tenant_id` state. |
 
 ### 5.7 OAuth 2.0 Token Exchange (RFC 8693)
