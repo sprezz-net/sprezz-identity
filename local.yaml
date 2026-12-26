@@ -20,3 +20,13 @@ identity_server:
   #   enabled: true
   #   nodes: 1
   #   trusted_proxies: ["10.0.0.0/8"]
+
+# Limits on how long a client may take and how much it may send (docs/architecture_blueprint.md section 8.6). These are
+# the defaults; keep idle_timeout longer than the upstream keep-alive timeout of a reverse proxy in front of the server.
+# http_server:
+#   read_header_timeout: 10s
+#   read_timeout: 30s
+#   write_timeout: 60s
+#   idle_timeout: 120s
+#   max_header_bytes: 65536
+#   shutdown_timeout: 15s

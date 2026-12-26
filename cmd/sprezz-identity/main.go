@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	httpadapter "sprezz-identity/internal/adapters/in/http"
@@ -81,14 +84,36 @@ func main() {
 	handler.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
 	logRateLimitPolicy(ratePolicy, deps.cfg.IdentityServer.RateLimit.Nodes)
 
-	server := &http.Server{
-		Addr:    ":" + deps.cfg.Port,
-		Handler: handler.Router(),
+	settings := serverSettings(deps.cfg.HTTPServer)
+	server := httpadapter.NewServer(":"+deps.cfg.Port, handler.Router(), settings)
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		log.Fatalf("Cannot listen on %s: %v", server.Addr, err)
 	}
 
+	// SIGTERM (a deploy, a container stop) and SIGINT stop the server gracefully: requests being served get time to
+	// finish. The workers keep running until then, because they use ctx, which is cancelled only after the server stops.
+	stop, release := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer release()
+
 	log.Printf("Sprezz Identity server listening on :%s", deps.cfg.Port)
-	if err := server.ListenAndServe(); err != nil {
-		log.Fatalf("Token server terminated: %v", err)
+	if err := httpadapter.Serve(stop, server, listener, settings.ShutdownTimeout); err != nil {
+		log.Printf("Server stopped with an error: %v", err)
+		cancel()
+		os.Exit(1)
+	}
+	log.Println("Server stopped.")
+}
+
+// serverSettings turns the configuration into what the HTTP adapter takes.
+func serverSettings(c config.HTTPServerConfig) httpadapter.ServerSettings {
+	return httpadapter.ServerSettings{
+		ReadHeaderTimeout: c.ReadHeaderTimeout,
+		ReadTimeout:       c.ReadTimeout,
+		WriteTimeout:      c.WriteTimeout,
+		IdleTimeout:       c.IdleTimeout,
+		MaxHeaderBytes:    c.MaxHeaderBytes,
+		ShutdownTimeout:   c.ShutdownTimeout,
 	}
 }
 

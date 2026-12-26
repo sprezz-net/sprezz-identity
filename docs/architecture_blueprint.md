@@ -848,3 +848,21 @@ identity_server:
 A rule left out takes its default; a rule that is given needs both `requests` and `window`. The server refuses to start with a proxy that is not a network or an address, fewer than one node, or half a rule.
 
 **Not covered yet**: successful grants at the token endpoint, introspection and revocation beyond failed authentication, and the admin console after sign-in. An account can still be locked on purpose by someone who can fail logins for a known user; the per-address limit slows that down but does not remove it.
+
+### 8.6 HTTP Server Timeouts and Graceful Shutdown
+
+A client must not be able to hold a connection open by being slow. Without limits, a client that sends its headers a byte at a time (slowloris), or promises a body it never sends, or opens a keep-alive connection and says nothing, occupies a connection and a goroutine for as long as it likes, and enough of them exhaust the server. `NewServer` (`internal/adapters/in/http/server.go`) sets every limit of `net/http`, from `http_server` in the configuration:
+
+| Setting | Default | Ends |
+| --- | --- | --- |
+| `read_header_timeout` (`HTTP_READ_HEADER_TIMEOUT`) | 10s | a client that does not finish the request line and headers, however steadily it sends. The deadline is for the whole header, not for each read, so dripping bytes does not help. |
+| `read_timeout` (`HTTP_READ_TIMEOUT`) | 30s | a request whose body does not arrive in time |
+| `write_timeout` (`HTTP_WRITE_TIMEOUT`) | 60s | a handler or a reader that is too slow. It must outlast the slowest legitimate handler: up to 2 s waiting for a hash slot (8.5.2), the hash, and a call to a federated provider (10 s). |
+| `idle_timeout` (`HTTP_IDLE_TIMEOUT`) | 120s | a keep-alive connection that sits unused |
+| `max_header_bytes` (`HTTP_MAX_HEADER_BYTES`) | 65536 | a request whose headers are too large (`431`). OAuth requests with cookies and DPoP proofs are far smaller than the 1 MiB default of Go. |
+| `shutdown_timeout` (`HTTP_SHUTDOWN_TIMEOUT`) | 15s | the time requests that are being served have to finish after a stop |
+
+- **Zero is refused, not passed on**: in `net/http` a zero duration means no limit, which is exactly what these settings guard against. The server refuses to start when a duration is zero or negative, when `max_header_bytes` is under 4 KiB (a browser request with cookies would not fit) or zero (Go would then use its 1 MiB default), when `read_header_timeout` exceeds `read_timeout`, or when `read_timeout` exceeds `write_timeout` (a request that took the whole read time would have no time left to be answered).
+- **Behind a reverse proxy**: keep `idle_timeout` longer than the proxy's upstream keep-alive timeout (nginx defaults to 60s). If it is shorter, the proxy can send a request down a connection this server has just closed, and the client sees a `502`.
+- **Graceful shutdown**: on `SIGTERM` or `SIGINT` the listener is closed at once, so no new connection is taken, and requests already being served get up to `shutdown_timeout` to finish, so a token exchange is not cut off half-way. A request that outlasts the time is cut off and the stop reports it. The background workers keep running until the server has stopped. A listener or server failure is logged and ends the process with a non-zero status.
+- **Request bodies are not limited here**: `read_timeout` bounds how long a body may take, not how large it may be. A size limit is separate work.

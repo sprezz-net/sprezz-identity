@@ -78,6 +78,7 @@ type Config struct {
 	AppEnv         string               `yaml:"app_env" env:"APP_ENV" env-default:"local"`
 	Port           string               `yaml:"port" env:"PORT" env-default:"8080"`
 	LogLevel       string               `yaml:"log_level" env:"LOG_LEVEL" env-default:"info"`
+	HTTPServer     HTTPServerConfig     `yaml:"http_server"`
 	Database       DatabaseConfig       `yaml:"database"`
 	IdentityServer IdentityServerConfig `yaml:"identity_server"`
 	DatabaseURL    string               `env:"DATABASE_URL"`
@@ -149,6 +150,9 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.IdentityServer.RateLimit.validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.HTTPServer.validate(); err != nil {
 		return nil, err
 	}
 

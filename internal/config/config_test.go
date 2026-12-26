@@ -7,6 +7,7 @@ import (
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 
+	"github.com/ilyakaznacheev/cleanenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -173,4 +174,95 @@ func TestRateLimit_RefusesWhatCannotWork(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+// =============================================================================
+// HTTP server: no client may be allowed to take for ever
+// =============================================================================
+
+func goodServer() HTTPServerConfig {
+	return HTTPServerConfig{
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10, ShutdownTimeout: 15 * time.Second,
+	}
+}
+
+// The defaults are the ones written in the struct tags; a LoadConfig-free way to read them is to parse the tags.
+func TestHTTPServer_TheDefaultsAreValid(t *testing.T) {
+	require.NoError(t, goodServer().validate())
+}
+
+func TestHTTPServer_TheTagsGiveTheDocumentedDefaults(t *testing.T) {
+	var c Config
+	require.NoError(t, cleanenv.ReadEnv(&c)) // no yaml, no environment: only the env-default tags apply
+
+	assert.Equal(t, 10*time.Second, c.HTTPServer.ReadHeaderTimeout)
+	assert.Equal(t, 30*time.Second, c.HTTPServer.ReadTimeout)
+	assert.Equal(t, 60*time.Second, c.HTTPServer.WriteTimeout)
+	assert.Equal(t, 120*time.Second, c.HTTPServer.IdleTimeout)
+	assert.Equal(t, 64<<10, c.HTTPServer.MaxHeaderBytes)
+	assert.Equal(t, 15*time.Second, c.HTTPServer.ShutdownTimeout)
+	assert.NoError(t, c.HTTPServer.validate(), "and they pass their own checks")
+}
+
+func TestHTTPServer_AnEnvironmentVariableOverridesTheDefault(t *testing.T) {
+	t.Setenv("HTTP_IDLE_TIMEOUT", "45s")
+	t.Setenv("HTTP_READ_HEADER_TIMEOUT", "3s")
+	var c Config
+
+	require.NoError(t, cleanenv.ReadEnv(&c))
+
+	assert.Equal(t, 45*time.Second, c.HTTPServer.IdleTimeout)
+	assert.Equal(t, 3*time.Second, c.HTTPServer.ReadHeaderTimeout)
+}
+
+// A zero is the dangerous value: net/http reads it as no limit.
+func TestHTTPServer_ZeroOrNegativeDurationsAreRefused(t *testing.T) {
+	fields := map[string]func(c *HTTPServerConfig, d time.Duration){
+		"read_header_timeout": func(c *HTTPServerConfig, d time.Duration) { c.ReadHeaderTimeout = d },
+		"read_timeout":        func(c *HTTPServerConfig, d time.Duration) { c.ReadTimeout = d },
+		"write_timeout":       func(c *HTTPServerConfig, d time.Duration) { c.WriteTimeout = d },
+		"idle_timeout":        func(c *HTTPServerConfig, d time.Duration) { c.IdleTimeout = d },
+		"shutdown_timeout":    func(c *HTTPServerConfig, d time.Duration) { c.ShutdownTimeout = d },
+	}
+	for name, set := range fields {
+		for _, d := range []time.Duration{0, -time.Second} {
+			t.Run(name+"="+d.String(), func(t *testing.T) {
+				c := goodServer()
+				set(&c, d)
+
+				err := c.validate()
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), name)
+			})
+		}
+	}
+}
+
+func TestHTTPServer_TheTimeoutsMustBeInOrder(t *testing.T) {
+	headerAfterBody := goodServer()
+	headerAfterBody.ReadHeaderTimeout = 45 * time.Second // longer than read_timeout (30s)
+	bodyAfterAnswer := goodServer()
+	bodyAfterAnswer.ReadTimeout = 90 * time.Second // longer than write_timeout (60s)
+
+	assert.ErrorContains(t, headerAfterBody.validate(), "read_header_timeout")
+	assert.ErrorContains(t, bodyAfterAnswer.validate(), "read_timeout")
+
+	equal := goodServer()
+	equal.ReadHeaderTimeout, equal.ReadTimeout, equal.WriteTimeout = 30*time.Second, 30*time.Second, 30*time.Second
+	assert.NoError(t, equal.validate(), "equal values are in order")
+}
+
+func TestHTTPServer_TheHeaderLimitMustFitARealRequest(t *testing.T) {
+	toSmall := goodServer()
+	toSmall.MaxHeaderBytes = 1024
+	none := goodServer()
+	none.MaxHeaderBytes = 0
+
+	assert.Error(t, toSmall.validate())
+	assert.Error(t, none.validate(), "zero would fall back to the 1 MiB default of net/http")
+	atLimit := goodServer()
+	atLimit.MaxHeaderBytes = minHeaderBytes
+	assert.NoError(t, atLimit.validate())
 }
