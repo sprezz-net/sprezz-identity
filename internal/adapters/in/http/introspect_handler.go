@@ -34,6 +34,10 @@ func (h *IntrospectionHandler) HandleIntrospectionRequest(w http.ResponseWriter,
 	}
 
 	if err := r.ParseForm(); err != nil {
+		if isBodyTooLarge(err) {
+			h.writeJSONError(w, http.StatusRequestEntityTooLarge, "invalid_request", messageBodyTooLarge)
+			return
+		}
 		h.writeJSONError(w, http.StatusBadRequest, "invalid_request", "malformed form parameters")
 		return
 	}

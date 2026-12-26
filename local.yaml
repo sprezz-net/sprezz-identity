@@ -24,6 +24,12 @@ identity_server:
 # Limits on how long a client may take and how much it may send (docs/architecture_blueprint.md section 8.6). These are
 # the defaults; keep idle_timeout longer than the upstream keep-alive timeout of a reverse proxy in front of the server.
 # http_server:
+#   max_oauth_body_bytes: 65536         # token, PAR, introspect, revoke, authorize
+#   max_registration_body_bytes: 65536  # dynamic client registration (JSON)
+#   max_form_body_bytes: 16384          # sign in, sign up, profile
+#   max_admin_body_bytes: 262144        # the admin console
+#   max_body_bytes: 65536               # every other route
+#   max_form_fields: 200                # fields in a form or a query string
 #   read_header_timeout: 10s
 #   read_timeout: 30s
 #   write_timeout: 60s

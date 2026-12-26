@@ -42,6 +42,11 @@ func (h *RegistrationHandler) HandleRegistrationRequest(w http.ResponseWriter, r
 
 	var payload model.DynamicRegistrationPayload
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+		if isBodyTooLarge(err) {
+			// A body with no declared length is cut off while it is read; the gate answers those that declare one.
+			h.writeJSONError(w, http.StatusRequestEntityTooLarge, "invalid_request", messageBodyTooLarge)
+			return
+		}
 		h.writeJSONError(w, http.StatusBadRequest, "invalid_client_metadata", "malformed json payload layout")
 		return
 	}

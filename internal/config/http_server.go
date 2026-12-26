@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"time"
+
+	"sprezz-identity/internal/domain/port"
 )
 
 // minHeaderBytes is the smallest header limit that still fits a browser request: a few cookies, a DPoP proof and the
@@ -32,6 +34,56 @@ type HTTPServerConfig struct {
 	// ShutdownTimeout is how long requests that are already being served have to finish after the server is told to stop
 	// (SIGTERM, SIGINT), before the connections are closed.
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" env:"HTTP_SHUTDOWN_TIMEOUT" env-default:"15s"`
+
+	// MaxBodyBytes is the largest request body of a route that none of the classes below names.
+	MaxBodyBytes int64 `yaml:"max_body_bytes" env:"HTTP_MAX_BODY_BYTES" env-default:"65536"`
+	// MaxOAuthBodyBytes is the largest body of the token, PAR, introspection, revocation and authorization endpoints.
+	MaxOAuthBodyBytes int64 `yaml:"max_oauth_body_bytes" env:"HTTP_MAX_OAUTH_BODY_BYTES" env-default:"65536"`
+	// MaxRegistrationBodyBytes is the largest dynamic client registration document.
+	MaxRegistrationBodyBytes int64 `yaml:"max_registration_body_bytes" env:"HTTP_MAX_REGISTRATION_BODY_BYTES" env-default:"65536"`
+	// MaxFormBodyBytes is the largest body of the public forms (sign in, sign up, profile).
+	MaxFormBodyBytes int64 `yaml:"max_form_body_bytes" env:"HTTP_MAX_FORM_BODY_BYTES" env-default:"16384"`
+	// MaxAdminBodyBytes is the largest body of the admin console, whose forms carry lists of URIs, scopes and audiences.
+	// Behind a reverse proxy keep every one of these at or below its own limit (nginx: client_max_body_size, 1m).
+	MaxAdminBodyBytes int64 `yaml:"max_admin_body_bytes" env:"HTTP_MAX_ADMIN_BODY_BYTES" env-default:"262144"`
+	// MaxFormFields is how many fields a form or a query string may have.
+	MaxFormFields int `yaml:"max_form_fields" env:"HTTP_MAX_FORM_FIELDS" env-default:"200"`
+}
+
+// Body limits that are refused as too large: a limit above this is no limit at the scale of one request in memory, which
+// is what these settings exist to prevent. Go itself stops reading a form at 10 MiB.
+const maxBodyLimit = 10 << 20
+
+// minBodyLimit is the smallest limit that still fits the smallest form a client sends.
+const minBodyLimit = 1 << 10
+
+// BodyLimits turns the settings into what the HTTP adapter uses.
+func (c HTTPServerConfig) BodyLimits() port.BodyLimits {
+	return port.BodyLimits{
+		Default: c.MaxBodyBytes, OAuth: c.MaxOAuthBodyBytes, Registration: c.MaxRegistrationBodyBytes,
+		Form: c.MaxFormBodyBytes, Admin: c.MaxAdminBodyBytes, MaxFormFields: c.MaxFormFields,
+	}
+}
+
+// validateBodyLimits refuses a limit that is missing, too small to carry a form, or so large it limits nothing.
+func (c HTTPServerConfig) validateBodyLimits() error {
+	limits := []struct {
+		name  string
+		value int64
+	}{
+		{"max_body_bytes", c.MaxBodyBytes}, {"max_oauth_body_bytes", c.MaxOAuthBodyBytes},
+		{"max_registration_body_bytes", c.MaxRegistrationBodyBytes}, {"max_form_body_bytes", c.MaxFormBodyBytes},
+		{"max_admin_body_bytes", c.MaxAdminBodyBytes},
+	}
+	for _, l := range limits {
+		if l.value < minBodyLimit || l.value > maxBodyLimit {
+			return fmt.Errorf("invalid configuration: http_server.%s (%d) must be between %d and %d bytes", l.name, l.value, minBodyLimit, maxBodyLimit)
+		}
+	}
+	if c.MaxFormFields < 1 || c.MaxFormFields > 10000 {
+		return fmt.Errorf("invalid configuration: http_server.max_form_fields (%d) must be between 1 and 10000", c.MaxFormFields)
+	}
+	return nil
 }
 
 // validate refuses a setting that would leave the server open to a slow client or that cannot work.
@@ -62,5 +114,5 @@ func (c HTTPServerConfig) validate() error {
 	if c.ReadTimeout > c.WriteTimeout {
 		return fmt.Errorf("invalid configuration: http_server.read_timeout (%s) must not exceed write_timeout (%s)", c.ReadTimeout, c.WriteTimeout)
 	}
-	return nil
+	return c.validateBodyLimits()
 }

@@ -882,3 +882,25 @@ A client must not be able to hold a connection open by being slow. Without limit
 - **Behind a reverse proxy**: keep `idle_timeout` longer than the proxy's upstream keep-alive timeout (nginx defaults to 60s). If it is shorter, the proxy can send a request down a connection this server has just closed, and the client sees a `502`.
 - **Graceful shutdown**: on `SIGTERM` or `SIGINT` the listener is closed at once, so no new connection is taken, and requests already being served get up to `shutdown_timeout` to finish, so a token exchange is not cut off half-way. A request that outlasts the time is cut off and the stop reports it. The background workers keep running until the server has stopped. A listener or server failure is logged and ends the process with a non-zero status.
 - **Request bodies are not limited here**: `read_timeout` bounds how long a body may take, not how large it may be. A size limit is separate work.
+
+### 8.7 Request Body Limits
+
+A client must not be able to make the server read, parse and hold as much as it likes. Go's `ParseForm` reads up to 10 MiB per request when nothing says otherwise, and a JSON decoder reads whatever it is given. The body gate (`internal/adapters/in/http/body_limit.go`) is the first middleware of the router, ahead of the tenant lookup and of client authentication, which parses the form of every OAuth request, so nothing reads a body before it is capped.
+
+| Class | Routes | Default | Setting (`http_server.`, env `HTTP_`) |
+| --- | --- | --- | --- |
+| OAuth | `/oauth/token`, `/oauth/par`, `/oauth/introspect`, `/oauth/revoke`, `/oauth/authorize`, the federation callback | 64 KiB | `max_oauth_body_bytes` (`MAX_OAUTH_BODY_BYTES`) |
+| Registration | `/oauth/register` (a JSON document) | 64 KiB | `max_registration_body_bytes` |
+| Forms | `/login`, `/sign-up`, `/logout`, `/`, `/profile/...` | 16 KiB | `max_form_body_bytes` |
+| Admin console | `/admin/...` (lists of URIs, scopes and audiences) | 256 KiB | `max_admin_body_bytes` |
+| Anything else | every route not named above, including one added later | 64 KiB | `max_body_bytes` |
+| Fields | a form body or a query string | 200 fields | `max_form_fields` |
+
+- **Which class a route is in** is decided in one place, `port.ClassOfPath`, by what the route is for. A route that is not named there is limited from its first day and is raised only by saying so.
+- **How a body is capped**: a request that declares a length over its limit is refused at once with `413`, before a byte of it is read. Otherwise the body is wrapped in `http.MaxBytesReader` with the real `ResponseWriter`, so `net/http` closes the connection after the answer and does not read on through the rest of an oversized upload; a chunked body with no declared length is cut off when it reaches the limit, and whoever read it sees the error. The declared length is never trusted to be the real one.
+- **Multipart is refused** (`415`) on every route: no handler parses it, and `ParseMultipartForm` would hold 32 MiB in memory by default.
+- **The number of fields is capped too.** A form of a few kilobytes can hold thousands of one-letter fields, which costs CPU and memory to parse long before the bytes add up, and `net/http` has no limit on their number. The reader counts the `&` separators of an `application/x-www-form-urlencoded` body as it is read, and a query string is counted before anything parses it. An encoded ampersand (`%26`) is not a separator, and a JSON body is never counted, so a registration with a redirect URI that has a query string is not mistaken for a form.
+- **What a refused client is told**: `413` with `{"error":"invalid_request", ...}` on the OAuth and registration endpoints (OAuth has no error code for size), and the error page on the others. The message names no limit and no field. A body that was cut off while it was read is answered the same way by the endpoint that read it, and client authentication does not take it for a form without a `client_id`.
+- **Bounds**: the server refuses to start with a limit under 1 KiB (too small for any form), over 10 MiB (no limit at the scale of one request in memory, and the point at which Go itself stops) or zero, and with a field limit outside 1 to 10000.
+- **Behind a reverse proxy** keep every one of these at or below its own limit (nginx `client_max_body_size` is 1 MiB by default), so the proxy never refuses what this server would have accepted. Header size is separate (section 8.6, `max_header_bytes`).
+- **Not covered**: the size of one field. A single field of 60 KiB fits a 64 KiB form, and the domain limits what it accepts (usernames at 64 characters, email at 255) after it is read.

@@ -51,8 +51,14 @@ func (m *MiddlewareProvider) ClientAuthMiddleware(next http.Handler) http.Handle
 			return
 		}
 
-		// Parse form parameters up front to safely support Form POST evaluation checks
-		_ = r.ParseForm()
+		// Parse form parameters up front to safely support Form POST evaluation checks. A body that the gate cut off while
+		// it was read (a chunked one, with no declared length) is refused as too large and not read on: treating it as a
+		// form with no client_id would answer 400 for the wrong reason. Any other parse error is left to the handler, which
+		// parses the same form again and reports it.
+		if err := r.ParseForm(); err != nil && isBodyTooLarge(err) {
+			m.writeJSONError(w, http.StatusRequestEntityTooLarge, "invalid_request", messageBodyTooLarge)
+			return
+		}
 
 		var clientID, clientSecret string
 		detectedMethod := model.AuthMethodNone

@@ -82,6 +82,7 @@ func main() {
 		log.Fatalf("Rate limit configuration error: %v", err)
 	}
 	handler.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
+	handler.WithBodyLimits(deps.cfg.HTTPServer.BodyLimits())
 	logRateLimitPolicy(ratePolicy, deps.cfg.IdentityServer.RateLimit.Nodes)
 
 	settings := serverSettings(deps.cfg.HTTPServer)

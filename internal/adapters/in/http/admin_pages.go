@@ -126,7 +126,7 @@ func mergeFieldErrors(err error, errs map[string]string) {
 // and PATCH, so a DELETE that carries a typed confirmation would otherwise arrive with an empty form.
 func parseBodyForm(r *http.Request) error {
 	if r.Method == http.MethodDelete && r.Body != nil && strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
-		body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, 1<<20))
+		body, err := io.ReadAll(r.Body) // already capped by the body gate (bodyGate.middleware), before this handler ran
 		if err != nil {
 			return err
 		}

@@ -184,6 +184,8 @@ func goodServer() HTTPServerConfig {
 	return HTTPServerConfig{
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
 		IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 << 10, ShutdownTimeout: 15 * time.Second,
+		MaxBodyBytes: 64 << 10, MaxOAuthBodyBytes: 64 << 10, MaxRegistrationBodyBytes: 64 << 10, MaxFormBodyBytes: 16 << 10,
+		MaxAdminBodyBytes: 256 << 10, MaxFormFields: 200,
 	}
 }
 
@@ -202,6 +204,12 @@ func TestHTTPServer_TheTagsGiveTheDocumentedDefaults(t *testing.T) {
 	assert.Equal(t, 120*time.Second, c.HTTPServer.IdleTimeout)
 	assert.Equal(t, 64<<10, c.HTTPServer.MaxHeaderBytes)
 	assert.Equal(t, 15*time.Second, c.HTTPServer.ShutdownTimeout)
+	assert.Equal(t, int64(64<<10), c.HTTPServer.MaxBodyBytes)
+	assert.Equal(t, int64(64<<10), c.HTTPServer.MaxOAuthBodyBytes)
+	assert.Equal(t, int64(64<<10), c.HTTPServer.MaxRegistrationBodyBytes)
+	assert.Equal(t, int64(16<<10), c.HTTPServer.MaxFormBodyBytes)
+	assert.Equal(t, int64(256<<10), c.HTTPServer.MaxAdminBodyBytes)
+	assert.Equal(t, 200, c.HTTPServer.MaxFormFields)
 	assert.NoError(t, c.HTTPServer.validate(), "and they pass their own checks")
 }
 
@@ -265,4 +273,74 @@ func TestHTTPServer_TheHeaderLimitMustFitARealRequest(t *testing.T) {
 	atLimit := goodServer()
 	atLimit.MaxHeaderBytes = minHeaderBytes
 	assert.NoError(t, atLimit.validate())
+}
+
+// =============================================================================
+// HTTP server: how much a client may send
+// =============================================================================
+
+func TestHTTPServer_BodyLimitsReachTheAdapterPerClass(t *testing.T) {
+	limits := goodServer().BodyLimits()
+
+	assert.Equal(t, int64(64<<10), limits.For(port.BodyClassOAuth))
+	assert.Equal(t, int64(64<<10), limits.For(port.BodyClassRegistration))
+	assert.Equal(t, int64(16<<10), limits.For(port.BodyClassForm))
+	assert.Equal(t, int64(256<<10), limits.For(port.BodyClassAdmin))
+	assert.Equal(t, int64(64<<10), limits.For(port.BodyClassDefault))
+	assert.Equal(t, 200, limits.MaxFormFields)
+}
+
+// Zero is the dangerous value in both directions: to a reader it means nothing may be sent, and an unset limit that is
+// passed on as zero would be read as no limit by code that treats zero that way. Either way it is a mistake to refuse.
+func TestHTTPServer_ABodyLimitThatIsMissingTooSmallOrTooLargeIsRefused(t *testing.T) {
+	fields := map[string]func(c *HTTPServerConfig, v int64){
+		"max_body_bytes":              func(c *HTTPServerConfig, v int64) { c.MaxBodyBytes = v },
+		"max_oauth_body_bytes":        func(c *HTTPServerConfig, v int64) { c.MaxOAuthBodyBytes = v },
+		"max_registration_body_bytes": func(c *HTTPServerConfig, v int64) { c.MaxRegistrationBodyBytes = v },
+		"max_form_body_bytes":         func(c *HTTPServerConfig, v int64) { c.MaxFormBodyBytes = v },
+		"max_admin_body_bytes":        func(c *HTTPServerConfig, v int64) { c.MaxAdminBodyBytes = v },
+	}
+	for name, set := range fields {
+		for label, v := range map[string]int64{"zero": 0, "negative": -1, "under a kilobyte": 1023, "over 10 MiB": 10<<20 + 1} {
+			t.Run(name+"/"+label, func(t *testing.T) {
+				c := goodServer()
+				set(&c, v)
+
+				err := c.validate()
+
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), name)
+			})
+		}
+		t.Run(name+"/the bounds themselves", func(t *testing.T) {
+			for _, v := range []int64{1 << 10, 10 << 20} {
+				c := goodServer()
+				set(&c, v)
+				assert.NoError(t, c.validate(), "%d", v)
+			}
+		})
+	}
+}
+
+func TestHTTPServer_TheFieldLimitMustBePositiveAndReasonable(t *testing.T) {
+	for _, n := range []int{0, -1, 10001} {
+		c := goodServer()
+		c.MaxFormFields = n
+
+		assert.ErrorContains(t, c.validate(), "max_form_fields", "%d", n)
+	}
+	c := goodServer()
+	c.MaxFormFields = 1
+	assert.NoError(t, c.validate())
+}
+
+func TestHTTPServer_TheBodyLimitsCanBeSetFromTheEnvironment(t *testing.T) {
+	t.Setenv("HTTP_MAX_OAUTH_BODY_BYTES", "131072")
+	t.Setenv("HTTP_MAX_FORM_FIELDS", "50")
+	var c Config
+
+	require.NoError(t, cleanenv.ReadEnv(&c))
+
+	assert.Equal(t, int64(131072), c.HTTPServer.MaxOAuthBodyBytes)
+	assert.Equal(t, 50, c.HTTPServer.MaxFormFields)
 }

@@ -37,6 +37,7 @@ type HttpAdapter struct {
 	cryptoPort              port.Crypto
 	router                  chi.Router
 	rates                   *rateGate
+	bodies                  *bodyGate
 	appEnv                  string
 	adminDomain             string
 }
@@ -59,6 +60,13 @@ func (h *HttpAdapter) WithAdminTenantUseCase(uc port.AdminTenantUseCase) *HttpAd
 // separate call, like the other With... methods, so the constructor stays as it is. Call it before Router is used.
 func (h *HttpAdapter) WithRateLimiter(limiter port.RateLimiter, policy port.RateLimitPolicy) *HttpAdapter {
 	h.rates.configure(limiter, policy)
+	return h
+}
+
+// WithBodyLimits sets how large a request body may be, per kind of route. Without it a fresh adapter uses the defaults of
+// the configuration, so no body is ever read without a cap. Call it before Router is used.
+func (h *HttpAdapter) WithBodyLimits(l port.BodyLimits) *HttpAdapter {
+	h.bodies.configure(l)
 	return h
 }
 
@@ -96,10 +104,13 @@ func NewHttpAdapter(
 		cryptoPort:              c,
 		router:                  chi.NewRouter(),
 		rates:                   newRateGate(),
+		bodies:                  newBodyGate(),
 		appEnv:                  appEnv,
 		adminDomain:             adminDomain,
 	}
 
+	// The body limit is first: nothing, not the tenant lookup and not client authentication, reads a body before it is capped.
+	h.router.Use(h.bodies.middleware)
 	h.router.Use(h.cspMiddleware)
 	h.router.Use(h.tenantMiddleware)
 	h.router.Handle(assets.Prefix+"*", assets.Handler())

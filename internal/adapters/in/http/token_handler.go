@@ -41,6 +41,10 @@ func (h *TokenHandler) HandleTokenRequest(w http.ResponseWriter, r *http.Request
 	}
 
 	if err := r.ParseForm(); err != nil {
+		if isBodyTooLarge(err) {
+			h.writeError(w, http.StatusRequestEntityTooLarge, "invalid_request", messageBodyTooLarge)
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, "invalid_request", "malformed form parameters")
 		return
 	}

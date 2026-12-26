@@ -37,6 +37,10 @@ func (h *AuthorizeHandler) Routes(r chi.Router) {
 
 func (h *AuthorizeHandler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
+		if isBodyTooLarge(err) {
+			h.writeWebPlainError(w, http.StatusRequestEntityTooLarge, "invalid_request", messageBodyTooLarge)
+			return
+		}
 		h.writeWebPlainError(w, http.StatusBadRequest, "invalid_request", "malformed form parameters")
 		return
 	}
