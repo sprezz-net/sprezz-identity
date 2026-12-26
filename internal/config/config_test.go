@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -396,4 +397,41 @@ func TestHTTPServer_TheBodyLimitsCanBeSetFromTheEnvironment(t *testing.T) {
 
 	assert.Equal(t, int64(131072), c.HTTPServer.MaxOAuthBodyBytes)
 	assert.Equal(t, 50, c.HTTPServer.MaxFormFields)
+}
+
+// =============================================================================
+// The profile: secure unless a developer says otherwise
+// =============================================================================
+
+func TestProfile_IsProductionWhenNothingSaysOtherwise(t *testing.T) {
+	assert.Equal(t, "production", profileOf("", ""))
+	assert.Equal(t, DefaultProfile, profileOf("", ""))
+}
+
+func TestProfile_TheFlagBeatsTheEnvironmentVariable(t *testing.T) {
+	assert.Equal(t, "local", profileOf("local", "production"))
+	assert.Equal(t, "staging", profileOf("staging", ""))
+}
+
+func TestProfile_TheEnvironmentVariableBeatsTheDefault(t *testing.T) {
+	assert.Equal(t, "local", profileOf("", "local"))
+}
+
+// The struct tag is the second place a default lives; both have to say production, or a file-less start would differ from
+// one that goes through LoadConfig.
+func TestProfile_TheTagAndTheFunctionAgree(t *testing.T) {
+	// The tag is the default only when the variable is not set at all (an empty value counts as set), and a developer's
+	// .env, which make exports to the tests, sets it to local. t.Setenv registers the restore; the unset is for this test.
+	t.Setenv("APP_ENV", "")
+	require.NoError(t, os.Unsetenv("APP_ENV"))
+	var c Config
+	require.NoError(t, cleanenv.ReadEnv(&c))
+
+	assert.Equal(t, DefaultProfile, c.AppEnv)
+}
+
+// Not being local is what switches the protections on, so the default must not be the local profile.
+func TestProfile_TheDefaultTurnsTheProtectionsOn(t *testing.T) {
+	assert.NotEqual(t, localProfile, DefaultProfile)
+	assert.True(t, policyOf(t, RateLimitConfig{}, DefaultProfile).Enabled, "rate limiting is on by default")
 }

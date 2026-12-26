@@ -5,6 +5,7 @@ package portmock
 //go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.Storage -o storage_mock.go
 //go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.AdminStorage -o admin_storage_mock.go
 //go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.AdminApplicationUseCase -o admin_application_usecase_mock.go -n AdminApplicationUseCaseMock
+//go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.ReadinessChecker -o readiness_checker_mock.go -n ReadinessCheckerMock
 //go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.Event -o event_mock.go
 //go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.LogoutNotifier -o logout_notifier_mock.go
 //go:generate go run github.com/gojuno/minimock/v3/cmd/minimock@v3.4.7 -i sprezz-identity/internal/domain/port.TenantUseCase -o tenant_usecase_mock.go -n TenantUseCaseMock

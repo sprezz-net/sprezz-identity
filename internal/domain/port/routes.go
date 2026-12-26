@@ -17,6 +17,10 @@ const (
 	RoutePAR                   = "/oauth/par"
 	RouteFederationCallback    = "/oauth/federation/callback"
 
+	// Probes for the load balancer and the orchestrator. They belong to no tenant and sit outside the host gate.
+	RouteHealth = "/healthz"
+	RouteReady  = "/readyz"
+
 	// Core web application routes
 	RouteRoot      = "/"
 	RouteWebLogin  = "/login"

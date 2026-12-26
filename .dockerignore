@@ -1,0 +1,29 @@
+# Nothing in this list may reach a build: secrets, local binaries, captures and notes.
+.git
+.gitignore
+.github
+.vscode
+.idea
+.DS_Store
+
+# Secrets and local configuration
+.env
+*.env
+*.pem
+*.key
+local.yaml
+
+# Local build output and captures
+/sprezz-identity
+/main
+*.zip
+*.har
+*.out
+*.test
+*.timestamp
+coverage.out
+
+# Notes and documentation that do not belong in an image
+docs
+sonar-project.properties
+README.md

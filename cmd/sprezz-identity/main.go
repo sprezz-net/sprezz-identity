@@ -30,6 +30,7 @@ import (
 
 type dependencies struct {
 	cfg                     *config.Config
+	readiness               port.ReadinessChecker
 	storage                 port.Storage
 	adminStorage            port.AdminStorage
 	crypto                  port.Crypto
@@ -88,6 +89,7 @@ func main() {
 		log.Fatalf("Trusted proxy configuration error: %v", err)
 	}
 	handler.WithTrustedProxies(proxies).WithTransportSecurity(deps.cfg.HTTPServer.HSTSHeader())
+	handler.WithReadiness(deps.readiness)
 	logRateLimitPolicy(ratePolicy, deps.cfg.IdentityServer.RateLimit.Nodes)
 	logProxyTrust(deps.cfg.AppEnv, len(proxies))
 
@@ -269,6 +271,7 @@ func initDependencies(ctx context.Context) *dependencies {
 
 	return &dependencies{
 		cfg:                     cfg,
+		readiness:               storage,
 		storage:                 storage,
 		adminStorage:            storage,
 		crypto:                  cryptoSigner,

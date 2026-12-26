@@ -42,6 +42,7 @@ type HttpAdapter struct {
 	appEnv                  string
 	adminDomain             string
 	hsts                    string
+	readiness               port.ReadinessChecker
 }
 
 // WithAdminUserUseCase wires the use case behind the admin Users pages. It is a separate call so the constructor
@@ -121,7 +122,10 @@ func NewHttpAdapter(
 	}
 
 	h.rates.useProxies(h.proxies)
-	// The body limit is first: nothing, not the tenant lookup and not client authentication, reads a body before it is capped.
+	// The probes are the first thing the router sees, ahead of every middleware: nothing that needs a tenant, a body or a
+	// header may stand between a load balancer and its answer.
+	h.router.Use(h.probes)
+	// The body limit comes next: nothing, not the tenant lookup and not client authentication, reads a body before it is capped.
 	h.bodies.countRefusals(h.rates)
 	h.router.Use(h.bodies.middleware)
 	h.router.Use(h.cspMiddleware)
@@ -180,6 +184,17 @@ func (h *HttpAdapter) registerRoutes() {
 		introspectionHandler.Routes(r) // Handles POST /oauth/introspect
 		revocationHandler.Routes(r)    // Handles POST /oauth/revoke
 		parHandler.Routes(r)           // Handles POST /oauth/par
+	})
+}
+
+// probes answers /healthz and /readyz and lets every other request through.
+func (h *HttpAdapter) probes(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isProbe(r.URL.Path) {
+			h.serveProbe(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

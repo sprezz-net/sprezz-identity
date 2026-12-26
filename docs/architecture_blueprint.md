@@ -56,7 +56,9 @@ sprezz-identity/
 │               ├── db/                 # Auto-Compiled SQLC Strongly Typed Database Structures
 │               ├── migrations/         # Transactional SQL Schema Evolution Control Scripts
 │               └── query/              # Performance-Optimized Indexed Database Statements & Access Paths
-├── Dockerfile                          # Multi-stage scratch minimal container workspace
+├── .github/workflows/ci.yml            # make all against Postgres, and a build of the image (nothing is published)
+├── .dockerignore                       # Keeps secrets, local binaries and notes out of a build
+├── Dockerfile                          # Multi-stage build: Go builder, distroless static non-root runtime
 ├── go.mod                              # Go module specifications
 ├── Makefile                            # Multi-target build and test orchestrations
 └── sqlc.yaml                           # Custom SQL compiler configurations
@@ -980,3 +982,51 @@ http_server:
 ```
 
 The server refuses to start with a proxy entry that is not a network or an address, and with a negative `hsts_max_age`. At startup it logs how many proxies are trusted, and warns when there are none outside `local`.
+
+### 8.10 Build, Image and Continuous Integration
+
+#### 8.10.1 The Image
+
+`Dockerfile` has two stages. The build stage (`golang:1.27-alpine`) downloads the modules first, so that layer is reused until `go.mod` or `go.sum` change, and builds a static binary (`CGO_ENABLED=0`, `-trimpath`, stripped). It runs **no generator**: the sqlc, templ and minimock output and the compiled stylesheet are committed, and CI checks that they are current. The run stage is `gcr.io/distroless/static-debian13:nonroot`: the binary only, no shell and no package manager, running as a user that is not root. The migrations and the web assets are embedded in the binary, so nothing is read from disk at run time.
+
+- **Size**: about 6 MB.
+- **No secrets in the image.** `SPREZZ_MASTER_KEY`, `POSTGRES_PASSWORD` and `DATABASE_URL` are set when the container starts. `.dockerignore` keeps `.env`, `local.yaml`, binaries, captures and notes out of the build context.
+- **The profile is production unless `APP_ENV` says otherwise** (8.10.3), and the image sets no `APP_ENV`.
+- **TLS**: the server listens on `PORT` (default `8080`) and speaks plain `http`. A reverse proxy ends TLS and is configured as section 8.9.1 says.
+- **No `HEALTHCHECK` instruction**: the image has no shell and no `curl`. An orchestrator or load balancer probes `/healthz` and `/readyz` (8.10.2).
+
+```bash
+docker build -t sprezz-identity .
+docker run --rm -p 8080:8080 \
+  -e POSTGRES_HOST=db -e POSTGRES_USER=sprezz -e POSTGRES_PASSWORD=... -e POSTGRES_DB=sprezz \
+  -e SPREZZ_MASTER_KEY=$(openssl rand -hex 32) -e ADMIN_TENANT_DOMAIN=id.example.com \
+  -e HTTP_TRUSTED_PROXIES=10.0.0.0/8 \
+  sprezz-identity
+```
+
+Building behind a corporate proxy: Docker reads the proxy from its own client configuration (`~/.docker/config.json`), not from the shell, and a proxy that intercepts TLS needs its root certificate in Docker's trust. Neither belongs in the Dockerfile, and the image holds no proxy setting.
+
+#### 8.10.2 Probes
+
+`GET /healthz` and `GET /readyz` (`health_handler.go`) belong to no tenant. They are the first thing the router sees, ahead of the body limit, the host gate and every other middleware, so a `Host` that is an address or a service name is answered.
+
+- **`/healthz`** is liveness: the process is serving. It touches nothing, so a database that is down does not make an orchestrator restart a server that would be fine again when the database is back.
+- **`/readyz`** is readiness: the database answers (`port.ReadinessChecker`, implemented by the Postgres adapter with a ping). The check is given two seconds. A server that is not ready is taken out of rotation, not restarted.
+- **They say nothing about the server**: the body is `ok` or `not ready`, with no version, tenant, host or reason, and the answer is never cached and sets no cookie. What is wrong is in the log. Only `GET` and `HEAD` are answered; anything else is `405`.
+- **Exact paths only**: `/healthz/x`, `/HEALTHZ` and `/healthz.json` are ordinary requests and meet the host gate.
+
+#### 8.10.3 Configuration and the Profile
+
+**`APP_ENV` is `production` when nothing says otherwise.** A deployment that forgets to name its environment gets secure cookies with the `__Host-` prefix, rate limiting, HSTS and `https` tenant URLs, and not the relaxed rules of a developer's machine. The profile is taken from `-env`, then `APP_ENV`, then `production`. Developing locally takes `-env=local` or `APP_ENV=local` (in `.env`, which `make run` loads), and loads `local.yaml`.
+
+The variables a container needs: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (or `DATABASE_URL`), `SPREZZ_MASTER_KEY`, `ADMIN_TENANT_DOMAIN`, and `HTTP_TRUSTED_PROXIES` behind a reverse proxy. Everything else has a default.
+
+#### 8.10.4 Continuous Integration
+
+`.github/workflows/ci.yml` runs on pull requests, on pushes to `main` and on request.
+
+- **`make all` against a real Postgres 18** (a service container). `SPREZZ_TEST_DATABASE_URL` is set, so the integration tests run and do not skip. The tools are pinned at the versions the project is developed with (sqlc, templ, tailwindcss, golangci-lint, gotestsum), and the Go version is read from `go.mod`, so the module and the pipeline cannot drift apart.
+- **The tree must be unchanged afterwards.** `make all` rewrites files (`go mod tidy`, `go fmt`, the generators). If it changed anything, the committed code is not what the tools produce and the job fails.
+- **The race detector is on** (`-race` in `make test`).
+- **The image is built** after that, from the same commit, and started against the database: `/healthz` and `/readyz` must answer, and an unknown host must be a `404`.
+- **Nothing is published.** The workflow has read-only permissions (no `packages: write`), never logs in to a registry and gives the image no tag. Publishing is for the first release, and is a separate change: a login step, `packages: write`, and a trigger such as a version tag.

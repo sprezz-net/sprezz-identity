@@ -77,7 +77,7 @@ type RateRuleConfig struct {
 }
 
 type Config struct {
-	AppEnv         string               `yaml:"app_env" env:"APP_ENV" env-default:"local"`
+	AppEnv         string               `yaml:"app_env" env:"APP_ENV" env-default:"production"`
 	Port           string               `yaml:"port" env:"PORT" env-default:"8080"`
 	LogLevel       string               `yaml:"log_level" env:"LOG_LEVEL" env-default:"info"`
 	HTTPServer     HTTPServerConfig     `yaml:"http_server"`
@@ -102,6 +102,22 @@ func (c *Config) GetDSN() string {
 	)
 }
 
+// DefaultProfile is what the server runs as when nothing says otherwise. It is production, so that a deployment which
+// forgets to name its environment gets secure cookies, rate limiting and HSTS, and not the relaxed rules of a developer's
+// machine. Developing locally takes -env=local or APP_ENV=local.
+const DefaultProfile = "production"
+
+// profileOf picks the profile: the flag first, then the environment variable, then DefaultProfile.
+func profileOf(flag, env string) string {
+	switch {
+	case flag != "":
+		return flag
+	case env != "":
+		return env
+	}
+	return DefaultProfile
+}
+
 // LoadConfig parses flags, reads the targeted YAML file, and applies system environment overrides.
 func LoadConfig() (*Config, error) {
 	var cfg Config
@@ -111,14 +127,8 @@ func LoadConfig() (*Config, error) {
 	flag.StringVar(&envFlag, "env", "", "Target environment profile (e.g. local, dev, production)")
 	flag.Parse()
 
-	// 2. Fall back to the APP_ENV environment variable if the CLI flag is blank
-	targetEnv := envFlag
-	if targetEnv == "" {
-		targetEnv = os.Getenv("APP_ENV")
-	}
-	if targetEnv == "" {
-		targetEnv = "local" // Default baseline profile
-	}
+	// 2. Fall back to the APP_ENV environment variable if the CLI flag is blank, and to production if that is blank too
+	targetEnv := profileOf(envFlag, os.Getenv("APP_ENV"))
 
 	// Construct the canonical YAML file path name.
 	yamlPath := fmt.Sprintf("%s.yaml", targetEnv)

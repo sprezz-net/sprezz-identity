@@ -112,7 +112,7 @@ lint:
 test: tidy sqlc-gen templ-gen css-gen mock-gen
 	@echo "=> Running all package test specifications..."
 	@if command -v gotestsum > /dev/null; then \
-		gotestsum --format-hide-empty-pkg -- ./... -count=1 -v race; \
+		gotestsum --format-hide-empty-pkg -- ./... -count=1 -v -race; \
 	else \
 		echo "ERROR: gotestsum is not installed. Run 'brew install gotestsum'."; \
 		exit 1; \

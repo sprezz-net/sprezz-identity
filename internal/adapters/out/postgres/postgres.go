@@ -27,9 +27,21 @@ type PostgresStorage struct {
 }
 
 // Compile-time type assertions to guarantee strict structural compliance.
-var _ port.Storage = (*PostgresStorage)(nil)
+var (
+	_ port.Storage          = (*PostgresStorage)(nil)
+	_ port.ReadinessChecker = (*PostgresStorage)(nil)
+)
 var _ port.CryptoStorage = (*PostgresStorage)(nil)
 var _ port.AdminStorage = (*PostgresStorage)(nil)
+
+// Ready reports whether the database answers. The pool is asked for a connection and pings it, so a database that is down,
+// out of connections or too slow to answer in the time of the context is not ready.
+func (s *PostgresStorage) Ready(ctx context.Context) error {
+	if s.pool == nil {
+		return errors.New("postgres: no connection pool")
+	}
+	return s.pool.Ping(ctx)
+}
 
 func NewPostgresStorage(pool *pgxpool.Pool, appEnv string) *PostgresStorage {
 	return &PostgresStorage{

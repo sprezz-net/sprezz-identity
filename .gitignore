@@ -23,7 +23,10 @@ coverage.out
 # IDEs & System files
 .DS_Store
 .idea/
-.vscode/
+.vscode/*
+!.vscode/launch.json
 
 *.zip
 .clinerules
+docs/private
+sonar-project.properties
