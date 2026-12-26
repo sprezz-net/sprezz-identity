@@ -17,19 +17,19 @@ var errTooManyFields = &http.MaxBytesError{Limit: 0}
 type fieldCountingBody struct {
 	io.ReadCloser
 	fields int
-	max    int
+	limit  int
 }
 
 func (b *fieldCountingBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if b.max > 0 {
+	if b.limit > 0 {
 		for _, c := range p[:n] {
 			if c == '&' {
 				b.fields++
 			}
 		}
 		// n separators make n+1 fields.
-		if b.fields+1 > b.max {
+		if b.fields+1 > b.limit {
 			return n, errTooManyFields
 		}
 	}
@@ -37,7 +37,7 @@ func (b *fieldCountingBody) Read(p []byte) (int, error) {
 }
 
 // forFields gives the reader the field limit of the request it belongs to.
-func (b *fieldCountingBody) forFields(max int) *fieldCountingBody {
-	b.max = max
+func (b *fieldCountingBody) forFields(limit int) *fieldCountingBody {
+	b.limit = limit
 	return b
 }
