@@ -65,6 +65,7 @@ type RateLimitConfig struct {
 	ClientAuthFailure RateRuleConfig `yaml:"client_auth_failure"`
 	SessionStart      RateRuleConfig `yaml:"session_start"`
 	Password          RateRuleConfig `yaml:"password"`
+	Oversized         RateRuleConfig `yaml:"oversized_request"`
 }
 
 // RateRuleConfig is one rule as written in the configuration.

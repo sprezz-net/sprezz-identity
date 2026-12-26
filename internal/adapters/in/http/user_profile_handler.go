@@ -35,6 +35,8 @@ func (h *ProfileHandler) WithRateGate(g *rateGate) *ProfileHandler {
 
 func (h *ProfileHandler) Routes(r chi.Router) {
 	r.Route(port.RouteWebProfile, func(r chi.Router) {
+		// Every change of the profile is made from a page of this site.
+		r.Use(rejectCrossSite)
 		r.Get("/", h.HandleViewDashboard)
 		r.Get(port.RouteWebProfilePassword, h.HandleChangePasswordForm)
 		r.Post(port.RouteWebProfilePassword, h.HandleChangePasswordSubmit)

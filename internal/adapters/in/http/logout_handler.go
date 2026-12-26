@@ -22,9 +22,42 @@ func NewLogoutHandler(auc port.AuthUseCase, suc port.SSOSessionUseCase) *LogoutH
 	}
 }
 
+// Routes mounts the end-session endpoint on GET and POST, which an OP must both accept (RP-Initiated Logout 1.0,
+// section 2). It is not behind rejectCrossSite: an RP may post to it from its own site. What stops another site from
+// signing a user out is the question it asks (see confirmedByUser).
 func (h *LogoutHandler) Routes(r chi.Router) {
-	r.Get(port.RouteLogout, h.HandleLogoutRequest)
-	r.Get(port.RouteWebLogout, h.HandleLogoutRequest)
+	for _, path := range []string{port.RouteLogout, port.RouteWebLogout} {
+		r.Get(path, h.HandleLogoutRequest)
+		r.Post(path, h.HandleLogoutRequest)
+	}
+}
+
+// logoutFields are the parameters of an end-session request that survive the confirmation page.
+var logoutFields = []string{"id_token_hint", "client_id", "post_logout_redirect_uri", "state"}
+
+// confirmedByUser is whether the End-User has already said yes, so that nobody has to be asked. That is the case for the
+// answer given on our own confirmation page, and for a link on one of our own pages (the profile). A request that a page
+// of another site made the browser send is never confirmed, however it is written, and neither is one that does not say
+// where it came from.
+func confirmedByUser(r *http.Request) bool {
+	if !isSameOriginRequest(r) {
+		return false
+	}
+	return r.Method == http.MethodGet || r.PostFormValue("confirm") == "yes"
+}
+
+// renderLogoutConfirmation asks the End-User whether to sign out, and carries the request over to the answer.
+func renderLogoutConfirmation(w http.ResponseWriter, r *http.Request) {
+	fields := make([]public.LogoutField, 0, len(logoutFields))
+	for _, name := range logoutFields {
+		if value := r.FormValue(name); value != "" {
+			fields = append(fields, public.LogoutField{Name: name, Value: value})
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
+	w.WriteHeader(http.StatusOK)
+	_ = public.LogoutConfirm(r.URL.Path, fields).Render(r.Context(), w)
 }
 
 func (h *LogoutHandler) HandleLogoutRequest(w http.ResponseWriter, r *http.Request) {
@@ -45,11 +78,12 @@ func (h *LogoutHandler) HandleLogoutRequest(w http.ResponseWriter, r *http.Reque
 	cmd := port.LogoutRequestCommand{
 		TenantID:              tenantUUID,
 		ActiveSession:         activeSession,
-		IDTokenHint:           r.URL.Query().Get("id_token_hint"),
-		ClientID:              r.URL.Query().Get("client_id"),
-		PostLogoutRedirectURI: r.URL.Query().Get("post_logout_redirect_uri"),
-		State:                 r.URL.Query().Get("state"),
+		IDTokenHint:           r.FormValue("id_token_hint"),
+		ClientID:              r.FormValue("client_id"),
+		PostLogoutRedirectURI: r.FormValue("post_logout_redirect_uri"),
+		State:                 r.FormValue("state"),
 		RequestHost:           r.Host,
+		Confirmed:             confirmedByUser(r),
 	}
 
 	// 5. Fire use-case execution to mark this specific discovered session tracking ID as revoked server-side
@@ -58,6 +92,11 @@ func (h *LogoutHandler) HandleLogoutRequest(w http.ResponseWriter, r *http.Reque
 		w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
 		w.WriteHeader(http.StatusBadRequest)
 		_ = public.Error(err.Error()).Render(r.Context(), w)
+		return
+	}
+
+	if result.ConfirmationRequired {
+		renderLogoutConfirmation(w, r)
 		return
 	}
 
@@ -87,8 +126,10 @@ func (h *LogoutHandler) HandleLogoutRequest(w http.ResponseWriter, r *http.Reque
 		result.PostLogoutRedirectURI = port.RouteWebLogin // Fallback to the login wall if no explicit redirect is provided
 	}
 
-	// 7. Spec Compliance Section 7.1: Handle front-channel iframe web cleanups if apps are bound
-	if len(result.FrontChannelLogoutURIs) > 0 {
+	// 7. Spec Compliance Section 7.1: Handle front-channel iframe web cleanups if apps are bound. The answer to the
+	// confirmation form is a POST, and a browser applies form-action to the redirect that follows a form, which would
+	// refuse a destination on another site: that answer is the page that navigates by script, with or without frames.
+	if len(result.FrontChannelLogoutURIs) > 0 || r.Method == http.MethodPost {
 		w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
 		w.WriteHeader(http.StatusOK)
 

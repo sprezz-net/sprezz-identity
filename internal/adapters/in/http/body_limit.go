@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -24,6 +25,8 @@ const (
 // a fresh server, so no request is ever read without a cap.
 type bodyGate struct {
 	limits port.BodyLimits
+	// rates, when set, counts every request the gate refuses against the address that sent it.
+	rates *rateGate
 }
 
 // defaultBodyLimits are used when nothing configures the gate. They are the defaults of the configuration.
@@ -36,6 +39,10 @@ func defaultBodyLimits() port.BodyLimits {
 func newBodyGate() *bodyGate { return &bodyGate{limits: defaultBodyLimits()} }
 
 func (g *bodyGate) configure(l port.BodyLimits) { g.limits = l }
+
+// countRefusals makes a client that keeps sending what the gate refuses pay for it: past the rule the answer is a 429
+// before the request is looked at, so sending oversized bodies is not free.
+func (g *bodyGate) countRefusals(rates *rateGate) { g.rates = rates }
 
 // middleware caps every request before anything reads it.
 //
@@ -51,6 +58,14 @@ func (g *bodyGate) configure(l port.BodyLimits) { g.limits = l }
 func (g *bodyGate) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		class := port.ClassOfPath(r.URL.Path)
+		if over, wait := g.overRefusalLimit(r); over {
+			if wantsJSON(class) {
+				refuseJSON(w, wait)
+			} else {
+				refusePage(w, r, wait)
+			}
+			return
+		}
 		limit := g.limits.For(class)
 
 		if r.ContentLength > limit {
@@ -78,6 +93,28 @@ func (g *bodyGate) middleware(next http.Handler) http.Handler {
 	})
 }
 
+// oversizedKey is what is counted for a client that sends what the gate refuses.
+func (g *bodyGate) oversizedKey(r *http.Request) string {
+	return keyOf("oversized_request", g.rates.address(r))
+}
+
+// overRefusalLimit asks, without counting, whether the sender has already been refused too often, and if so for how long
+// to wait.
+func (g *bodyGate) overRefusalLimit(r *http.Request) (bool, time.Duration) {
+	if g.rates == nil {
+		return false, 0
+	}
+	ok, wait := g.rates.within(r.Context(), "oversized_request", g.oversizedKey(r), g.rates.rules().Oversized)
+	return !ok, wait
+}
+
+// noteRefusal spends one event of the sender for a request that was refused.
+func (g *bodyGate) noteRefusal(r *http.Request) {
+	if g.rates != nil {
+		g.rates.count(r.Context(), "oversized_request", g.oversizedKey(r), g.rates.rules().Oversized)
+	}
+}
+
 func isURLEncodedForm(r *http.Request) bool {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get(model.HeaderContentType))
 	return err == nil && mediaType == "application/x-www-form-urlencoded"
@@ -101,6 +138,7 @@ func (g *bodyGate) refuseUnsupported(w http.ResponseWriter, r *http.Request, cla
 }
 
 func (g *bodyGate) refuse(w http.ResponseWriter, r *http.Request, class port.BodyClass, status int, message string) {
+	g.noteRefusal(r)
 	w.Header().Set("Connection", "close") // the rest of the body is not read, so the connection is not reused
 	w.Header().Set("Cache-Control", "no-store")
 	if wantsJSON(class) {

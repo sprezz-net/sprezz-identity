@@ -107,7 +107,7 @@ func (w *consoleWorld) adminLogout(t *testing.T, clientID, postLogoutURI string)
 	oauth := NewOAuthService(w.storage, crypto, nil, nil, w.clock, sso, NewOAuthValidatorService(idpService))
 
 	res, err := oauth.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
-		TenantID: w.admin.ID, IDTokenHint: "console-id-token", PostLogoutRedirectURI: postLogoutURI,
+		TenantID: w.admin.ID, IDTokenHint: "console-id-token", PostLogoutRedirectURI: postLogoutURI, Confirmed: true,
 	})
 	require.NoError(t, err)
 	return res.PostLogoutRedirectURI

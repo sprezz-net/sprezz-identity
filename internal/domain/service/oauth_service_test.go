@@ -392,6 +392,7 @@ func TestOAuthService_ProcessLogoutRequest_UnwhitelistedRedirectFallback(t *test
 	cmd := port.LogoutRequestCommand{
 		TenantID:              tenantUUID,
 		ActiveSession:         active,
+		Confirmed:             true,                                  // the End-User said yes: this test is about the redirect and the fan-out
 		PostLogoutRedirectURI: "https://malicious-attacker-site.com", // Dangerous unwhitelisted destination!
 		RequestHost:           "my-tenant.com",
 	}
@@ -460,6 +461,7 @@ func TestOAuthService_ProcessLogoutRequest_JITFrontChannelValidation_DropsMalici
 	cmd := port.LogoutRequestCommand{
 		TenantID:              tenantUUID,
 		ActiveSession:         active,
+		Confirmed:             true, // the End-User said yes: this test is about the redirect and the fan-out
 		PostLogoutRedirectURI: "https://my-tenant.com",
 		RequestHost:           "my-tenant.com",
 	}
@@ -537,6 +539,7 @@ func TestOAuthService_ProcessLogoutRequest_JITBackChannelValidation_DropsMalicio
 	cmd := port.LogoutRequestCommand{
 		TenantID:              tenantUUID,
 		ActiveSession:         active,
+		Confirmed:             true, // the End-User said yes: this test is about the redirect and the fan-out
 		PostLogoutRedirectURI: "https://my-tenant.com",
 		RequestHost:           "my-tenant.com",
 	}
@@ -1018,7 +1021,7 @@ func TestOAuthService_ProcessLogoutRequest_AnExpiredIDTokenHintEndsTheSessionItN
 	f.sso.RevokeSessionMock.Expect(minimock.AnyContext, f.tenantID, sessionID).Return(nil)
 
 	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
-		TenantID: f.tenantID, IDTokenHint: "expired-but-genuine", PostLogoutRedirectURI: "https://console.example.com/admin",
+		TenantID: f.tenantID, IDTokenHint: "expired-but-genuine", PostLogoutRedirectURI: "https://console.example.com/admin", Confirmed: true,
 	})
 
 	require.NoError(t, err)
@@ -1051,7 +1054,7 @@ func TestOAuthService_ProcessLogoutRequest_APostLogoutURIThatIsNotListedIsReplac
 	f.sso.RevokeSessionMock.Return(nil)
 
 	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
-		TenantID: f.tenantID, IDTokenHint: "hint", PostLogoutRedirectURI: "https://evil.example.org/phish",
+		TenantID: f.tenantID, IDTokenHint: "hint", PostLogoutRedirectURI: "https://evil.example.org/phish", Confirmed: true,
 	})
 
 	require.NoError(t, err)

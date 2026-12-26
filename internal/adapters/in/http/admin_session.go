@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -97,27 +96,4 @@ func (h *HttpAdapter) verifyAdminProfile(ctx context.Context, tenantID uuid.UUID
 		state:   adminSessionValid,
 		session: &AdminSession{UserID: profile.ID, PartitionID: partitionID},
 	}, nil
-}
-
-// isCrossSiteStateChange reports whether a state-changing request originates from another site.
-// Browsers send Sec-Fetch-Site on every request; Origin is checked as a fallback for older clients.
-func isCrossSiteStateChange(r *http.Request) bool {
-	switch r.Method {
-	case http.MethodGet, http.MethodHead, http.MethodOptions:
-		return false
-	}
-
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
-		return site != "same-origin" && site != "none"
-	}
-
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return false
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return true
-	}
-	return parsed.Host != r.Host
 }

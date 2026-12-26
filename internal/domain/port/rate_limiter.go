@@ -57,4 +57,7 @@ type RateLimitPolicy struct {
 	SessionStart RateRule
 	// Password limits password changes in the profile, by address.
 	Password RateRule
+	// Oversized limits requests the body gate refuses for their size or kind (a body or query over its limit, a multipart
+	// form), by address. Past it the answer is 429 and not 413.
+	Oversized RateRule
 }

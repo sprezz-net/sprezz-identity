@@ -112,6 +112,11 @@ type LogoutRequestCommand struct {
 	RequestHost           string
 	IDTokenHint           string
 	ClientID              string // optional client_id of the end-session request; names the client when there is no usable hint
+	// Confirmed is whether the End-User has said yes to signing out at the OP (RP-Initiated Logout 1.0, section 2). The
+	// transport sets it only for an answer given on the OP's own confirmation page, or a request that cannot have come
+	// from another site. Without it, a request to end a session that has no verified id_token_hint naming the browser's
+	// current session is only asked about, and nothing is ended.
+	Confirmed bool
 }
 
 type AuthorizeActionType string
@@ -147,6 +152,9 @@ type DynamicRegistrationResult struct {
 
 // LogoutExecutionResult structures the response instructions for the delivery adapter.
 type LogoutExecutionResult struct {
+	// ConfirmationRequired means nothing was done: the End-User has to be asked first, and the request is made again
+	// with Confirmed set when the answer is yes. No other field is set.
+	ConfirmationRequired   bool
 	PostLogoutRedirectURI  string
 	FrontChannelLogoutURIs []string
 	HasCookieIntent        bool

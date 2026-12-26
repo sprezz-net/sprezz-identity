@@ -110,6 +110,7 @@ func NewHttpAdapter(
 	}
 
 	// The body limit is first: nothing, not the tenant lookup and not client authentication, reads a body before it is capped.
+	h.bodies.countRefusals(h.rates)
 	h.router.Use(h.bodies.middleware)
 	h.router.Use(h.cspMiddleware)
 	h.router.Use(h.tenantMiddleware)

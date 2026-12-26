@@ -42,7 +42,7 @@ func (h *LoginHandler) WithRateGate(g *rateGate) *LoginHandler {
 func (h *LoginHandler) Routes(r chi.Router) {
 	r.Get("/", h.HandleLoginRootRedirect)
 	r.With(h.rates.sessionStartGuard()).Get(port.RouteWebLogin, h.HandleLoginRoot)
-	r.Post(port.RouteWebLogin, h.HandleLoginSubmit)
+	r.With(rejectCrossSite).Post(port.RouteWebLogin, h.HandleLoginSubmit)
 }
 
 func (h *LoginHandler) HandleLoginRootRedirect(w http.ResponseWriter, r *http.Request) {

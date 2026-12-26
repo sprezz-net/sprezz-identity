@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
+	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
@@ -559,4 +561,108 @@ func TestBodyGate_ARequestOfNormalSizeDoesReachTheTenantLookup(t *testing.T) {
 	serveThroughGate(adapter.Router(), req)
 
 	assert.Equal(t, 1, lookups)
+}
+
+// -----------------------------------------------------------------------------
+// What the gate refuses is counted against the sender
+// -----------------------------------------------------------------------------
+
+// countingGate is a body gate that counts its refusals, with room for two of them.
+func countingGate(next http.Handler) http.Handler {
+	rates, _ := gateWith(tight())
+	g := newBodyGate()
+	g.configure(tinyBodyLimits())
+	g.countRefusals(rates)
+	return g.middleware(next)
+}
+
+func oversizedFrom(remote string, path string) *http.Request {
+	req := postFormTo(path, "a="+strings.Repeat("x", 500))
+	req.RemoteAddr = remote
+	return req
+}
+
+func TestBodyGate_AClientThatKeepsSendingOversizedBodiesIsLimited(t *testing.T) {
+	h := countingGate(&bodyReader{})
+
+	first := serveThroughGate(h, oversizedFrom("203.0.113.7:1000", port.RouteWebLogin))
+	second := serveThroughGate(h, oversizedFrom("203.0.113.7:1001", port.RouteWebLogin))
+	third := serveThroughGate(h, oversizedFrom("203.0.113.7:1002", port.RouteWebLogin))
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, first.Code)
+	assert.Equal(t, http.StatusRequestEntityTooLarge, second.Code)
+	assert.Equal(t, http.StatusTooManyRequests, third.Code, "past the rule the answer is 429, before the request is looked at")
+	assert.NotEmpty(t, third.Header().Get("Retry-After"))
+}
+
+func TestBodyGate_ApiEndpointsAreRefusedInJSONAndPagesAsPages(t *testing.T) {
+	h := countingGate(&bodyReader{})
+	for range 2 {
+		serveThroughGate(h, oversizedFrom("203.0.113.8:1", port.RouteToken))
+	}
+
+	api := serveThroughGate(h, oversizedFrom("203.0.113.8:2", port.RouteToken))
+	page := serveThroughGate(h, oversizedFrom("203.0.113.8:3", port.RouteWebLogin))
+
+	assert.Equal(t, http.StatusTooManyRequests, api.Code)
+	assert.Equal(t, model.ContentTypeJSON, api.Header().Get(model.HeaderContentType))
+	assert.Equal(t, http.StatusTooManyRequests, page.Code)
+	assert.Equal(t, model.ContentTypeHTML, page.Header().Get(model.HeaderContentType))
+}
+
+// Another address is not held up by it, and a request that is within its limit is never counted.
+func TestBodyGate_OnlyTheSenderOfOversizedBodiesPays(t *testing.T) {
+	h := countingGate(&bodyReader{})
+	for range 3 {
+		serveThroughGate(h, oversizedFrom("203.0.113.9:1", port.RouteWebLogin))
+	}
+
+	other := serveThroughGate(h, oversizedFrom("198.51.100.1:1", port.RouteWebLogin))
+	fine := serveThroughGate(h, func() *http.Request {
+		req := postFormTo(port.RouteWebLogin, "a=b")
+		req.RemoteAddr = "203.0.113.9:2"
+		return req
+	}())
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, other.Code, "another address has its own count")
+	assert.Equal(t, http.StatusTooManyRequests, fine.Code, "a sender past the limit is refused whatever it sends: it is the sender that is limited")
+}
+
+func TestBodyGate_MultipartAndTooManyFieldsAreCountedToo(t *testing.T) {
+	h := countingGate(&bodyReader{})
+	multipart := postFormTo(port.RouteWebLogin, "a=b")
+	multipart.Header.Set(model.HeaderContentType, "multipart/form-data; boundary=x")
+	multipart.RemoteAddr = "203.0.113.10:1"
+	manyFields := httptest.NewRequest(http.MethodGet, port.RouteWebLogin+"?"+strings.Repeat("a=b&", 10)+"z=1", nil)
+	manyFields.RemoteAddr = "203.0.113.10:2"
+
+	serveThroughGate(h, multipart)
+	serveThroughGate(h, manyFields)
+	third := serveThroughGate(h, oversizedFrom("203.0.113.10:3", port.RouteWebLogin))
+
+	assert.Equal(t, http.StatusTooManyRequests, third.Code)
+}
+
+func TestBodyGate_WithoutARateGateNothingIsCounted(t *testing.T) {
+	h := bodyGateFor(tinyBodyLimits(), &bodyReader{})
+	for range 10 {
+		assert.Equal(t, http.StatusRequestEntityTooLarge, serveThroughGate(h, oversizedFrom("203.0.113.11:1", port.RouteWebLogin)).Code)
+	}
+}
+
+// The adapter connects the two gates: a client that keeps sending oversized bodies to the real router is limited. The
+// body gate runs before the tenant lookup, so nothing about a tenant has to be set up for this.
+func TestHttpAdapter_OversizedRequestsAreCountedThroughTheRouter(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, _, _, _, _, _, _, _, _ := setupTestEnv(ctrl)
+	limiterClock := portmock.NewMockClock(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	adapter.WithBodyLimits(tinyBodyLimits()).WithRateLimiter(memory.NewRateLimiter(limiterClock, 0), tight())
+
+	send := func() int {
+		return serveThroughGate(adapter.Router(), oversizedFrom("203.0.113.20:1", port.RouteWebLogin)).Code
+	}
+
+	assert.Equal(t, http.StatusRequestEntityTooLarge, send())
+	assert.Equal(t, http.StatusRequestEntityTooLarge, send())
+	assert.Equal(t, http.StatusTooManyRequests, send(), "the third is refused for the sender's history, not for its size")
 }

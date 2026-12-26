@@ -34,7 +34,7 @@ func (h *SignupHandler) WithRateGate(g *rateGate) *SignupHandler {
 
 func (h *SignupHandler) Routes(r chi.Router) {
 	r.With(h.rates.sessionStartGuard()).Get(port.RouteWebSignUp, h.HandleSignUpForm)
-	r.Post(port.RouteWebSignUp, h.HandleSignUpSubmit)
+	r.With(rejectCrossSite).Post(port.RouteWebSignUp, h.HandleSignUpSubmit)
 }
 
 func (h *SignupHandler) HandleSignUpForm(w http.ResponseWriter, r *http.Request) {

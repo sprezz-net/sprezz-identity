@@ -40,7 +40,7 @@ func (f *logoutFixture) logoutAs(t *testing.T, audience any, cmd port.LogoutRequ
 	}
 	f.crypto.VerifyLogoutHintMock.Return(claims, nil)
 	f.sso.RevokeSessionMock.Optional().Return(nil)
-	cmd.TenantID, cmd.IDTokenHint = f.tenantID, "hint"
+	cmd.TenantID, cmd.IDTokenHint, cmd.Confirmed = f.tenantID, "hint", true // the End-User said yes: these tests are about where the browser goes
 	res, err := f.svc.ProcessLogoutRequest(context.Background(), cmd)
 	require.NoError(t, err)
 	return res
@@ -212,7 +212,7 @@ func TestAdminTenantSignOut_ReturnsTheBrowserToTheConsoleItSignedOutOf(t *testin
 
 	consoleURI := "https://" + adminHost + port.RouteAdmin
 	res, err := svc.ProcessLogoutRequest(ctx, port.LogoutRequestCommand{
-		TenantID: adminTenant.ID, IDTokenHint: "console-id-token", PostLogoutRedirectURI: consoleURI,
+		TenantID: adminTenant.ID, IDTokenHint: "console-id-token", PostLogoutRedirectURI: consoleURI, Confirmed: true,
 	})
 
 	require.NoError(t, err)
@@ -245,7 +245,7 @@ func TestAdminTenantSignOut_AnUnlistedPostLogoutURIFallsBackToTheConsole(t *test
 	svc := NewOAuthService(storage, crypto, nil, nil, clock, sso, NewOAuthValidatorService(idpService))
 
 	res, err := svc.ProcessLogoutRequest(ctx, port.LogoutRequestCommand{
-		TenantID: adminTenant.ID, IDTokenHint: "hint", PostLogoutRedirectURI: "https://evil.example.org/phish",
+		TenantID: adminTenant.ID, IDTokenHint: "hint", PostLogoutRedirectURI: "https://evil.example.org/phish", Confirmed: true,
 	})
 
 	require.NoError(t, err)
@@ -294,4 +294,76 @@ func TestConsoleSignOut_TheAdministrativeConsoleStillReturnsToItself(t *testing.
 	landed := w.adminLogout(t, "admin_ui", "https://admin.example.com/admin")
 
 	assert.Equal(t, "https://admin.example.com/admin", landed)
+}
+
+// RP-Initiated Logout 1.0, section 2: the OP MUST ask the End-User when no id_token_hint was provided, or when the one
+// supplied does not belong to the current OP session. These tests use a strict session mock, so a session that is
+// revoked without the question having been answered fails them.
+
+func (f *logoutFixture) askedFor(t *testing.T, cmd port.LogoutRequestCommand) *port.LogoutExecutionResult {
+	t.Helper()
+	cmd.TenantID = f.tenantID
+	res, err := f.svc.ProcessLogoutRequest(context.Background(), cmd)
+	require.NoError(t, err)
+	return res
+}
+
+func TestLogoutConfirmation_ARequestWithoutAHintIsAskedAboutAndEndsNothing(t *testing.T) {
+	f := newPartnerFixture(t)
+
+	res := f.askedFor(t, port.LogoutRequestCommand{ActiveSession: testSession(f.tenantID, 0), ClientID: "shop", PostLogoutRedirectURI: shopURI})
+
+	assert.True(t, res.ConfirmationRequired)
+	assert.Empty(t, res.PostLogoutRedirectURI, "nothing is decided before the answer")
+	assert.Empty(t, res.CookieName, "and no cookie is cleared")
+}
+
+func TestLogoutConfirmation_AHintThatFailsVerificationIsNoHint(t *testing.T) {
+	f := newPartnerFixture(t)
+	f.crypto.VerifyLogoutHintMock.Return(nil, errors.New("signature invalid"))
+
+	res := f.askedFor(t, port.LogoutRequestCommand{ActiveSession: testSession(f.tenantID, 0), IDTokenHint: "forged"})
+
+	assert.True(t, res.ConfirmationRequired)
+}
+
+func TestLogoutConfirmation_AHintForAnotherSessionIsAskedAbout(t *testing.T) {
+	f := newPartnerFixture(t)
+	f.crypto.VerifyLogoutHintMock.Return(map[string]any{"sid": uuid.NewString(), "sub": uuid.NewString(), "aud": "shop"}, nil)
+
+	res := f.askedFor(t, port.LogoutRequestCommand{ActiveSession: testSession(f.tenantID, 0), IDTokenHint: "genuine-but-not-this-browsers"})
+
+	assert.True(t, res.ConfirmationRequired, "a genuine token of somebody else's session does not let anyone end this one")
+}
+
+func TestLogoutConfirmation_AHintForTheSessionOfTheBrowserSignsOutAtOnce(t *testing.T) {
+	f := newPartnerFixture(t)
+	active := testSession(f.tenantID, 0)
+	f.crypto.VerifyLogoutHintMock.Return(map[string]any{"sid": active.ID.String(), "sub": active.UserProfileID.String(), "aud": "shop"}, nil)
+	f.sso.RevokeSessionMock.Expect(minimock.AnyContext, f.tenantID, active.ID).Return(nil)
+
+	res := f.askedFor(t, port.LogoutRequestCommand{ActiveSession: active, IDTokenHint: "hint", PostLogoutRedirectURI: shopURI})
+
+	assert.False(t, res.ConfirmationRequired)
+	assert.Equal(t, shopURI, res.PostLogoutRedirectURI)
+}
+
+func TestLogoutConfirmation_AnAnswerOfYesEndsTheSessionWithoutAHint(t *testing.T) {
+	f := newPartnerFixture(t)
+	active := testSession(f.tenantID, 0)
+	f.sso.RevokeSessionMock.Expect(minimock.AnyContext, f.tenantID, active.ID).Return(nil)
+
+	res := f.askedFor(t, port.LogoutRequestCommand{ActiveSession: active, Confirmed: true})
+
+	assert.False(t, res.ConfirmationRequired)
+	assert.Equal(t, "spz_session_default", res.CookieName)
+}
+
+func TestLogoutConfirmation_WithNoSessionThereIsNothingToAskAbout(t *testing.T) {
+	f := newPartnerFixture(t)
+
+	res := f.askedFor(t, port.LogoutRequestCommand{ClientID: "shop", PostLogoutRedirectURI: shopURI})
+
+	assert.False(t, res.ConfirmationRequired, "nobody is signed in: the browser is only sent on, as before")
+	assert.Equal(t, shopURI, res.PostLogoutRedirectURI)
 }

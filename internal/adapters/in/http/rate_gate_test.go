@@ -25,7 +25,7 @@ func tight(proxies ...string) port.RateLimitPolicy {
 	two := port.RateRule{Requests: 2, Window: time.Hour}
 	p := port.RateLimitPolicy{
 		Enabled: true, Login: two, LoginAccount: two, Signup: two, Register: two,
-		ClientAuthFailure: two, SessionStart: two, Password: two,
+		ClientAuthFailure: two, SessionStart: two, Password: two, Oversized: two,
 	}
 	for _, c := range proxies {
 		p.TrustedProxies = append(p.TrustedProxies, netip.MustParsePrefix(c))

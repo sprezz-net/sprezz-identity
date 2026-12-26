@@ -20,7 +20,7 @@ const localProfile = "local"
 //     of the account is what stops guessing one account. By address and account it is tight.
 //   - Failed client authentication is limited, successful is not, so a busy client is never slowed by its own traffic.
 var defaultRateRules = struct {
-	Login, LoginAccount, Signup, Register, ClientAuthFailure, SessionStart, Password port.RateRule
+	Login, LoginAccount, Signup, Register, ClientAuthFailure, SessionStart, Password, Oversized port.RateRule
 }{
 	Login:             port.RateRule{Requests: 30, Window: 5 * time.Minute},
 	LoginAccount:      port.RateRule{Requests: 10, Window: 15 * time.Minute},
@@ -29,6 +29,7 @@ var defaultRateRules = struct {
 	ClientAuthFailure: port.RateRule{Requests: 20, Window: 5 * time.Minute},
 	SessionStart:      port.RateRule{Requests: 60, Window: 5 * time.Minute},
 	Password:          port.RateRule{Requests: 10, Window: 15 * time.Minute},
+	Oversized:         port.RateRule{Requests: 20, Window: 5 * time.Minute},
 }
 
 // validate refuses what cannot work: a node count below one, a proxy that is not a network, a rule with a part missing.
@@ -44,6 +45,7 @@ func (c RateLimitConfig) validate() error {
 	rules := map[string]RateRuleConfig{
 		"login": c.Login, "login_account": c.LoginAccount, "signup": c.Signup, "register": c.Register,
 		"client_auth_failure": c.ClientAuthFailure, "session_start": c.SessionStart, "password": c.Password,
+		"oversized_request": c.Oversized,
 	}
 	for name, r := range rules {
 		if err := r.validate(name); err != nil {
@@ -115,6 +117,7 @@ func (c RateLimitConfig) Policy(appEnv string) (port.RateLimitPolicy, error) {
 		ClientAuthFailure: rule(c.ClientAuthFailure, defaultRateRules.ClientAuthFailure),
 		SessionStart:      rule(c.SessionStart, defaultRateRules.SessionStart),
 		Password:          rule(c.Password, defaultRateRules.Password),
+		Oversized:         rule(c.Oversized, defaultRateRules.Oversized),
 	}, nil
 }
 

@@ -1052,6 +1052,9 @@ type logoutTarget struct {
 	partitionID int64
 	// audiences are the clients the verified id_token_hint was issued to; empty when there is no usable hint.
 	audiences []string
+	// hintOwnsSession is whether a verified id_token_hint names the very session the browser presented. Only then is
+	// the request known to come from the signed-in user's own session, and not from whoever holds a token.
+	hintOwnsSession bool
 }
 
 // resolveLogoutTarget picks the session to end. A verified id_token_hint wins over the cookie session; its sid is
@@ -1081,12 +1084,21 @@ func (s *OAuthService) resolveLogoutTarget(cmd port.LogoutRequestCommand) logout
 	if sid == "" || sub == "" {
 		return target
 	}
+	target.hintOwnsSession = cmd.ActiveSession != nil && cmd.ActiveSession.ID.String() == sid
 	if target.sessionID != sid {
 		target.partitionID = 0 // the hint does not say which partition; the default cookie is cleared
 	}
 	target.sessionID = sid
 	target.subjectID = sub
 	return target
+}
+
+// logoutNeedsAnswer is whether the End-User has to be asked before a session is ended (RP-Initiated Logout 1.0,
+// section 2: the OP MUST ask when no id_token_hint was provided, or when the one supplied does not belong to the current
+// OP session). A hint that fails verification is no hint, and a hint that names some other session is not the session of
+// this browser. When there is no session to end there is nothing to ask about: the request only sends the browser on.
+func logoutNeedsAnswer(cmd port.LogoutRequestCommand, target logoutTarget) bool {
+	return !cmd.Confirmed && target.sessionID != "" && !target.hintOwnsSession
 }
 
 // claimAudiences reads the aud claim of a verified token, which is a string or a list of strings.
@@ -1157,6 +1169,9 @@ func (s *OAuthService) ProcessLogoutRequest(ctx context.Context, cmd port.Logout
 
 	// 1. Establish which session to end: the verified id_token_hint takes priority over the cookie session.
 	target := s.resolveLogoutTarget(cmd)
+	if logoutNeedsAnswer(cmd, target) {
+		return &port.LogoutExecutionResult{ConfirmationRequired: true}, nil
+	}
 	partitionID := target.partitionID
 	subjectID := target.subjectID
 	targetSessionID := target.sessionID
