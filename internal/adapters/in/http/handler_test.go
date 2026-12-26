@@ -2,7 +2,6 @@ package http
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -136,35 +135,6 @@ func TestHttpAdapter_CSPNonce(t *testing.T) {
 	expectedScriptTag1 := `nonce="` + nonce1 + `"`
 	if !strings.Contains(body1, expectedScriptTag1) {
 		t.Fatalf("expected body to contain %q, but got:\n%s", expectedScriptTag1, body1)
-	}
-}
-
-func TestHttpAdapter_Tenant_Middleware_Failure(t *testing.T) {
-	ctrl := minimock.NewController(t)
-	storage := portmock.NewStorageMock(ctrl)
-	auth := portmock.NewAuthUseCaseMock(ctrl)
-	crypto := portmock.NewCryptoMock(ctrl)
-
-	tuc := portmock.NewTenantUseCaseMock(ctrl)
-	fuc := portmock.NewFederatedLoginUseCaseMock(ctrl)
-	suc := portmock.NewSSOSessionUseCaseMock(ctrl)
-	upuc := portmock.NewUserProfileUseCaseMock(ctrl)
-	uruc := portmock.NewUserRegistrationUseCaseMock(ctrl)
-
-	tuc.ResolveTenantContextMock.Set(func(ctx context.Context, host string) (*model.Tenant, error) {
-		return nil, errors.New("unbootstrapped tenant")
-	})
-
-	adapter := NewHttpAdapter(tuc, auth, fuc, nil, suc, upuc, uruc, portmock.NewLocalAuthUseCaseMock(ctrl), nil, nil, nil, storage, crypto, "unittest", "admin-domain.com")
-
-	req := httptest.NewRequest(http.MethodGet, "/.well-known/openid-configuration", nil)
-	req.Host = "unknown.com"
-	rec := httptest.NewRecorder()
-
-	adapter.Router().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected status 400, got %d. Body: %s", rec.Code, rec.Body.String())
 	}
 }
 

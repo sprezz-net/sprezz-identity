@@ -5,9 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"sprezz-identity/internal/domain/model"
@@ -37,9 +37,11 @@ type HttpAdapter struct {
 	cryptoPort              port.Crypto
 	router                  chi.Router
 	rates                   *rateGate
+	proxies                 *proxyTrust
 	bodies                  *bodyGate
 	appEnv                  string
 	adminDomain             string
+	hsts                    string
 }
 
 // WithAdminUserUseCase wires the use case behind the admin Users pages. It is a separate call so the constructor
@@ -60,6 +62,14 @@ func (h *HttpAdapter) WithAdminTenantUseCase(uc port.AdminTenantUseCase) *HttpAd
 // separate call, like the other With... methods, so the constructor stays as it is. Call it before Router is used.
 func (h *HttpAdapter) WithRateLimiter(limiter port.RateLimiter, policy port.RateLimitPolicy) *HttpAdapter {
 	h.rates.configure(limiter, policy)
+	return h
+}
+
+// WithTrustedProxies says which reverse proxies stand in front of the server, as networks. What a proxy says about a
+// request (the address of the client, the scheme it used) is believed only when the connection comes from one of them;
+// with none, every header of that kind is ignored. Call it before Router is used.
+func (h *HttpAdapter) WithTrustedProxies(networks []netip.Prefix) *HttpAdapter {
+	h.proxies.set(networks)
 	return h
 }
 
@@ -104,16 +114,19 @@ func NewHttpAdapter(
 		cryptoPort:              c,
 		router:                  chi.NewRouter(),
 		rates:                   newRateGate(),
+		proxies:                 newProxyTrust(),
 		bodies:                  newBodyGate(),
 		appEnv:                  appEnv,
 		adminDomain:             adminDomain,
 	}
 
+	h.rates.useProxies(h.proxies)
 	// The body limit is first: nothing, not the tenant lookup and not client authentication, reads a body before it is capped.
 	h.bodies.countRefusals(h.rates)
 	h.router.Use(h.bodies.middleware)
 	h.router.Use(h.cspMiddleware)
 	h.router.Use(h.tenantMiddleware)
+	h.router.Use(h.secureTransport)
 	h.router.Handle(assets.Prefix+"*", assets.Handler())
 	h.registerRoutes()
 	return h
@@ -179,13 +192,8 @@ func (h *HttpAdapter) tenantMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		tenant, err := h.resolveTenant(r.Context(), r.Host)
-		if errors.Is(err, port.ErrTenantInactive) {
-			h.respondTenantInactive(w, r)
-			return
-		}
-		if err != nil {
-			h.respondJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		tenant, ok := h.tenantOfRequest(w, r)
+		if !ok {
 			return
 		}
 		ctx := context.WithValue(r.Context(), TenantContextKey, tenant)
@@ -222,6 +230,7 @@ func (h *HttpAdapter) cspMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Content-Security-Policy", csp)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		h.strictTransport(w)
 
 		ctx := templ.WithNonce(r.Context(), nonce)
 		next.ServeHTTP(w, r.WithContext(ctx))

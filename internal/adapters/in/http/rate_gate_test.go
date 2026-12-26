@@ -21,15 +21,22 @@ import (
 // =============================================================================
 
 // tight is a policy with room for two of everything, so a test reaches the limit quickly.
-func tight(proxies ...string) port.RateLimitPolicy {
+func tight() port.RateLimitPolicy {
 	two := port.RateRule{Requests: 2, Window: time.Hour}
-	p := port.RateLimitPolicy{
+	return port.RateLimitPolicy{
 		Enabled: true, Login: two, LoginAccount: two, Signup: two, Register: two,
-		ClientAuthFailure: two, SessionStart: two, Password: two, Oversized: two,
+		ClientAuthFailure: two, SessionStart: two, Password: two, Oversized: two, UnknownHost: two,
 	}
-	for _, c := range proxies {
-		p.TrustedProxies = append(p.TrustedProxies, netip.MustParsePrefix(c))
+}
+
+// trusting is a set of trusted proxies, from networks written as text.
+func trusting(cidrs ...string) *proxyTrust {
+	p := newProxyTrust()
+	networks := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		networks = append(networks, netip.MustParsePrefix(c))
 	}
+	p.set(networks)
 	return p
 }
 

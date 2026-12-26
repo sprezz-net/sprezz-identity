@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strings"
@@ -430,7 +431,12 @@ func normalizeForm(body string) string {
 
 // limitLogins switches limiting on for the fixture, with room for two submissions of each kind.
 func (f *loginFixture) limitLogins(proxies ...string) {
-	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight(proxies...))
+	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+	networks := make([]netip.Prefix, 0, len(proxies))
+	for _, c := range proxies {
+		networks = append(networks, netip.MustParsePrefix(c))
+	}
+	f.adapter.WithTrustedProxies(networks)
 }
 
 func (f *loginFixture) postAs(remote, xff, user string) *httptest.ResponseRecorder {

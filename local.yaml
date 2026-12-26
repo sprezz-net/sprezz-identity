@@ -14,16 +14,18 @@ database:
 identity_server:
   admin_tenant_domain: "localhost:8100"
 
-  # Rate limiting is off in the local profile unless enabled here. Behind a reverse proxy, list its address so clients
-  # are counted apart; with several nodes set nodes to their number. See docs/architecture_blueprint.md section 8.5.
+  # Rate limiting is off in the local profile unless enabled here. With several nodes set nodes to their number.
+  # See docs/architecture_blueprint.md section 8.5. (The trusted proxies are under http_server, section 8.9.)
   # rate_limit:
   #   enabled: true
   #   nodes: 1
-  #   trusted_proxies: ["10.0.0.0/8"]
 
 # Limits on how long a client may take and how much it may send (docs/architecture_blueprint.md section 8.6). These are
 # the defaults; keep idle_timeout longer than the upstream keep-alive timeout of a reverse proxy in front of the server.
 # http_server:
+#   trusted_proxies: ["10.0.0.0/8"]     # the reverse proxies in front of the server; none by default (section 8.9)
+#   hsts_max_age: 8760h                 # Strict-Transport-Security outside local; 0 switches it off
+#   hsts_include_subdomains: false
 #   max_oauth_body_bytes: 65536         # token, PAR, introspect, revoke, authorize
 #   max_registration_body_bytes: 65536  # dynamic client registration (JSON)
 #   max_form_body_bytes: 16384          # sign in, sign up, profile

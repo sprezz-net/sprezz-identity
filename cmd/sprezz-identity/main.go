@@ -83,7 +83,13 @@ func main() {
 	}
 	handler.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
 	handler.WithBodyLimits(deps.cfg.HTTPServer.BodyLimits())
+	proxies, err := deps.cfg.HTTPServer.ProxyNetworks()
+	if err != nil {
+		log.Fatalf("Trusted proxy configuration error: %v", err)
+	}
+	handler.WithTrustedProxies(proxies).WithTransportSecurity(deps.cfg.HTTPServer.HSTSHeader())
 	logRateLimitPolicy(ratePolicy, deps.cfg.IdentityServer.RateLimit.Nodes)
+	logProxyTrust(deps.cfg.AppEnv, len(proxies))
 
 	settings := serverSettings(deps.cfg.HTTPServer)
 	server := httpadapter.NewServer(":"+deps.cfg.Port, handler.Router(), settings)
@@ -342,8 +348,15 @@ func logRateLimitPolicy(p port.RateLimitPolicy, nodes int) {
 		log.Println("Rate limiting is off.")
 		return
 	}
-	log.Printf("Rate limiting is on: %d node(s), %d trusted prox(ies).", nodes, len(p.TrustedProxies))
-	if len(p.TrustedProxies) == 0 {
-		log.Println("Rate limiting counts the address of the connection. Behind a reverse proxy that is the proxy's address: set identity_server.rate_limit.trusted_proxies so clients are counted apart.")
+	log.Printf("Rate limiting is on: %d node(s).", nodes)
+}
+
+// logProxyTrust says at startup whether any reverse proxy is trusted. Without one the server cannot tell the address of a
+// client behind a proxy from the address of the proxy, and cannot tell that a request came in over plain http, so the
+// limits count everybody together and the https backstop does nothing.
+func logProxyTrust(appEnv string, proxies int) {
+	log.Printf("%d trusted prox(ies).", proxies)
+	if proxies == 0 && appEnv != "local" {
+		log.Println("No reverse proxy is trusted: the address of the connection is used for the limits, and X-Forwarded-For and X-Forwarded-Proto are ignored. Behind a reverse proxy that address is the proxy's: set http_server.trusted_proxies.")
 	}
 }

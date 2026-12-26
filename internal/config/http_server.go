@@ -2,6 +2,9 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
 	"time"
 
 	"sprezz-identity/internal/domain/port"
@@ -48,6 +51,19 @@ type HTTPServerConfig struct {
 	MaxAdminBodyBytes int64 `yaml:"max_admin_body_bytes" env:"HTTP_MAX_ADMIN_BODY_BYTES" env-default:"262144"`
 	// MaxFormFields is how many fields a form or a query string may have.
 	MaxFormFields int `yaml:"max_form_fields" env:"HTTP_MAX_FORM_FIELDS" env-default:"200"`
+
+	// TrustedProxies are the networks or addresses of the reverse proxies in front of the server (for example
+	// "10.0.0.0/8"). What a proxy says about a request, the address of the client in X-Forwarded-For and the scheme in
+	// X-Forwarded-Proto, is believed only when the connection comes from one of them. Empty means nobody is trusted: the
+	// address of the connection is used and both headers are ignored.
+	TrustedProxies []string `yaml:"trusted_proxies" env:"HTTP_TRUSTED_PROXIES" env-separator:","`
+	// HSTSMaxAge is how long a browser is told to use https only for this host (Strict-Transport-Security), outside the
+	// local profile. Zero switches the header off. A browser keeps the rule for that long, so turn TLS off on a domain only
+	// after it has run out.
+	HSTSMaxAge time.Duration `yaml:"hsts_max_age" env:"HTTP_HSTS_MAX_AGE" env-default:"8760h"`
+	// HSTSIncludeSubdomains extends the rule to every subdomain. It is off, because tenant domains can share a parent
+	// domain with hosts that are not served by this server, and a host that only speaks http would be locked out.
+	HSTSIncludeSubdomains bool `yaml:"hsts_include_subdomains" env:"HTTP_HSTS_INCLUDE_SUBDOMAINS"`
 }
 
 // Body limits that are refused as too large: a limit above this is no limit at the scale of one request in memory, which
@@ -86,6 +102,48 @@ func (c HTTPServerConfig) validateBodyLimits() error {
 	return nil
 }
 
+// ProxyNetworks parses the trusted proxies. A network ("10.0.0.0/8") or a single address is accepted, IPv4 or IPv6, and an
+// entry that is neither is an error, so a typo cannot silently trust nobody.
+func (c HTTPServerConfig) ProxyNetworks() ([]netip.Prefix, error) {
+	networks := make([]netip.Prefix, 0, len(c.TrustedProxies))
+	for _, raw := range c.TrustedProxies {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		n, err := parseProxy(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid configuration: http_server.trusted_proxies entry %q: %w", raw, err)
+		}
+		networks = append(networks, n.Masked())
+	}
+	return networks, nil
+}
+
+// parseProxy reads a network ("10.0.0.0/8") or a single address ("10.0.0.5"), IPv4 or IPv6.
+func parseProxy(s string) (netip.Prefix, error) {
+	s = strings.TrimSpace(s)
+	if strings.Contains(s, "/") {
+		return netip.ParsePrefix(s)
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
+// HSTSHeader is the value of the Strict-Transport-Security header, or an empty string when there is none.
+func (c HTTPServerConfig) HSTSHeader() string {
+	if c.HSTSMaxAge <= 0 {
+		return ""
+	}
+	value := "max-age=" + strconv.FormatInt(int64(c.HSTSMaxAge/time.Second), 10)
+	if c.HSTSIncludeSubdomains {
+		value += "; includeSubDomains"
+	}
+	return value
+}
+
 // validate refuses a setting that would leave the server open to a slow client or that cannot work.
 func (c HTTPServerConfig) validate() error {
 	durations := []struct {
@@ -113,6 +171,12 @@ func (c HTTPServerConfig) validate() error {
 	}
 	if c.ReadTimeout > c.WriteTimeout {
 		return fmt.Errorf("invalid configuration: http_server.read_timeout (%s) must not exceed write_timeout (%s)", c.ReadTimeout, c.WriteTimeout)
+	}
+	if _, err := c.ProxyNetworks(); err != nil {
+		return err
+	}
+	if c.HSTSMaxAge < 0 {
+		return fmt.Errorf("invalid configuration: http_server.hsts_max_age (%s) must not be negative; zero switches the header off", c.HSTSMaxAge)
 	}
 	return c.validateBodyLimits()
 }

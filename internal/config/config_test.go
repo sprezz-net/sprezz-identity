@@ -142,30 +142,83 @@ func TestRateLimit_ARuleNeverDropsBelowOneRequest(t *testing.T) {
 	assert.Equal(t, 1, p.Login.Burst)
 }
 
-func TestRateLimit_TrustedProxiesAreNetworksOrAddresses(t *testing.T) {
-	p := policyOf(t, RateLimitConfig{TrustedProxies: []string{"10.0.0.0/8", "192.168.1.5", "fd00::/8", "2001:db8::1", " 172.16.0.0/12 "}}, "production")
+// The proxies a reverse proxy is believed from live under http_server, because what it says is believed for more than the
+// address of a client.
+func TestHTTPServer_TrustedProxiesAreNetworksOrAddresses(t *testing.T) {
+	c := goodServer()
+	c.TrustedProxies = []string{"10.0.0.0/8", "192.168.1.5", "fd00::/8", "2001:db8::1", " 172.16.0.0/12 ", "", "10.1.2.3/8"}
 
-	got := make([]string, 0, len(p.TrustedProxies))
-	for _, prefix := range p.TrustedProxies {
-		got = append(got, prefix.String())
+	networks, err := c.ProxyNetworks()
+
+	require.NoError(t, err)
+	got := make([]string, 0, len(networks))
+	for _, n := range networks {
+		got = append(got, n.String())
 	}
-	assert.Equal(t, []string{"10.0.0.0/8", "192.168.1.5/32", "fd00::/8", "2001:db8::1/128", "172.16.0.0/12"}, got)
+	assert.Equal(t, []string{"10.0.0.0/8", "192.168.1.5/32", "fd00::/8", "2001:db8::1/128", "172.16.0.0/12", "10.0.0.0/8"}, got,
+		"a blank entry is skipped and a network is written by its first address")
 }
 
-// By default no proxy is trusted, so the forwarding header of a request is never believed.
-func TestRateLimit_NoProxyIsTrustedByDefault(t *testing.T) {
-	assert.Empty(t, policyOf(t, RateLimitConfig{}, "production").TrustedProxies)
+// By default no proxy is trusted, so the forwarding headers of a request are never believed.
+func TestHTTPServer_NoProxyIsTrustedByDefault(t *testing.T) {
+	networks, err := goodServer().ProxyNetworks()
+
+	require.NoError(t, err)
+	assert.Empty(t, networks)
+}
+
+func TestHTTPServer_AProxyThatIsNotANetworkIsRefused(t *testing.T) {
+	for name, entry := range map[string]string{"not an address": "not-an-ip", "a bad mask": "10.0.0.0/99", "a host name": "proxy.example.com", "a list in one entry": "10.0.0.1 10.0.0.2"} {
+		t.Run(name, func(t *testing.T) {
+			c := goodServer()
+			c.TrustedProxies = []string{entry}
+
+			err := c.validate()
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "trusted_proxies")
+		})
+	}
+}
+
+// A config that still has the proxies under rate_limit fails at startup and says where they went, so that nobody runs
+// without proxies they believe they set.
+func TestRateLimit_TheOldProxyKeyIsRefusedAndSaysWhereItWent(t *testing.T) {
+	_, err := RateLimitConfig{Nodes: 1, TrustedProxies: []string{"10.0.0.0/8"}}.Policy("production")
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "http_server.trusted_proxies")
+	assert.Contains(t, err.Error(), "HTTP_TRUSTED_PROXIES")
+	assert.Contains(t, err.Error(), "rate_limit.trusted_proxies")
+}
+
+func TestRateLimit_TheOldProxyKeyIsRefusedByTheStartupCheckToo(t *testing.T) {
+	require.Error(t, RateLimitConfig{Nodes: 1, TrustedProxies: []string{"10.0.0.0/8"}}.validate())
+	require.NoError(t, RateLimitConfig{Nodes: 1}.validate())
+}
+
+func TestHTTPServer_HSTS(t *testing.T) {
+	c := goodServer()
+	c.HSTSMaxAge = 365 * 24 * time.Hour
+	assert.Equal(t, "max-age=31536000", c.HSTSHeader())
+
+	c.HSTSIncludeSubdomains = true
+	assert.Equal(t, "max-age=31536000; includeSubDomains", c.HSTSHeader())
+
+	c.HSTSMaxAge = 0
+	assert.Empty(t, c.HSTSHeader(), "zero switches the header off, whatever else is set")
+
+	c.HSTSMaxAge = -time.Second
+	require.Error(t, c.validate(), "a negative age is a mistake, not an off switch")
 }
 
 func TestRateLimit_RefusesWhatCannotWork(t *testing.T) {
 	tests := map[string]RateLimitConfig{
-		"no nodes":                {Nodes: 0},
-		"negative nodes":          {Nodes: -1},
-		"proxy that is not an ip": {Nodes: 1, TrustedProxies: []string{"not-an-ip"}},
-		"proxy with a bad mask":   {Nodes: 1, TrustedProxies: []string{"10.0.0.0/99"}},
-		"rule without a window":   {Nodes: 1, Login: RateRuleConfig{Requests: 5}},
-		"rule without requests":   {Nodes: 1, Login: RateRuleConfig{Window: time.Minute}},
-		"negative burst":          {Nodes: 1, Login: RateRuleConfig{Requests: 5, Window: time.Minute, Burst: -1}},
+		"no nodes":              {Nodes: 0},
+		"negative nodes":        {Nodes: -1},
+		"rule without a window": {Nodes: 1, Login: RateRuleConfig{Requests: 5}},
+		"rule without requests": {Nodes: 1, Login: RateRuleConfig{Window: time.Minute}},
+		"negative burst":        {Nodes: 1, Login: RateRuleConfig{Requests: 5, Window: time.Minute, Burst: -1}},
 	}
 	for name, c := range tests {
 		t.Run(name, func(t *testing.T) {

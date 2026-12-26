@@ -23,9 +23,14 @@ const messageTooManyAttempts = "Too many attempts. Please wait a moment and try 
 type rateGate struct {
 	limiter port.RateLimiter
 	policy  port.RateLimitPolicy
+	// proxies says whose word about the address of a client is believed. It is the one of the adapter, shared.
+	proxies *proxyTrust
 }
 
-func newRateGate() *rateGate { return &rateGate{} }
+func newRateGate() *rateGate { return &rateGate{proxies: newProxyTrust()} }
+
+// useProxies makes the gate read the trusted proxies of the adapter, so that they are set in one place.
+func (g *rateGate) useProxies(p *proxyTrust) { g.proxies = p }
 
 // configure switches the gate on with a limiter and a policy. Call it before the server takes requests.
 func (g *rateGate) configure(limiter port.RateLimiter, policy port.RateLimitPolicy) {
@@ -49,7 +54,7 @@ func (g *rateGate) address(r *http.Request) string {
 	if g == nil {
 		return r.RemoteAddr
 	}
-	return clientAddress(r, g.policy.TrustedProxies)
+	return g.proxies.clientAddress(r)
 }
 
 // count spends one event of the rule for the key. It reports whether the request may go on, and when it may be tried

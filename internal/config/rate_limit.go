@@ -2,8 +2,6 @@ package config
 
 import (
 	"fmt"
-	"net/netip"
-	"strings"
 	"time"
 
 	"sprezz-identity/internal/domain/port"
@@ -20,7 +18,7 @@ const localProfile = "local"
 //     of the account is what stops guessing one account. By address and account it is tight.
 //   - Failed client authentication is limited, successful is not, so a busy client is never slowed by its own traffic.
 var defaultRateRules = struct {
-	Login, LoginAccount, Signup, Register, ClientAuthFailure, SessionStart, Password, Oversized port.RateRule
+	Login, LoginAccount, Signup, Register, ClientAuthFailure, SessionStart, Password, Oversized, UnknownHost port.RateRule
 }{
 	Login:             port.RateRule{Requests: 30, Window: 5 * time.Minute},
 	LoginAccount:      port.RateRule{Requests: 10, Window: 15 * time.Minute},
@@ -30,22 +28,21 @@ var defaultRateRules = struct {
 	SessionStart:      port.RateRule{Requests: 60, Window: 5 * time.Minute},
 	Password:          port.RateRule{Requests: 10, Window: 15 * time.Minute},
 	Oversized:         port.RateRule{Requests: 20, Window: 5 * time.Minute},
+	UnknownHost:       port.RateRule{Requests: 30, Window: 5 * time.Minute},
 }
 
-// validate refuses what cannot work: a node count below one, a proxy that is not a network, a rule with a part missing.
+// validate refuses what cannot work: a node count below one, the proxy list under its old name, a rule with a part missing.
 func (c RateLimitConfig) validate() error {
 	if c.Nodes < 1 {
 		return fmt.Errorf("invalid configuration: rate_limit.nodes (%d) must be at least 1", c.Nodes)
 	}
-	for _, cidr := range c.TrustedProxies {
-		if _, err := parseProxy(cidr); err != nil {
-			return fmt.Errorf("invalid configuration: rate_limit.trusted_proxies entry %q: %w", cidr, err)
-		}
+	if len(c.TrustedProxies) > 0 {
+		return fmt.Errorf("invalid configuration: identity_server.rate_limit.trusted_proxies (RATE_LIMIT_TRUSTED_PROXIES) has moved to http_server.trusted_proxies (HTTP_TRUSTED_PROXIES): a reverse proxy is believed about more than the address of a client")
 	}
 	rules := map[string]RateRuleConfig{
 		"login": c.Login, "login_account": c.LoginAccount, "signup": c.Signup, "register": c.Register,
 		"client_auth_failure": c.ClientAuthFailure, "session_start": c.SessionStart, "password": c.Password,
-		"oversized_request": c.Oversized,
+		"oversized_request": c.Oversized, "unknown_host": c.UnknownHost,
 	}
 	for name, r := range rules {
 		if err := r.validate(name); err != nil {
@@ -69,37 +66,12 @@ func (r RateRuleConfig) validate(name string) error {
 	return nil
 }
 
-// parseProxy reads a network ("10.0.0.0/8") or a single address ("10.0.0.5"), IPv4 or IPv6.
-func parseProxy(s string) (netip.Prefix, error) {
-	s = strings.TrimSpace(s)
-	if strings.Contains(s, "/") {
-		return netip.ParsePrefix(s)
-	}
-	addr, err := netip.ParseAddr(s)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	return netip.PrefixFrom(addr, addr.BitLen()), nil
-}
-
 // Policy turns the configuration into what the server uses: defaults filled in, every rule divided by the number of
-// nodes, the proxies parsed. appEnv decides the default of Enabled.
+// nodes. appEnv decides the default of Enabled.
 func (c RateLimitConfig) Policy(appEnv string) (port.RateLimitPolicy, error) {
 	if err := c.validate(); err != nil {
 		return port.RateLimitPolicy{}, err
 	}
-	proxies := make([]netip.Prefix, 0, len(c.TrustedProxies))
-	for _, cidr := range c.TrustedProxies {
-		if strings.TrimSpace(cidr) == "" {
-			continue
-		}
-		p, err := parseProxy(cidr)
-		if err != nil {
-			return port.RateLimitPolicy{}, err
-		}
-		proxies = append(proxies, p.Masked())
-	}
-
 	enabled := appEnv != localProfile
 	if c.Enabled != nil {
 		enabled = *c.Enabled
@@ -109,7 +81,6 @@ func (c RateLimitConfig) Policy(appEnv string) (port.RateLimitPolicy, error) {
 	}
 	return port.RateLimitPolicy{
 		Enabled:           enabled,
-		TrustedProxies:    proxies,
 		Login:             rule(c.Login, defaultRateRules.Login),
 		LoginAccount:      rule(c.LoginAccount, defaultRateRules.LoginAccount),
 		Signup:            rule(c.Signup, defaultRateRules.Signup),
@@ -118,6 +89,7 @@ func (c RateLimitConfig) Policy(appEnv string) (port.RateLimitPolicy, error) {
 		SessionStart:      rule(c.SessionStart, defaultRateRules.SessionStart),
 		Password:          rule(c.Password, defaultRateRules.Password),
 		Oversized:         rule(c.Oversized, defaultRateRules.Oversized),
+		UnknownHost:       rule(c.UnknownHost, defaultRateRules.UnknownHost),
 	}, nil
 }
 

@@ -54,8 +54,8 @@ type RateLimitConfig struct {
 	Enabled *bool `yaml:"enabled" env:"RATE_LIMIT_ENABLED"`
 	// Nodes is how many copies of the server run behind the balancer.
 	Nodes int `yaml:"nodes" env:"RATE_LIMIT_NODES" env-default:"1"`
-	// TrustedProxies are the CIDRs of the reverse proxies in front of the server (for example "10.0.0.0/8"). Empty means
-	// the address of the connection is used, and the X-Forwarded-For header is ignored.
+	// TrustedProxies moved to http_server.trusted_proxies, because what a proxy says is believed for more than the
+	// address of a client. It is read only to be refused, with a message that says where it went.
 	TrustedProxies []string `yaml:"trusted_proxies" env:"RATE_LIMIT_TRUSTED_PROXIES" env-separator:","`
 
 	Login             RateRuleConfig `yaml:"login"`
@@ -66,6 +66,7 @@ type RateLimitConfig struct {
 	SessionStart      RateRuleConfig `yaml:"session_start"`
 	Password          RateRuleConfig `yaml:"password"`
 	Oversized         RateRuleConfig `yaml:"oversized_request"`
+	UnknownHost       RateRuleConfig `yaml:"unknown_host"`
 }
 
 // RateRuleConfig is one rule as written in the configuration.

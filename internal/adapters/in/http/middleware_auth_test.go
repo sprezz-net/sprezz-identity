@@ -198,12 +198,9 @@ func TestClientAuth_AMissingClientIDIsABadRequestNotAnAuthenticationFailure(t *t
 
 // limitClientFailures switches limiting on with room for two failures per address and client.
 func (f *clientAuthFixture) limitClientFailures(proxies ...string) {
-	f.mw.WithRateGate(gateFor(tight(proxies...)))
-}
-
-func gateFor(p port.RateLimitPolicy) *rateGate {
-	g, _ := gateWith(p)
-	return g
+	g, _ := gateWith(tight())
+	g.useProxies(trusting(proxies...))
+	f.mw.WithRateGate(g)
 }
 
 func (f *clientAuthFixture) postFormFrom(remote, clientID, secret string) *httptest.ResponseRecorder {

@@ -2,7 +2,6 @@ package port
 
 import (
 	"context"
-	"net/netip"
 	"time"
 )
 
@@ -40,10 +39,6 @@ type RateLimiter interface {
 type RateLimitPolicy struct {
 	// Enabled switches limiting on. When it is off nothing is counted and nothing is refused.
 	Enabled bool
-	// TrustedProxies are the networks of the reverse proxies in front of the server. The forwarding header of a request
-	// is believed only when the connection comes from one of them; with none, the address of the connection is used.
-	TrustedProxies []netip.Prefix
-
 	// Login limits password submissions by address; LoginAccount by address and account together.
 	Login        RateRule
 	LoginAccount RateRule
@@ -60,4 +55,7 @@ type RateLimitPolicy struct {
 	// Oversized limits requests the body gate refuses for their size or kind (a body or query over its limit, a multipart
 	// form), by address. Past it the answer is 429 and not 413.
 	Oversized RateRule
+	// UnknownHost limits requests whose host is no tenant of this server (or is not a host at all), by address. A client
+	// that keeps asking for hosts that do not exist is guessing tenants, or is behind a proxy that does not set Host.
+	UnknownHost RateRule
 }

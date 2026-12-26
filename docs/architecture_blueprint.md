@@ -826,6 +826,7 @@ Counted per client address, with a token bucket per key (`port.RateLimiter`, in-
 | `session_start` | address | a request with **no session cookie** to a page that starts a session (`/authorize`, `/login`, `/sign-up`, the console sign-in) | 60 per 5 min |
 | `password` | tenant, user, address | password changes in the profile | 10 per 15 min |
 | `oversized_request` | address | a request the body gate refused (over its limit, multipart, too many fields) | 20 per 5 min |
+| `unknown_host` | address | a request whose host is no tenant, or is not a host name (section 8.9) | 30 per 5 min |
 
 - **Failures only where that matters**: A successful client authentication is never counted, so a busy client is not slowed by its own traffic. The limit is checked before the secret is compared, so a refused attacker costs no hashing. Unknown clients are counted too, or probing client IDs would be free. A request the node had no capacity for (`ErrBusy`) is not a failure and is not counted.
 - **Cookie-less requests only**: A request without a session cookie creates a session row. A browser that has a cookie reuses its session and is never held up, however often it reloads.
@@ -838,8 +839,9 @@ Counted per client address, with a token bucket per key (`port.RateLimiter`, in-
 The server must know who sent a request, or every client behind a proxy is counted as the proxy.
 
 - **Default**: the address of the connection (`RemoteAddr`). The `X-Forwarded-For` header is **ignored**, because any client can write it.
-- **Behind a reverse proxy**: set `identity_server.rate_limit.trusted_proxies` (or `RATE_LIMIT_TRUSTED_PROXIES`, comma separated) to the networks or addresses of the proxies, for example `10.0.0.0/8` or `2001:db8::1`. The header is then believed **only when the connection comes from one of them**, and its entries are read **from the right**: trusted proxies are skipped, and the first address that is not trusted is the client. Reading from the left would let a client write its own address into the header and be counted as somebody else. A header that cannot be read, or that names only trusted addresses, falls back to the address of the connection.
-- **The proxy** must overwrite or append `X-Forwarded-For` and must never pass a client's value through from an untrusted network. It must also set the `Host` header the tenant is chosen by. At startup the server logs when limiting is on with no trusted proxy, since that is almost always a mistake behind a proxy.
+- **Behind a reverse proxy**: set `http_server.trusted_proxies` (or `HTTP_TRUSTED_PROXIES`, comma separated) to the networks or addresses of the proxies, for example `10.0.0.0/8` or `2001:db8::1`. The header is then believed **only when the connection comes from one of them**, and its entries are read **from the right**: trusted proxies are skipped, and the first address that is not trusted is the client. Reading from the left would let a client write its own address into the header and be counted as somebody else. A header that cannot be read, or that names only trusted addresses, falls back to the address of the connection.
+- **It moved**: this setting was `identity_server.rate_limit.trusted_proxies` (`RATE_LIMIT_TRUSTED_PROXIES`). It lives under `http_server` now, because a trusted proxy is believed about more than the address of a client (section 8.9). The old key is not read: a configuration that still has it fails at startup and says where it went, so nobody runs without proxies they believe they set.
+- **What the proxy must do** is in section 8.9.1.
 
 #### 8.5.5 Several Nodes
 
@@ -854,13 +856,13 @@ identity_server:
   rate_limit:
     enabled: true          # default: on, except when app_env is "local"
     nodes: 2               # default 1
-    trusted_proxies: ["10.0.0.0/8"]   # default: none
     login:               { requests: 30, window: 5m }
     login_account:       { requests: 10, window: 15m, burst: 10 }
     signup:              { requests: 10, window: 1h }
     register:            { requests: 10, window: 1h }
     client_auth_failure: { requests: 20, window: 5m }
     session_start:       { requests: 60, window: 5m }
+    unknown_host:        { requests: 30, window: 5m }
     password:            { requests: 10, window: 15m }
     oversized_request:   { requests: 20, window: 5m }
 ```
@@ -918,5 +920,63 @@ The session cookie is `SameSite=Lax`, which keeps it off most cross-site `POST`s
 - **Where it applies**: `POST /login`, `POST /sign-up`, every `POST` and `DELETE` under `/profile`, and the admin console (through `requireAdminSession`). A test walks the router and fails for any state-changing route that is neither guarded nor on the list of named exemptions, so a route added later cannot be forgotten.
 - **Where it does not, and why**: the token, introspection, revocation, PAR, registration and userinfo endpoints are called by other sites and servers by design and are authenticated by client credentials or a bearer token. `/oauth/authorize` may be posted by an RP (OIDC Core 3.1.2.1). The end-session endpoint may be posted by an RP too; it asks the End-User instead (section 7.1). Static files only read.
 - **No tokens**: forms carry no CSRF token. Fetch metadata is sent by every current browser on every request, and a token would need a field in every form, a store or a signature, and rotation. What is given up is a defence that does not depend on the browser and the proxy: if a proxy removes both headers, every guarded post is refused (the safe way to fail), and if a browser sent neither on a cross-site post it would be refused too. `SameSite=Lax` on the session cookie is a separate layer under this one.
-- **Behind a reverse proxy** the proxy must pass `Sec-Fetch-Site` and `Origin` through untouched, and pass the host the browser used (section 8.5.4), which the `Origin` fallback compares with. A proxy that strips the fetch metadata headers makes every guarded form post fail with `403`. Browsers send `Sec-Fetch-*` only to HTTPS origins and to `localhost`, which is where this runs.
+- **Behind a reverse proxy** the proxy must pass `Sec-Fetch-Site` and `Origin` through untouched, and pass the host the browser used (section 8.9.1), which the `Origin` fallback compares with. A proxy that strips the fetch metadata headers makes every guarded form post fail with `403`. Browsers send `Sec-Fetch-*` only to HTTPS origins and to `localhost`, which is where this runs.
 - **One definition**: `isSameOriginRequest` answers "did one of our pages send this", and a request that says nothing is not taken for one of ours. The guard refuses every state change for which it is false, and the end-session endpoint uses the same answer to decide whether it may sign out *without asking* (section 7.1).
+
+### 8.9 Host, Scheme and the Reverse Proxy
+
+The tenant is chosen by the `Host` header, and the tenant is the isolation boundary of the whole server, so the host is the one input that is trusted for nothing. This server also never speaks TLS: a reverse proxy does, and passes the request on as plain `http`.
+
+#### 8.9.1 What the Reverse Proxy Must Do
+
+```text
+browser --https--> reverse proxy --plain http--> Sprezz
+```
+
+1. **End TLS and pass the host the browser used** in `Host`. The tenant is looked up from it. A proxy that sends its own name, or the name of the backend, makes every request an unknown host.
+2. **Set `X-Forwarded-Proto`** to the scheme the browser used, and never pass a value through that a client wrote. When several proxies are in a row only the last entry is read, the one of the proxy next to this server.
+3. **Set `X-Forwarded-For`** the way section 8.5.4 describes.
+4. **Pass `Sec-Fetch-Site` and `Origin` through untouched.** The cross-site check (section 8.8) refuses every state change without them, so a proxy that removes them breaks every form.
+5. **Redirect port 80 to https itself.** What is described in 8.9.3 is only the backstop for a proxy that does not.
+6. **Be listed** in `http_server.trusted_proxies`. A proxy that is not listed is a client: its headers are ignored.
+
+The hop from the proxy to this server is plain `http`, which is fine on one host or on a private network and is not on an open one. TLS passthrough (the proxy forwards the encrypted stream) is not an option, because the proxy then cannot set any of these headers.
+
+#### 8.9.2 The Host Gate
+
+`tenantOfRequest` (`internal/adapters/in/http/host_gate.go`) runs before anything else that needs a tenant:
+
+- **The host is normalised** (`model.NormalizeHost`): lower-case, trimmed, and without the dot of an absolute name, so `ID.Example.COM.` and `id.example.com` reach one tenant. A **port is kept**, the default one included: a tenant on `localhost:8100` is not the tenant `localhost`.
+- **It has to be a host name** (`model.HostProblem`), the same definition a tenant domain is saved with, so what can be requested and what can be stored cannot drift apart. A list (a comma, as a chain of proxies writes it), credentials, a path, a space, an empty or over-long label, a bad port, non-ASCII and IPv6 literals are refused **before the lookup**, which then only ever sees a plausible name.
+- **One answer for every miss**: `404` with a fixed body that echoes nothing (the host is not repeated, no internal name is given away), as JSON for the endpoints and `/.well-known/` and as a page for the rest. A name nobody has, a name that is not a name and no host at all are not told apart. The reason goes to the log, with the host cut to 64 characters.
+- **Misses are counted** per address (`unknown_host`, section 8.5.3): asking for hosts that do not exist is how tenants are guessed. Past the rule the answer is `429`. A request for a real tenant is never counted.
+- **A tenant that is switched off** keeps its own answer (`403`, section 5): it exists, and section 8.5.1 accepts that a hostname shows whether it is a tenant.
+- **A failing lookup** (the database) is a `503` and says nothing about the host. It is not taken for a miss, so an outage does not look like "no such tenant" and does not fill the miss counter.
+- **Every route** is behind it, `/oauth/userinfo` included. Only static files (`/assets/`) belong to no tenant. Until recently userinfo was exempt, which left the handler comparing every token with the nil tenant and refusing all of them.
+- **The cost** of an unknown host is one indexed lookup, the same as for a known one. The gate saves the lookup only for what is not a host name.
+
+#### 8.9.3 Plain http Behind the Proxy
+
+`secureTransport` is a backstop, not the redirect: the proxy should answer port 80 itself.
+
+- **It acts only** outside the `local` profile, only when the connection comes from a trusted proxy, and only when that proxy says (`X-Forwarded-Proto`, last entry, case-insensitive) that the browser used `http`. Without a trusted proxy the scheme cannot be known and nothing happens.
+- **A read** (`GET`, `HEAD`) is redirected with `308` to the same path and query on `https`. The target is built from the **domain of the tenant that was found**, never from the `Host` header, so a hostile `Host` or a path like `//evil.example` cannot choose where the browser goes.
+- **Anything else** is refused with `403`, and not redirected: a form or a token request that went over plain `http` has already exposed what it carried, and repeating it over `https` from a redirect would hide that. A proxy that sends these is misconfigured, and the log says so.
+- **A host that is no tenant** is answered by the host gate first: it is never redirected, so a redirect cannot be used to find out which names are real.
+- **It does not change** any URL the server issues, any cookie flag or any DPoP `htu`. Those come from the configuration (`https` outside `local`) and never from a header, so no header can move an issuer.
+- **A proxy that wrongly reports `http`** would loop a browser forever on `GET`. That is a setup mistake and is easy to see: the redirect appears in the log with the path.
+
+#### 8.9.4 Strict-Transport-Security
+
+Outside the `local` profile every answer carries `Strict-Transport-Security: max-age=31536000` (`http_server.hsts_max_age`, `HTTP_HSTS_MAX_AGE`; zero switches it off). A browser ignores the header on a plain `http` response, so it is sent without knowing the scheme, and on refusals too. There is no `preload`, and `includeSubDomains` is **off** (`http_server.hsts_include_subdomains`) because tenant domains can share a parent domain with hosts this server does not serve; a host that only speaks `http` would be locked out. **A browser keeps the rule for the whole age**, so turn TLS off on a tenant domain only after it has run out. The `local` profile never sends it: a browser that took the rule for `localhost` would refuse the next plain request there.
+
+#### 8.9.5 Configuration
+
+```yaml
+http_server:
+  trusted_proxies: ["10.0.0.0/8"]    # default: none; HTTP_TRUSTED_PROXIES, comma separated
+  hsts_max_age: 8760h                 # default 8760h (a year); 0 switches the header off
+  hsts_include_subdomains: false      # default false
+```
+
+The server refuses to start with a proxy entry that is not a network or an address, and with a negative `hsts_max_age`. At startup it logs how many proxies are trusted, and warns when there are none outside `local`.

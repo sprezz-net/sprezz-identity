@@ -1,23 +1,19 @@
 package service
 
 import (
-	"net"
 	"regexp"
 	"slices"
 	"strings"
 
+	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 )
 
 const (
 	maxTenantNameLength   = 100
-	maxDomainLength       = 253
 	maxScopesPerTenant    = 100
 	maxAudiencesPerTenant = 100
 )
-
-// domainLabel is one DNS label: letters, digits and inner hyphens.
-var domainLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // scopeToken follows RFC 6749: printable ASCII without space, quote or backslash.
 var scopeToken = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
@@ -25,59 +21,19 @@ var scopeToken = regexp.MustCompile(`^[\x21\x23-\x5B\x5D-\x7E]+$`)
 // mandatoryScope is required by OpenID Connect, so a tenant can never stop offering it.
 const mandatoryScope = "openid"
 
-// normalizeDomain lower-cases and trims a host name, optionally followed by a port.
+// normalizeDomain brings the domain of a tenant to the form a request host is brought to before the tenant is looked
+// up (model.NormalizeHost), so the two always meet.
 func normalizeDomain(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
+	return model.NormalizeHost(raw)
 }
 
 // validateDomain checks a canonical host name with an optional port. Schemes, paths and credentials are refused,
-// because the value is used as the host of every URL the tenant issues.
+// because the value is used as the host of every URL the tenant issues. The rules are model.HostProblem, which the
+// request path applies to every host it is asked about.
 func validateDomain(domain string, verr *port.ValidationError) {
-	switch {
-	case domain == "":
-		verr.Add("domain", "a domain is required")
-		return
-	case len(domain) > maxDomainLength:
-		verr.Add("domain", "the domain must be at most 253 characters")
-		return
-	case strings.ContainsAny(domain, "/@ ?#\\"):
-		verr.Add("domain", "enter only a host name, without scheme, path or credentials")
-		return
+	if problem := model.HostProblem(domain); problem != "" {
+		verr.Add("domain", problem)
 	}
-
-	host, portPart, hasPort := strings.Cut(domain, ":")
-	if hasPort && !validPort(portPart) {
-		verr.Add("domain", "the port must be a number between 1 and 65535")
-		return
-	}
-	if host == "localhost" || net.ParseIP(host) != nil {
-		return
-	}
-	labels := strings.Split(host, ".")
-	if len(labels) < 2 {
-		verr.Add("domain", "enter a fully qualified domain name, for example id.example.com")
-		return
-	}
-	for _, label := range labels {
-		if !domainLabel.MatchString(label) {
-			verr.Add("domain", "the domain contains characters that are not allowed")
-			return
-		}
-	}
-}
-
-func validPort(p string) bool {
-	if p == "" || len(p) > 5 {
-		return false
-	}
-	n := 0
-	for _, c := range p {
-		if c < '0' || c > '9' {
-			return false
-		}
-		n = n*10 + int(c-'0')
-	}
-	return n >= 1 && n <= 65535
 }
 
 func validateTenantName(name string, verr *port.ValidationError) {
