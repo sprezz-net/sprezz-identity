@@ -174,6 +174,7 @@ func (s *IdentityProviderService) VerifyPassword(ctx context.Context, tenantID u
 
 	correct, err := s.crypto.CompareCredential(passwordCred.Argon2Hash, password)
 	if err != nil {
+		// Including port.ErrBusy: no verdict was reached, so no failed attempt is recorded.
 		return false, fmt.Errorf("crypto: verification exception: %w", err)
 	}
 

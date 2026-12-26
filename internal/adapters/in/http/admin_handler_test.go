@@ -6,13 +6,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 )
 
 func buildLocalAdminTestAdapter(ctrl *minimock.Controller) (*HttpAdapter, *portmock.AdminLogonUseCaseMock, *portmock.TenantUseCaseMock, *portmock.StorageMock, *portmock.SSOSessionUseCaseMock) {
@@ -159,4 +162,34 @@ func TestHttpAdapter_AdminDashboard_AuthorizedSession_Success(t *testing.T) {
 	if !strings.Contains(body, "Administrative Tenant") {
 		t.Errorf("expected rendered dashboard to contain tenant name 'Administrative Tenant'")
 	}
+}
+
+// =============================================================================
+// Admin sign-in: starting one stores a session, so a browser without a cookie is limited
+// =============================================================================
+
+func TestHttpAdapter_AdminOIDC_Initiation_IsLimitedForABrowserWithoutACookie(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, aluc, tuc, storage, suc := buildLocalAdminTestAdapter(ctrl)
+	tenantID := uuid.New()
+	tenant := &model.Tenant{ID: tenantID, Domain: "admin-domain.com", Name: "Administrative Tenant", Scheme: "http", IsActive: true}
+	tuc.ResolveTenantContextMock.Set(func(context.Context, string) (*model.Tenant, error) { return tenant, nil })
+	storage.GetPartitionByAliasMock.Optional().Return(&model.Partition{ID: 1, TenantID: tenantID, AliasName: model.AdminPartitionAliasName}, nil)
+	suc.BuildSessionCookieMock.Optional().Return(&port.CookieIntentResponse{CookieName: "spz_session_" + model.AdminPartitionAliasName}, nil)
+	suc.StartFlowMock.Optional().Return(&port.StartedFlow{Session: model.SSOSession{ID: uuid.New()}}, nil)
+	aluc.InitiateAdminLogonMock.Optional().Return(&port.InitiateFederatedLoginResponse{TargetRedirectURL: "https://admin.com/authorize"}, nil)
+	adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+	visit := func() int {
+		req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+		req.Host = "admin-domain.com"
+		req.RemoteAddr = "203.0.113.7:1"
+		rec := httptest.NewRecorder()
+		adapter.Router().ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	assert.Equal(t, http.StatusFound, visit())
+	assert.Equal(t, http.StatusFound, visit())
+	assert.Equal(t, http.StatusTooManyRequests, visit())
+	assert.Equal(t, uint64(2), suc.StartFlowAfterCounter(), "the limited visit stored no session")
 }

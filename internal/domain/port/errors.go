@@ -47,6 +47,11 @@ var (
 	ErrInvalidRequest       = errors.New("invalid_request")
 	ErrUnsupportedGrantType = errors.New("unsupported_grant_type")
 	ErrInvalidClient        = errors.New("invalid_client")
+	// ErrBusy is returned when the server has no capacity left to hash a password and does not want to queue more work.
+	// It is not a wrong password: callers must neither count it as a failed attempt nor tell the user the password was wrong.
+	ErrBusy = errors.New("the server is busy, try again shortly")
+	// ErrRateLimited is returned when a request is refused because a limit was reached.
+	ErrRateLimited = errors.New("too many requests")
 	// ErrInvalidDPoPProof is the DPoP proof of a request (RFC 9449) that is missing, malformed, signed wrongly or not
 	// made for this request.
 	ErrInvalidDPoPProof = errors.New("invalid_dpop_proof")

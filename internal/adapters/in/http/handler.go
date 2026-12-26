@@ -36,6 +36,7 @@ type HttpAdapter struct {
 	storagePort             port.Storage
 	cryptoPort              port.Crypto
 	router                  chi.Router
+	rates                   *rateGate
 	appEnv                  string
 	adminDomain             string
 }
@@ -50,6 +51,14 @@ func (h *HttpAdapter) WithAdminUserUseCase(uc port.AdminUserUseCase) *HttpAdapte
 // WithAdminTenantUseCase wires the use case behind the admin Tenants pages.
 func (h *HttpAdapter) WithAdminTenantUseCase(uc port.AdminTenantUseCase) *HttpAdapter {
 	h.adminTenantUseCase = uc
+	return h
+}
+
+// WithRateLimiter switches on rate limiting: what an attacker can try again and again (password guesses, failed client
+// authentication, account creation, new browser sessions) is counted per address and refused past the policy. It is a
+// separate call, like the other With... methods, so the constructor stays as it is. Call it before Router is used.
+func (h *HttpAdapter) WithRateLimiter(limiter port.RateLimiter, policy port.RateLimitPolicy) *HttpAdapter {
+	h.rates.configure(limiter, policy)
 	return h
 }
 
@@ -86,6 +95,7 @@ func NewHttpAdapter(
 		storagePort:             s,
 		cryptoPort:              c,
 		router:                  chi.NewRouter(),
+		rates:                   newRateGate(),
 		appEnv:                  appEnv,
 		adminDomain:             adminDomain,
 	}
@@ -103,18 +113,18 @@ func (h *HttpAdapter) Router() http.Handler {
 
 func (h *HttpAdapter) registerRoutes() {
 	// 1. Instantiate the Centralized Middleware Provider
-	mw := NewMiddlewareProvider(h.storagePort, h.cryptoPort)
+	mw := NewMiddlewareProvider(h.storagePort, h.cryptoPort).WithRateGate(h.rates)
 
 	// 2. Instantiate the minimalist, zero-business-logic handlers
 	wellKnownHandler := NewWellKnownHandler(h.authUseCase, h.appEnv)
-	loginHandler := NewLoginHandler(h.authUseCase, h.federatedUseCase, h.ssoUseCase, h.localAuthUseCase)
+	loginHandler := NewLoginHandler(h.authUseCase, h.federatedUseCase, h.ssoUseCase, h.localAuthUseCase).WithRateGate(h.rates)
 	logoutHandler := NewLogoutHandler(h.authUseCase, h.ssoUseCase)
-	signupHandler := NewSignupHandler(h.userRegistrationUseCase, h.ssoUseCase)
-	profileHandler := NewProfileHandler(h.ssoUseCase, h.userProfileUseCase)
-	authorizeHandler := NewAuthorizeHandler(h.authUseCase, h.ssoUseCase)
+	signupHandler := NewSignupHandler(h.userRegistrationUseCase, h.ssoUseCase).WithRateGate(h.rates)
+	profileHandler := NewProfileHandler(h.ssoUseCase, h.userProfileUseCase).WithRateGate(h.rates)
+	authorizeHandler := NewAuthorizeHandler(h.authUseCase, h.ssoUseCase).WithRateGate(h.rates)
 	callbackHandler := NewCallbackHandler(h.federatedUseCase, h.authUseCase, h.ssoUseCase)
 	userInfoHandler := NewUserInfoHandler(h.authUseCase)
-	registrationHandler := NewRegistrationHandler(h.authUseCase)
+	registrationHandler := NewRegistrationHandler(h.authUseCase).WithRateGate(h.rates)
 	adminHandler := NewAdminHandler(h)
 
 	// Handlers that will be wired directly inside our protected client sub-router

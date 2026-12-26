@@ -59,6 +59,11 @@ type Crypto interface {
 	// --- Argon2id Secure Password Invariant Helpers ---
 	HashCredential(secret string) (string, error)
 	CompareCredential(hashedSecret, plainSecret string) (bool, error)
+	// CompareAgainstDummy spends the time of a credential comparison on a hash that matches nothing. Call it on every path
+	// that refuses a credential before a stored hash was compared (unknown user, unknown client, missing secret), so that
+	// the time to answer does not tell what exists. The cost is that of CompareCredential for a hash made by
+	// HashCredential.
+	CompareAgainstDummy(plainSecret string)
 }
 
 // KeyPolicy is how the signing keys of every tenant are kept.

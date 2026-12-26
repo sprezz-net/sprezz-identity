@@ -2,12 +2,16 @@ package http
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
@@ -228,6 +232,30 @@ func TestLoginSubmit_AFailedPasswordSignsNobodyIn(t *testing.T) {
 	assert.Empty(t, rec.Result().Cookies())
 }
 
+// Whatever the reason, the page says the same: a lockout, a blocked account or a missing activation must not tell a
+// visitor that the account exists. The service keeps the reasons apart for the log.
+func TestLoginSubmit_EveryRefusalShowsTheSamePublicMessage(t *testing.T) {
+	reasons := []error{
+		port.ErrInvalidCredentials, port.ErrAccountTemporarilyLocked, port.ErrAccountBlocked, port.ErrActivationRequired,
+	}
+	var bodies []string
+	for _, reason := range reasons {
+		f := newLoginFixture(t)
+		f.lauc.AuthenticateLocalCredentialsMock.Return(nil, reason)
+
+		rec := f.post("pending-secret", f.credentials())
+
+		require.Equal(t, http.StatusOK, rec.Code, reason.Error())
+		assert.Contains(t, rec.Body.String(), "Invalid username or password", reason.Error())
+		assert.NotContains(t, rec.Body.String(), reason.Error(), "the reason stays out of the page")
+		assert.Empty(t, rec.Result().Cookies())
+		bodies = append(bodies, rec.Body.String())
+	}
+	for _, body := range bodies[1:] {
+		assert.Equal(t, normalizeForm(bodies[0]), normalizeForm(body), "the pages are the same")
+	}
+}
+
 func TestLoginSubmit_APromotionThatFailsIsReportedAndSignsNobodyIn(t *testing.T) {
 	f := newLoginFixture(t)
 	f.lauc.AuthenticateLocalCredentialsMock.Return(&port.LocalLoginResponse{UserProfileID: f.userID}, nil)
@@ -385,4 +413,126 @@ func TestLoginPage_AFederatedProviderIsNotStartedForAnotherBrowser(t *testing.T)
 	rec := f.get("/login?tx="+f.interact.ID.String(), "another-browser")
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+}
+
+// uuidText matches the identifiers that differ between two fixtures: the flow id the page carries in its fields and links.
+var uuidText = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// normalizeForm drops what differs between two renderings of the same page for reasons other than the refusal.
+func normalizeForm(body string) string {
+	return uuidText.ReplaceAllString(body, "<id>")
+}
+
+// =============================================================================
+// Login: guessing is limited by address and by address with account
+// =============================================================================
+
+// limitLogins switches limiting on for the fixture, with room for two submissions of each kind.
+func (f *loginFixture) limitLogins(proxies ...string) {
+	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight(proxies...))
+}
+
+func (f *loginFixture) postAs(remote, xff, user string) *httptest.ResponseRecorder {
+	form := f.credentials()
+	form.Set("username", user)
+	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Host = "test.com"
+	req.RemoteAddr = remote
+	if xff != "" {
+		req.Header.Set("X-Forwarded-For", xff)
+	}
+	req.AddCookie(&http.Cookie{Name: testFlowCookie, Value: "pending-secret"})
+	rec := httptest.NewRecorder()
+	f.adapter.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+// Past the limit no password is compared, and the page says the same thing whether or not the account exists.
+func TestLoginSubmit_AttemptsOfOneAddressAreLimitedAndNoPasswordIsComparedPastTheLimit(t *testing.T) {
+	f := newLoginFixture(t)
+	f.limitLogins()
+	f.lauc.AuthenticateLocalCredentialsMock.Return(nil, port.ErrInvalidCredentials)
+
+	f.postAs("203.0.113.7:1", "", "a")
+	f.postAs("203.0.113.7:2", "", "b")
+	limited := f.postAs("203.0.113.7:3", "", "c") // the address has had its two
+
+	require.Equal(t, http.StatusOK, limited.Code)
+	assert.Contains(t, limited.Body.String(), messageTooManyAttempts)
+	assert.NotContains(t, limited.Body.String(), "Invalid username or password")
+	assert.Equal(t, uint64(2), f.lauc.AuthenticateLocalCredentialsAfterCounter(), "the third attempt never reached the service")
+}
+
+// The account limit stops one account being hammered from one address even when the address limit is not reached.
+func TestLoginSubmit_AttemptsOnOneAccountAreLimitedSeparately(t *testing.T) {
+	f := newLoginFixture(t)
+	p := tight()
+	p.Login = port.RateRule{Requests: 100, Window: time.Hour}
+	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), p)
+	f.lauc.AuthenticateLocalCredentialsMock.Return(nil, port.ErrInvalidCredentials)
+
+	f.postAs("203.0.113.7:1", "", "alice")
+	f.postAs("203.0.113.7:2", "", "ALICE")
+	limited := f.postAs("203.0.113.7:3", "", "alice")
+	other := f.postAs("203.0.113.7:4", "", "bob")
+
+	assert.Contains(t, limited.Body.String(), messageTooManyAttempts, "the case of the name does not matter")
+	assert.Contains(t, other.Body.String(), "Invalid username or password", "another account from the same address is still tried")
+}
+
+// Without trusted proxies a client cannot buy a fresh budget by writing another address in X-Forwarded-For.
+func TestLoginSubmit_AForgedForwardingHeaderDoesNotEscapeTheLimit(t *testing.T) {
+	f := newLoginFixture(t)
+	f.limitLogins() // no proxy is trusted
+	f.lauc.AuthenticateLocalCredentialsMock.Return(nil, port.ErrInvalidCredentials)
+
+	f.postAs("203.0.113.7:1", "1.1.1.1", "a")
+	f.postAs("203.0.113.7:2", "2.2.2.2", "b")
+	forged := f.postAs("203.0.113.7:3", "3.3.3.3", "c")
+
+	assert.Contains(t, forged.Body.String(), messageTooManyAttempts)
+}
+
+// Behind a trusted proxy the clients are told apart by the header the proxy wrote, not all counted as the proxy.
+func TestLoginSubmit_BehindATrustedProxyEachClientHasItsOwnLimit(t *testing.T) {
+	f := newLoginFixture(t)
+	f.limitLogins("10.0.0.0/8")
+	f.lauc.AuthenticateLocalCredentialsMock.Return(nil, port.ErrInvalidCredentials)
+
+	f.postAs("10.0.0.5:1", "198.51.100.1", "a")
+	f.postAs("10.0.0.5:2", "198.51.100.1", "b")
+	firstClient := f.postAs("10.0.0.5:3", "198.51.100.1", "c")
+	secondClient := f.postAs("10.0.0.5:4", "198.51.100.2", "d")
+
+	assert.Contains(t, firstClient.Body.String(), messageTooManyAttempts)
+	assert.Contains(t, secondClient.Body.String(), "Invalid username or password", "the proxy's other clients are not held up")
+}
+
+func TestLoginSubmit_WithoutLimitingNothingIsRefused(t *testing.T) {
+	f := newLoginFixture(t) // no limiter configured
+	f.lauc.AuthenticateLocalCredentialsMock.Return(nil, port.ErrInvalidCredentials)
+
+	for i := range 10 {
+		rec := f.postAs("203.0.113.7:1", "", fmt.Sprintf("user%d", i))
+
+		assert.Contains(t, rec.Body.String(), "Invalid username or password")
+	}
+}
+
+// =============================================================================
+// Login: a busy server is said to be busy, not told as a wrong password
+// =============================================================================
+
+func TestLoginSubmit_ABusyServerIsNotReportedAsAWrongPassword(t *testing.T) {
+	f := newLoginFixture(t)
+	f.lauc.AuthenticateLocalCredentialsMock.Return(nil, port.ErrBusy)
+
+	rec := f.post("pending-secret", f.credentials())
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), messageBusy)
+	assert.NotContains(t, rec.Body.String(), "Invalid username or password")
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+	assert.Empty(t, rec.Result().Cookies())
 }

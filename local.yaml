@@ -13,3 +13,10 @@ database:
 
 identity_server:
   admin_tenant_domain: "localhost:8100"
+
+  # Rate limiting is off in the local profile unless enabled here. Behind a reverse proxy, list its address so clients
+  # are counted apart; with several nodes set nodes to their number. See docs/architecture_blueprint.md section 8.5.
+  # rate_limit:
+  #   enabled: true
+  #   nodes: 1
+  #   trusted_proxies: ["10.0.0.0/8"]

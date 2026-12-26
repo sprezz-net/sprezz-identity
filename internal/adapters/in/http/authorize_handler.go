@@ -13,6 +13,7 @@ import (
 type AuthorizeHandler struct {
 	authUseCase port.AuthUseCase
 	ssoUseCase  port.SSOSessionUseCase
+	rates       *rateGate
 }
 
 func NewAuthorizeHandler(auc port.AuthUseCase, suc port.SSOSessionUseCase) *AuthorizeHandler {
@@ -22,9 +23,16 @@ func NewAuthorizeHandler(auc port.AuthUseCase, suc port.SSOSessionUseCase) *Auth
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds how many browser sessions one address can start.
+func (h *AuthorizeHandler) WithRateGate(g *rateGate) *AuthorizeHandler {
+	h.rates = g
+	return h
+}
+
 func (h *AuthorizeHandler) Routes(r chi.Router) {
-	r.Get(port.RouteAuthorize, h.HandleAuthorize)
-	r.Post(port.RouteAuthorize, h.HandleAuthorize)
+	guarded := r.With(h.rates.sessionStartGuard())
+	guarded.Get(port.RouteAuthorize, h.HandleAuthorize)
+	guarded.Post(port.RouteAuthorize, h.HandleAuthorize)
 }
 
 func (h *AuthorizeHandler) HandleAuthorize(w http.ResponseWriter, r *http.Request) {

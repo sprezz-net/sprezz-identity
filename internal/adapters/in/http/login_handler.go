@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -20,6 +21,7 @@ type LoginHandler struct {
 	federatedUseCase port.FederatedLoginUseCase
 	ssoUseCase       port.SSOSessionUseCase
 	localAuthUseCase port.LocalAuthUseCase
+	rates            *rateGate
 }
 
 func NewLoginHandler(auc port.AuthUseCase, fuc port.FederatedLoginUseCase, suc port.SSOSessionUseCase, lauc port.LocalAuthUseCase) *LoginHandler {
@@ -31,9 +33,15 @@ func NewLoginHandler(auc port.AuthUseCase, fuc port.FederatedLoginUseCase, suc p
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds password guessing.
+func (h *LoginHandler) WithRateGate(g *rateGate) *LoginHandler {
+	h.rates = g
+	return h
+}
+
 func (h *LoginHandler) Routes(r chi.Router) {
 	r.Get("/", h.HandleLoginRootRedirect)
-	r.Get(port.RouteWebLogin, h.HandleLoginRoot)
+	r.With(h.rates.sessionStartGuard()).Get(port.RouteWebLogin, h.HandleLoginRoot)
 	r.Post(port.RouteWebLogin, h.HandleLoginSubmit)
 }
 
@@ -154,6 +162,13 @@ func (h *LoginHandler) HandleLoginSubmit(w http.ResponseWriter, r *http.Request)
 	username := r.FormValue("username")
 	password := r.FormValue("password")
 
+	// Guessing is bounded before a password is compared, by address and by address together with the account. The
+	// answer is the same whether or not the account exists, so the limit tells nothing about accounts.
+	if !h.allowAttempt(r, tenantUUID, username) {
+		h.renderInlineFormError(w, r, ctxResp, tx, map[string]string{"global": messageTooManyAttempts})
+		return
+	}
+
 	if username == "" || password == "" {
 		errs := make(map[string]string)
 		if username == "" {
@@ -177,6 +192,12 @@ func (h *LoginHandler) HandleLoginSubmit(w http.ResponseWriter, r *http.Request)
 		PlaintextPassword: password,
 	})
 	if err != nil {
+		if errors.Is(err, port.ErrBusy) {
+			w.Header().Set("Retry-After", retryAfterHeader(busyRetryAfter))
+			h.renderInlineFormError(w, r, ctxResp, tx, map[string]string{"global": messageBusy})
+			return
+		}
+
 		// Enforce a uniform, generic error string over ALL authentication errors
 		// This completely masks lockouts, administrative blocks, and non-existent users.
 		genericErrorMessage := "Invalid username or password"
@@ -320,4 +341,13 @@ func (h *LoginHandler) triggerExternalFederationRedirection(w http.ResponseWrite
 	}
 
 	http.Redirect(w, r, response.TargetRedirectURL, http.StatusFound)
+}
+
+// allowAttempt counts a password submission against the limits of the address and of the address with the account, and
+// reports whether it may go on. Both are counted every time, so one attacker cannot use up the budget of the other.
+func (h *LoginHandler) allowAttempt(r *http.Request, tenant uuid.UUID, username string) bool {
+	addr := h.rates.address(r)
+	byAddress, _ := h.rates.count(r.Context(), "login", keyOf("login", tenant.String(), addr), h.rates.rules().Login)
+	byAccount, _ := h.rates.count(r.Context(), "login_account", keyOf("login_account", tenant.String(), addr, username), h.rates.rules().LoginAccount)
+	return byAddress && byAccount
 }

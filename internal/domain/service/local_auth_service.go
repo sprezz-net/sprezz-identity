@@ -29,10 +29,6 @@ func NewLocalAuthService(s port.Storage, c port.Crypto, cl port.Clock) *LocalAut
 
 // AuthenticateLocalCredentials executes Use Case 1.1 to process native username/password entries.
 func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd port.LocalLoginCommand) (*port.LocalLoginResponse, error) {
-	// A standard high-entropy Argon2id hash used to perform a dummy comparison path
-	// This forces a consistent CPU execution time when a user profile does not exist
-	const dummyArgon2Hash = "$argon2id$v=19$m=65536,t=3,p=2$NDg4bVUzcmM2M1NxM2I0Yg$d2U4M3I2M3FzYTQ4OG11M3JjNjNzcTNidDRi"
-
 	// A deactivated tenant signs nobody in. This is checked before any credential is compared or counted.
 	if _, err := ensureTenantActive(ctx, s.storage, cmd.TenantID); err != nil {
 		return nil, err
@@ -63,27 +59,28 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 	identity, err := s.storage.GetUserIdentityByIdentifier(ctx, cmd.TenantID, cmd.PartitionID, cmd.ProviderID, cmd.Identifier)
 	if err != nil {
 		// Defensive Timing Attack Mitigation: Run a dummy matching cycle
-		_, _ = s.crypto.CompareCredential(dummyArgon2Hash, cmd.PlaintextPassword)
+		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
 		return nil, port.ErrInvalidCredentials
 	}
 
 	// 2. Fetch the target Identity Provider profile to pull threshold rules
 	idp, err := s.storage.GetIdentityProviderByUUID(ctx, cmd.TenantID, cmd.ProviderID)
 	if err != nil {
+		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
 		return nil, port.ErrInvalidCredentials
 	}
 
 	// 4. PASSWORD DECRYPTION: Fetch password hash and execute Argon2id verification
 	passwordCred, err := s.storage.GetPasswordCredentialByProfileID(ctx, cmd.TenantID, cmd.PartitionID, identity.UserProfileID, cmd.ProviderID)
 	if err != nil {
-		_, _ = s.crypto.CompareCredential(dummyArgon2Hash, cmd.PlaintextPassword)
+		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
 		return nil, port.ErrInvalidCredentials
 	}
 
 	// 3. LAYER 1 SECURITY GATING: Evaluate Provider-Specific Lockouts
 	now := s.clock.Now()
 	if passwordCred.IsBlocked(now) {
-		_, _ = s.crypto.CompareCredential(dummyArgon2Hash, cmd.PlaintextPassword)
+		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
 		return nil, port.ErrAccountTemporarilyLocked
 	}
 
@@ -96,6 +93,11 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 
 	// Execute actual hash check using your existing crypto interface binding method
 	match, err := s.crypto.CompareCredential(passwordCred.Argon2Hash, cmd.PlaintextPassword)
+	if errors.Is(err, port.ErrBusy) {
+		// No verdict was reached, so this is neither a failed attempt (it would count toward the lockout of the account,
+		// which a flood of requests could use to lock people out) nor a success.
+		return nil, port.ErrBusy
+	}
 	if err != nil || !match {
 		_ = s.handleFailedPasswordAttempt(ctx, cmd.TenantID, cmd.PartitionID, identity.UserProfileID, cmd.ProviderID, passwordCred, idp, now)
 		return nil, port.ErrInvalidCredentials

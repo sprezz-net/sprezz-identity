@@ -141,6 +141,9 @@ func (s *UserProfileService) ChangeUserPassword(ctx context.Context, cmd port.Ch
 
 	// 5. Side-Channel Protection: Assert current password validity before running mutations
 	valid, err := s.crypto.CompareCredential(cred.Argon2Hash, cmd.CurrentPassword)
+	if errors.Is(err, port.ErrBusy) {
+		return err // no verdict was reached: not a wrong password
+	}
 	if err != nil || !valid {
 		return fmt.Errorf("%w: invalid current password provided", port.ErrInvalidGrant)
 	}
@@ -208,6 +211,9 @@ func (s *UserProfileService) ChangeUserEmail(ctx context.Context, cmd port.Chang
 
 	// 5. Side-Channel Protection: Target the 'current_password' field element directly if password comparison fails
 	valid, err := s.crypto.CompareCredential(cred.Argon2Hash, cmd.CurrentPassword)
+	if errors.Is(err, port.ErrBusy) {
+		return err // no verdict was reached: not a wrong password
+	}
 	if err != nil || !valid {
 		valErr.Add("current_password", "Invalid current password provided")
 		return valErr

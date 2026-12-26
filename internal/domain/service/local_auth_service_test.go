@@ -11,6 +11,7 @@ import (
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestLocalAuthService_AuthenticateLocalCredentials_Success(t *testing.T) {
@@ -95,10 +96,8 @@ func TestLocalAuthService_AuthenticateLocalCredentials_UserNotFound_TimingAttack
 	// Storage returns identity not found error
 	storage.GetUserIdentityByIdentifierMock.Expect(minimock.AnyContext, tenantUUID, partitionID, providerUUID, "nonexistent").Return(nil, port.ErrIdentityNotFound)
 
-	// Crypto MUST run CompareCredential with dummy hash to prevent timing attacks
-	crypto.CompareCredentialMock.Set(func(hash, pass string) (bool, error) {
-		return false, nil
-	})
+	// Crypto MUST spend the time of a comparison on a dummy hash to prevent timing attacks
+	crypto.CompareAgainstDummyMock.Expect("somepassword").Return()
 
 	cmd := port.LocalLoginCommand{
 		TenantID:          tenantUUID,
@@ -275,4 +274,103 @@ func TestLocalAuthService_GetLoginContext_InteractionSessionZeroPartition_Fallba
 	if resp.PartitionID != defaultPartitionID {
 		t.Errorf("expected partition ID %d, got %d", defaultPartitionID, resp.PartitionID)
 	}
+}
+
+// =============================================================================
+// Timing: every refusal that did not reach a stored hash spends the time of one
+// =============================================================================
+
+// localAuthFixture is a service over strict mocks, with an identity of a user that exists.
+type localAuthFixture struct {
+	svc      *LocalAuthService
+	storage  *portmock.StorageMock
+	crypto   *portmock.CryptoMock
+	clock    *portmock.MockClock
+	tenant   uuid.UUID
+	provider uuid.UUID
+	userID   uuid.UUID
+	cmd      port.LocalLoginCommand
+}
+
+func newLocalAuthFixture(t *testing.T) *localAuthFixture {
+	t.Helper()
+	ctrl := minimock.NewController(t)
+	storage := portmock.NewStorageMock(ctrl)
+	allowTenant(storage)
+	crypto := portmock.NewCryptoMock(ctrl)
+	clock := portmock.NewMockClock(time.Now())
+	f := &localAuthFixture{
+		svc: NewLocalAuthService(storage, crypto, clock), storage: storage, crypto: crypto, clock: clock,
+		tenant: uuid.New(), provider: uuid.New(), userID: uuid.New(),
+	}
+	f.cmd = port.LocalLoginCommand{TenantID: f.tenant, PartitionID: 1, ProviderID: f.provider, Identifier: "alice", PlaintextPassword: "pw"}
+	storage.GetUserIdentityByIdentifierMock.Return(&model.UserIdentity{ID: uuid.New(), UserProfileID: f.userID}, nil)
+	return f
+}
+
+func TestLocalAuth_AnUnknownProviderSpendsTheTimeOfAComparison(t *testing.T) {
+	f := newLocalAuthFixture(t)
+	f.storage.GetIdentityProviderByUUIDMock.Return(nil, port.ErrIdentityProviderNotFound)
+	f.crypto.CompareAgainstDummyMock.Expect("pw").Return()
+
+	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
+
+	assert.ErrorIs(t, err, port.ErrInvalidCredentials)
+}
+
+func TestLocalAuth_AMissingPasswordCredentialSpendsTheTimeOfAComparison(t *testing.T) {
+	f := newLocalAuthFixture(t)
+	f.storage.GetIdentityProviderByUUIDMock.Return(&model.IdentityProvider{ID: f.provider, PartitionID: 1, Enabled: true}, nil)
+	f.storage.GetPasswordCredentialByProfileIDMock.Return(nil, port.ErrPasswordCredentialNotFound)
+	f.crypto.CompareAgainstDummyMock.Expect("pw").Return()
+
+	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
+
+	assert.ErrorIs(t, err, port.ErrInvalidCredentials)
+}
+
+// A locked account is refused without comparing the password, and still takes the time of a comparison. Inside the
+// service the lockout keeps its own error: the login page shows every failure alike, the log tells them apart.
+func TestLocalAuth_ALockedAccountIsToldApartInternallyAndSpendsTheTimeOfAComparison(t *testing.T) {
+	f := newLocalAuthFixture(t)
+	until := f.clock.Now().Add(10 * time.Minute)
+	f.storage.GetIdentityProviderByUUIDMock.Return(&model.IdentityProvider{ID: f.provider, PartitionID: 1, Enabled: true}, nil)
+	f.storage.GetPasswordCredentialByProfileIDMock.Return(&model.PasswordCredential{UserProfileID: f.userID, Argon2Hash: "real-hash", BlockedUntil: &until}, nil)
+	f.crypto.CompareAgainstDummyMock.Expect("pw").Return()
+
+	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
+
+	assert.ErrorIs(t, err, port.ErrAccountTemporarilyLocked)
+	assert.NotErrorIs(t, err, port.ErrInvalidCredentials, "the distinction is kept for the audit trail")
+}
+
+// =============================================================================
+// A busy node is not a wrong password: it must never count toward a lockout
+// =============================================================================
+
+func TestLocalAuth_ABusyNodeIsNotAFailedAttemptAndLocksNobodyOut(t *testing.T) {
+	f := newLocalAuthFixture(t)
+	f.storage.GetIdentityProviderByUUIDMock.Return(&model.IdentityProvider{ID: f.provider, PartitionID: 1, Enabled: true}, nil)
+	f.storage.GetPasswordCredentialByProfileIDMock.Return(&model.PasswordCredential{UserProfileID: f.userID, Argon2Hash: "real-hash"}, nil)
+	f.crypto.CompareCredentialMock.Return(false, port.ErrBusy)
+	// The strict storage mock fails the test on UpdatePasswordLockoutState: a flood of requests that the node had no
+	// room to answer would otherwise lock every account it targets.
+
+	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
+
+	assert.ErrorIs(t, err, port.ErrBusy)
+	assert.NotErrorIs(t, err, port.ErrInvalidCredentials, "it is not a wrong password")
+}
+
+func TestLocalAuth_AWrongPasswordStillCountsTowardTheLockout(t *testing.T) {
+	f := newLocalAuthFixture(t)
+	f.storage.GetIdentityProviderByUUIDMock.Return(&model.IdentityProvider{ID: f.provider, PartitionID: 1, Enabled: true, Config: model.IdentityProviderConfig{MaxFailedVerificationCount: 5, PasswordBlockedTime: 60}}, nil)
+	f.storage.GetPasswordCredentialByProfileIDMock.Return(&model.PasswordCredential{UserProfileID: f.userID, Argon2Hash: "real-hash"}, nil)
+	f.crypto.CompareCredentialMock.Return(false, nil)
+	f.storage.UpdatePasswordLockoutStateMock.Return(nil)
+
+	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
+
+	assert.ErrorIs(t, err, port.ErrInvalidCredentials)
+	assert.Equal(t, uint64(1), f.storage.UpdatePasswordLockoutStateAfterCounter(), "a wrong password is counted, as before")
 }

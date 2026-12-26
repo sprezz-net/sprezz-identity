@@ -7,9 +7,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
+	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
@@ -20,6 +23,7 @@ import (
 // signupFixture is a sign-up that was reached from a sign-in started at /authorize.
 type signupFixture struct {
 	adapter    *HttpAdapter
+	sso        *portmock.SSOSessionUseCaseMock
 	tenant     *model.Tenant
 	provider   model.IdentityProvider
 	pending    model.SSOSession
@@ -40,6 +44,7 @@ func newSignupFixture(t *testing.T) *signupFixture {
 	part := int64(5)
 	f := &signupFixture{
 		adapter:  adapter,
+		sso:      suc,
 		tenant:   &model.Tenant{ID: tenantID, Domain: "test.com", DefaultPartition: &part, IsActive: true, Config: model.TenantConfig{DefaultRedirectURI: "https://test.com/home"}},
 		provider: model.IdentityProvider{ID: uuid.New(), TenantID: tenantID, IDPType: model.UsernamePasswordIDPType, Enabled: true, PartitionID: 5},
 		pending:  model.SSOSession{ID: uuid.New(), TenantID: tenantID, PartitionID: 5, State: model.SSOSessionPending},
@@ -225,4 +230,86 @@ func TestSignUpSubmit_MismatchedPasswordsRegisterNobody(t *testing.T) {
 
 	assert.Contains(t, rec.Body.String(), "Passwords provided do not match")
 	assert.Nil(t, f.promoted)
+}
+
+// =============================================================================
+// Sign-up: account creation is limited per address
+// =============================================================================
+
+func (f *signupFixture) postFrom(remote string, form url.Values) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, port.RouteWebSignUp, strings.NewReader(form.Encode()))
+	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.RemoteAddr = remote
+	req.AddCookie(&http.Cookie{Name: testFlowCookie, Value: "pending-secret"})
+	return f.serve(req)
+}
+
+func TestSignUpSubmit_AccountCreationIsLimitedPerAddress(t *testing.T) {
+	f := newSignupFixture(t)
+	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+	registered := 0
+	f.register = func(port.RegisterUserCommand) { registered++ }
+
+	f.postFrom("203.0.113.7:1", f.form(url.Values{"username": {"u1"}}))
+	f.postFrom("203.0.113.7:2", f.form(url.Values{"username": {"u2"}}))
+	limited := f.postFrom("203.0.113.7:3", f.form(url.Values{"username": {"u3"}}))
+	other := f.postFrom("198.51.100.9:1", f.form(url.Values{"username": {"u4"}}))
+
+	assert.Contains(t, limited.Body.String(), messageTooManyAttempts)
+	assert.Equal(t, 3, registered, "two from the first address, one from the other; the limited one registered nobody")
+	assert.NotContains(t, other.Body.String(), messageTooManyAttempts)
+}
+
+// The limited answer does not depend on who is asking or what they typed, beyond the form echoing back their own input:
+// it is the same for a name that is taken and for one that is free, so it cannot be used to find out which exist.
+func TestSignUpSubmit_TheLimitedAnswerDoesNotDependOnWhetherTheNameIsTaken(t *testing.T) {
+	f := newSignupFixture(t)
+	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+	f.postFrom("203.0.113.7:1", f.form(nil))
+	f.postFrom("203.0.113.7:2", f.form(nil))
+	f.register = func(port.RegisterUserCommand) { t.Error("a limited request must not reach the registration") }
+
+	first := f.postFrom("203.0.113.7:3", f.form(url.Values{"username": {"alice"}}))
+	again := f.postFrom("203.0.113.7:4", f.form(url.Values{"username": {"alice"}}))
+
+	assert.Contains(t, first.Body.String(), messageTooManyAttempts)
+	assert.Equal(t, normalizeForm(first.Body.String()), normalizeForm(again.Body.String()))
+}
+
+// =============================================================================
+// Sessions: the pages that start one are limited for browsers that bring no cookie
+// =============================================================================
+
+func TestSessionStart_TheEntryPagesAreGuardedForABrowserWithoutACookie(t *testing.T) {
+	for _, path := range []string{port.RouteWebLogin, port.RouteWebSignUp} {
+		t.Run(path, func(t *testing.T) {
+			f := newSignupFixture(t)
+			f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+			f.sso.ResolveDirectFlowSessionMock.Optional().Return(nil, port.ErrSessionNotFound)
+			f.sso.StartFlowMock.Optional().Return(nil, port.ErrSessionNotFound)
+			get := func() int {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				req.RemoteAddr = "203.0.113.7:1"
+				return f.serve(req).Code
+			}
+
+			get()
+			get()
+
+			assert.Equal(t, http.StatusTooManyRequests, get(), "the third cookie-less visit would store a third session")
+		})
+	}
+}
+
+func TestSessionStart_ABrowserWithACookieIsNeverHeldUp(t *testing.T) {
+	f := newSignupFixture(t)
+	f.adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+
+	for range 20 {
+		req := httptest.NewRequest(http.MethodGet, port.RouteWebSignUp+"?tx="+f.interact.ID.String(), nil)
+		req.RemoteAddr = "203.0.113.7:1"
+		req.AddCookie(&http.Cookie{Name: testFlowCookie, Value: "pending-secret"})
+
+		require.NotEqual(t, http.StatusTooManyRequests, f.serve(req).Code)
+	}
 }

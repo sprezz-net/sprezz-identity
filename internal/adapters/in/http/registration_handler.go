@@ -13,6 +13,7 @@ import (
 
 type RegistrationHandler struct {
 	authUseCase port.AuthUseCase
+	rates       *rateGate
 }
 
 func NewRegistrationHandler(auc port.AuthUseCase) *RegistrationHandler {
@@ -21,8 +22,14 @@ func NewRegistrationHandler(auc port.AuthUseCase) *RegistrationHandler {
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds client registration.
+func (h *RegistrationHandler) WithRateGate(g *rateGate) *RegistrationHandler {
+	h.rates = g
+	return h
+}
+
 func (h *RegistrationHandler) Routes(r chi.Router) {
-	r.Post(port.RouteRegister, h.HandleRegistrationRequest)
+	r.With(h.rates.limitJSON("register", func(p port.RateLimitPolicy) port.RateRule { return p.Register })).Post(port.RouteRegister, h.HandleRegistrationRequest)
 }
 
 func (h *RegistrationHandler) HandleRegistrationRequest(w http.ResponseWriter, r *http.Request) {

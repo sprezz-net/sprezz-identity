@@ -17,6 +17,7 @@ import (
 type ProfileHandler struct {
 	ssoUseCase         port.SSOSessionUseCase
 	userProfileUseCase port.UserProfileUseCase
+	rates              *rateGate
 }
 
 func NewProfileHandler(suc port.SSOSessionUseCase, upuc port.UserProfileUseCase) *ProfileHandler {
@@ -24,6 +25,12 @@ func NewProfileHandler(suc port.SSOSessionUseCase, upuc port.UserProfileUseCase)
 		ssoUseCase:         suc,
 		userProfileUseCase: upuc,
 	}
+}
+
+// WithRateGate gives the handler the limiter that bounds password changes.
+func (h *ProfileHandler) WithRateGate(g *rateGate) *ProfileHandler {
+	h.rates = g
+	return h
 }
 
 func (h *ProfileHandler) Routes(r chi.Router) {
@@ -113,6 +120,12 @@ func (h *ProfileHandler) HandleChangePasswordSubmit(w http.ResponseWriter, r *ht
 		return
 	}
 
+	// A password change asks for the current password, so it is a place to guess it: counted like a sign-in.
+	if ok, _ := h.rates.count(r.Context(), "password", keyOf("password", tenantUUID.String(), userProfile.ID.String(), h.rates.address(r)), h.rates.rules().Password); !ok {
+		h.renderPasswordPageStatus(w, map[string]string{"global": messageTooManyAttempts}, "")
+		return
+	}
+
 	if err := r.ParseForm(); err != nil {
 		h.renderPasswordPageStatus(w, map[string]string{"global": "Malformed payload parameters submitted"}, "")
 		return
@@ -141,6 +154,10 @@ func (h *ProfileHandler) HandleChangePasswordSubmit(w http.ResponseWriter, r *ht
 		var valErr *port.ValidationError
 		if errors.As(err, &valErr) {
 			h.renderPasswordPageStatus(w, valErr.Fields, "")
+			return
+		}
+		if errors.Is(err, port.ErrBusy) {
+			h.renderPasswordPageStatus(w, map[string]string{"global": messageBusy}, "")
 			return
 		}
 		h.renderPasswordPageStatus(w, map[string]string{"global": err.Error()}, "")

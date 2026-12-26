@@ -189,6 +189,13 @@ func (h *HttpAdapter) initiateAdminOIDC(w http.ResponseWriter, r *http.Request) 
 	tenantBaseURI := tenant.GetBaseURI()
 	redirectURI := tenantBaseURI + port.RouteFederationCallback
 
+	if len(requestCookies(r)) == 0 {
+		if ok, wait := h.rates.count(r.Context(), "session_start", keyOf("session_start", h.rates.address(r)), h.rates.rules().SessionStart); !ok {
+			refusePage(w, r, wait)
+			return
+		}
+	}
+
 	// 2. The pending session binds this sign-in to this browser: only a browser holding its cookie can complete the
 	// callback. The admin console signs in to the administrative partition.
 	partition, err := h.storagePort.GetPartitionByAlias(r.Context(), tenant.ID, model.AdminPartitionAliasName)

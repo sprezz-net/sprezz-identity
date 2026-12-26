@@ -42,6 +42,36 @@ type IdentityServerConfig struct {
 	SessionIdleTimeout           time.Duration `yaml:"session_idle_timeout" env:"SESSION_IDLE_TIMEOUT" env-default:"8h"`
 	AdminSessionAbsoluteLifetime time.Duration `yaml:"admin_session_absolute_lifetime" env:"ADMIN_SESSION_ABSOLUTE_LIFETIME" env-default:"8h"`
 	AdminSessionIdleTimeout      time.Duration `yaml:"admin_session_idle_timeout" env:"ADMIN_SESSION_IDLE_TIMEOUT" env-default:"1h"`
+
+	RateLimit RateLimitConfig `yaml:"rate_limit"`
+}
+
+// RateLimitConfig sets the limits on what an attacker can try again and again. Rules read "requests per window"; leave
+// one out for its default. The counters live in the memory of each node, so with several nodes set Nodes to their number
+// and every rule is divided by it, which keeps the limit about what is written here when the load is spread evenly.
+type RateLimitConfig struct {
+	// Enabled defaults to on, except in the local profile.
+	Enabled *bool `yaml:"enabled" env:"RATE_LIMIT_ENABLED"`
+	// Nodes is how many copies of the server run behind the balancer.
+	Nodes int `yaml:"nodes" env:"RATE_LIMIT_NODES" env-default:"1"`
+	// TrustedProxies are the CIDRs of the reverse proxies in front of the server (for example "10.0.0.0/8"). Empty means
+	// the address of the connection is used, and the X-Forwarded-For header is ignored.
+	TrustedProxies []string `yaml:"trusted_proxies" env:"RATE_LIMIT_TRUSTED_PROXIES" env-separator:","`
+
+	Login             RateRuleConfig `yaml:"login"`
+	LoginAccount      RateRuleConfig `yaml:"login_account"`
+	Signup            RateRuleConfig `yaml:"signup"`
+	Register          RateRuleConfig `yaml:"register"`
+	ClientAuthFailure RateRuleConfig `yaml:"client_auth_failure"`
+	SessionStart      RateRuleConfig `yaml:"session_start"`
+	Password          RateRuleConfig `yaml:"password"`
+}
+
+// RateRuleConfig is one rule as written in the configuration.
+type RateRuleConfig struct {
+	Requests int           `yaml:"requests"`
+	Window   time.Duration `yaml:"window"`
+	Burst    int           `yaml:"burst"`
 }
 
 type Config struct {
@@ -116,6 +146,9 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 	if err := cfg.IdentityServer.validateKeyLeadTime(); err != nil {
+		return nil, err
+	}
+	if err := cfg.IdentityServer.RateLimit.validate(); err != nil {
 		return nil, err
 	}
 

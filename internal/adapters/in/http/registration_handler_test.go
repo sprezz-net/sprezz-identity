@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 )
 
 type registerTestCase struct {
@@ -162,4 +164,32 @@ func verifyRegisterErrorResponse(t *testing.T, bodyBytes []byte, expectedError s
 	if !strings.Contains(resp["error_description"], expectedError) {
 		t.Fatalf("expected error_description containing %q, got %q", expectedError, resp["error_description"])
 	}
+}
+
+// =============================================================================
+// Registration: the endpoint creates clients, so it is limited per address
+// =============================================================================
+
+func TestHttpAdapter_Register_IsLimitedPerAddress(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, _, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+	tenant := &model.Tenant{ID: uuid.New(), Domain: "test.com", IsActive: true}
+	tuc.ResolveTenantContextMock.Set(func(context.Context, string) (*model.Tenant, error) { return tenant, nil })
+	auth.ProcessDynamicRegistrationMock.Optional().Return(nil, errors.New("refused for another reason"))
+	adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+	register := func(remote string) int {
+		req := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"redirect_uris":["https://cb"]}`))
+		req.Header.Set("Content-Type", model.ContentTypeJSON)
+		req.Host = "test.com"
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		adapter.Router().ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	assert.Equal(t, http.StatusBadRequest, register("203.0.113.7:1"))
+	assert.Equal(t, http.StatusBadRequest, register("203.0.113.7:2"))
+	assert.Equal(t, http.StatusTooManyRequests, register("203.0.113.7:3"))
+	assert.Equal(t, http.StatusBadRequest, register("198.51.100.9:1"), "another address reaches the handler")
+	assert.Equal(t, uint64(3), auth.ProcessDynamicRegistrationAfterCounter(), "the limited request never reached the use case")
 }

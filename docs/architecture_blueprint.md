@@ -776,3 +776,75 @@ Unlike public lanes, the administrative management console (`/admin/*`) processe
   ```
 
 This hybrid functional architecture keeps public endpoints fast, isolated, and safe from cross-site injection parameters, while providing the admin console with deep network logging compliance without disrupting partial layout updates.
+
+### 8.5 Brute-Force Resistance: Constant-Time Refusals, Hash Capacity and Rate Limiting
+
+What an attacker can try again and again is bounded in three layers. None of them tells a visitor anything about which accounts or clients exist.
+
+#### 8.5.1 A Refusal Costs the Same Whether or Not Anything Exists
+
+- **Password sign-in**: A request for an unknown user, an unknown provider, a missing credential or a locked account does the work of a real comparison against a dummy hash before it answers (`port.Crypto.CompareAgainstDummy`). The dummy hash is made once with the same Argon2id parameters as every real hash (`HashCredential`), so its cost cannot drift from the real one. A test fails when the dummy hash does not parse, because a hash that is rejected at once takes microseconds and defeats the point.
+- **Client authentication** (`/oauth/token`, `/oauth/par`, `/oauth/introspect`, `/oauth/revoke`): An unknown client, a client registered for another authentication method, a confidential client with no stored secret and a wrong secret all give the same `401 invalid_client` with the same body and the same `WWW-Authenticate` challenge, and the first three spend the time of a comparison. A request that presents no secret never reaches a comparison, for a known client and an unknown one alike, so neither is slowed down. A missing `client_id` stays a `400`, because that answer does not depend on any lookup.
+- **Lockouts**: The login page shows "Invalid username or password" for every failure, including a locked or blocked account. The service keeps the reasons apart (`ErrAccountTemporarilyLocked`, `ErrAccountBlocked`) for the log, so the audit trail can tell them apart and the page cannot.
+- **Tenants**: The tenant is chosen by the `Host` header, so whether a hostname is a tenant is not hidden. This is inherent to a hostname being the identifier and is accepted.
+
+#### 8.5.2 Hash Capacity (Per Node)
+
+Each Argon2id computation takes 64 MiB, so unlimited parallelism is a way to exhaust the memory of a node. `HashCredential` and `CompareCredential` take one of a fixed number of slots (one per CPU, at least two; `JWTSigner.WithHashLimit` changes it) and wait up to two seconds for one. When none comes free the call returns `port.ErrBusy`.
+
+A busy node gives **no verdict**. Sign-in and password change do not count it as a failed attempt, which would let a flood of requests lock accounts out. Client authentication answers `503 temporarily_unavailable` with `Retry-After`, never `invalid_client`, and does not count it against the client. The dummy comparison is skipped on a full node instead of queueing more work. The bound is per node, because it protects that node's own memory.
+
+#### 8.5.3 Rate Limiting
+
+Counted per client address, with a token bucket per key (`port.RateLimiter`, in-memory adapter `memory.RateLimiter`):
+
+| Limit | Key | What is counted | Default |
+| --- | --- | --- | --- |
+| `login` | tenant, address | every password submission | 30 per 5 min |
+| `login_account` | tenant, address, username (lower-cased) | every password submission | 10 per 15 min |
+| `signup` | tenant, address | every sign-up submission | 10 per hour |
+| `register` | address | every dynamic client registration request | 10 per hour |
+| `client_auth_failure` | tenant, address, client ID | **failed** client authentication only | 20 per 5 min |
+| `session_start` | address | a request with **no session cookie** to a page that starts a session (`/authorize`, `/login`, `/sign-up`, the console sign-in) | 60 per 5 min |
+| `password` | tenant, user, address | password changes in the profile | 10 per 15 min |
+
+- **Failures only where that matters**: A successful client authentication is never counted, so a busy client is not slowed by its own traffic. The limit is checked before the secret is compared, so a refused attacker costs no hashing. Unknown clients are counted too, or probing client IDs would be free. A request the node had no capacity for (`ErrBusy`) is not a failure and is not counted.
+- **Cookie-less requests only**: A request without a session cookie creates a session row. A browser that has a cookie reuses its session and is never held up, however often it reloads.
+- **Responses**: API endpoints answer `429` with `Retry-After` and a JSON error. Pages show "Too many attempts. Please wait a moment and try again." in the form, the same text for every limit. The limit is applied before the account is looked up, so it reveals nothing about accounts.
+- **A broken limiter never locks everyone out**: An error from the limiter is logged and the request goes on. A rule with a zero rate or window, which is a configuration mistake, allows everything.
+- **Memory**: The in-memory limiter keeps at most 100,000 keys. When it is full it drops a key that has refilled completely (it remembers nothing), otherwise the least recently used of a small random sample, so a flood of new addresses can neither grow memory nor make each new key cost a pass over the whole map.
+
+#### 8.5.4 The Client Address and the Reverse Proxy
+
+The server must know who sent a request, or every client behind a proxy is counted as the proxy.
+
+- **Default**: the address of the connection (`RemoteAddr`). The `X-Forwarded-For` header is **ignored**, because any client can write it.
+- **Behind a reverse proxy**: set `identity_server.rate_limit.trusted_proxies` (or `RATE_LIMIT_TRUSTED_PROXIES`, comma separated) to the networks or addresses of the proxies, for example `10.0.0.0/8` or `2001:db8::1`. The header is then believed **only when the connection comes from one of them**, and its entries are read **from the right**: trusted proxies are skipped, and the first address that is not trusted is the client. Reading from the left would let a client write its own address into the header and be counted as somebody else. A header that cannot be read, or that names only trusted addresses, falls back to the address of the connection.
+- **The proxy** must overwrite or append `X-Forwarded-For` and must never pass a client's value through from an untrusted network. It must also set the `Host` header the tenant is chosen by. At startup the server logs when limiting is on with no trusted proxy, since that is almost always a mistake behind a proxy.
+
+#### 8.5.5 Several Nodes
+
+The counters live in the memory of each node and are lost on a restart. With N nodes an attacker's requests are spread over them, so the effective limit is up to N times the rule. Set `identity_server.rate_limit.nodes` (`RATE_LIMIT_NODES`) to the number of nodes: every rule is divided by it (never below one request), which keeps the total about what is configured when the balancer spreads clients evenly. A balancer that pins a client address to one node makes the limit exact.
+
+What is already shared between nodes is not affected: the lockout of an account, refresh-token use and DPoP replay protection are enforced by the database. A limiter shared through Postgres or Redis can replace the memory one behind the same `port.RateLimiter` without touching the handlers.
+
+#### 8.5.6 Configuration
+
+```yaml
+identity_server:
+  rate_limit:
+    enabled: true          # default: on, except when app_env is "local"
+    nodes: 2               # default 1
+    trusted_proxies: ["10.0.0.0/8"]   # default: none
+    login:               { requests: 30, window: 5m }
+    login_account:       { requests: 10, window: 15m, burst: 10 }
+    signup:              { requests: 10, window: 1h }
+    register:            { requests: 10, window: 1h }
+    client_auth_failure: { requests: 20, window: 5m }
+    session_start:       { requests: 60, window: 5m }
+    password:            { requests: 10, window: 15m }
+```
+
+A rule left out takes its default; a rule that is given needs both `requests` and `window`. The server refuses to start with a proxy that is not a network or an address, fewer than one node, or half a rule.
+
+**Not covered yet**: successful grants at the token endpoint, introspection and revocation beyond failed authentication, and the admin console after sign-in. An account can still be locked on purpose by someone who can fail logins for a known user; the per-address limit slows that down but does not remove it.

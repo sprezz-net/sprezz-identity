@@ -3,6 +3,7 @@ package http
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -27,10 +28,17 @@ const (
 type MiddlewareProvider struct {
 	storage port.Storage
 	crypto  port.Crypto
+	rates   *rateGate
 }
 
 func NewMiddlewareProvider(s port.Storage, c port.Crypto) *MiddlewareProvider {
 	return &MiddlewareProvider{storage: s, crypto: c}
+}
+
+// WithRateGate gives the middleware the limiter that bounds failed client authentication.
+func (m *MiddlewareProvider) WithRateGate(g *rateGate) *MiddlewareProvider {
+	m.rates = g
+	return m
 }
 
 func (m *MiddlewareProvider) ClientAuthMiddleware(next http.Handler) http.Handler {
@@ -81,37 +89,46 @@ func (m *MiddlewareProvider) ClientAuthMiddleware(next http.Handler) http.Handle
 			return
 		}
 
+		// Failed authentication is limited per address and client; a success is never counted, so a busy client is not
+		// slowed by its own traffic. The check is made before the secret is compared, so a refused attacker costs us no
+		// hashing either.
+		failureKey := keyOf("client_auth_failure", tenantUUID.String(), m.rates.address(r), clientID)
+		if ok, wait := m.rates.within(r.Context(), "client_auth_failure", failureKey, m.rates.rules().ClientAuthFailure); !ok {
+			refuseJSON(w, wait)
+			return
+		}
+
 		// 2. Fetch target application metrics from relational storage CTE cache rows
 		app, profile, group, err := m.storage.GetApplicationByClientID(r.Context(), tenantUUID, clientID)
-		if err != nil {
-			m.writeJSONError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+		if err != nil || app == nil || profile == nil {
+			// An unknown client costs the time of a known one, and is answered as a wrong secret is.
+			m.refuseClient(w, r, failureKey, clientSecret)
 			return
 		}
 
-		// 3. Watertight Spec Enforcement: Reject protocol method downgrades instantly
+		// 3. Watertight Spec Enforcement: Reject protocol method downgrades instantly. The answer is the same as for an
+		// unknown client or a wrong secret, so the response does not tell which client IDs exist or how they sign in.
 		if profile.TokenEndpointAuthMethod != detectedMethod {
-			m.writeJSONError(w, http.StatusUnauthorized, "invalid_client", "client authentication method mismatch")
+			m.refuseClient(w, r, failureKey, clientSecret)
 			return
 		}
 
-		var isClientAuthenticated bool
-
-		if profile.TokenEndpointAuthMethod == model.AuthMethodNone {
-			// Public client apps bypass credentials comparison tracks
-			isClientAuthenticated = true
-		} else {
-			// Confidential clients require secure cryptographic verification
+		isClientAuthenticated := true
+		// Public client apps bypass credentials comparison tracks; confidential clients require secure verification.
+		if profile.TokenEndpointAuthMethod != model.AuthMethodNone {
 			if app.ClientSecretHash == nil || clientSecret == "" {
-				m.writeJSONError(w, http.StatusUnauthorized, "invalid_client", "client credentials missing")
+				m.refuseClient(w, r, failureKey, clientSecret)
 				return
 			}
-
 			authenticated, err := m.crypto.CompareCredential(*app.ClientSecretHash, clientSecret)
-			if err != nil || !authenticated {
-				m.writeJSONError(w, http.StatusUnauthorized, "invalid_client", "client authentication failed")
+			if errors.Is(err, port.ErrBusy) {
+				refuseBusyJSON(w)
 				return
 			}
-			isClientAuthenticated = true
+			if err != nil || !authenticated {
+				m.answerRefused(w, r, failureKey)
+				return
+			}
 		}
 
 		// 4. Ingest compiled contexts into the active thread pool context
@@ -124,6 +141,29 @@ func (m *MiddlewareProvider) ClientAuthMiddleware(next http.Handler) http.Handle
 
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// clientAuthFailed is the one answer to every refused client: unknown, wrong method, missing or wrong secret.
+const clientAuthFailed = "client authentication failed"
+
+// clientAuthChallenge is the challenge sent with it (RFC 6749 section 5.2).
+const clientAuthChallenge = `Basic realm="oauth"`
+
+// refuseClient answers a client that was refused before a stored secret was compared. When a secret was presented it
+// spends the time of the comparison first, so that the response time does not tell whether the client exists. A request
+// without a secret never reaches a comparison, known client or not, so it stays as fast for both.
+func (m *MiddlewareProvider) refuseClient(w http.ResponseWriter, r *http.Request, failureKey, presentedSecret string) {
+	if presentedSecret != "" {
+		m.crypto.CompareAgainstDummy(presentedSecret)
+	}
+	m.answerRefused(w, r, failureKey)
+}
+
+// answerRefused counts the failure and sends the one answer every refused client gets.
+func (m *MiddlewareProvider) answerRefused(w http.ResponseWriter, r *http.Request, failureKey string) {
+	m.rates.count(r.Context(), "client_auth_failure", failureKey, m.rates.rules().ClientAuthFailure)
+	w.Header().Set("WWW-Authenticate", clientAuthChallenge)
+	m.writeJSONError(w, http.StatusUnauthorized, "invalid_client", clientAuthFailed)
 }
 
 func (m *MiddlewareProvider) writeJSONError(w http.ResponseWriter, statusCode int, errCode, description string) {

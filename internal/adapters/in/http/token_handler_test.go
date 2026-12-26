@@ -9,13 +9,16 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 )
 
 // Helper function to build a pre-authenticated client request context matching ClientAuthMiddleware outputs
@@ -351,4 +354,33 @@ func TestTokenHandler_HandleTokenRequest_ClientCredentials_Unauthenticated(t *te
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("expected HTTP 401 Unauthorized for client credentials breach, got %d", rec.Code)
 	}
+}
+
+// =============================================================================
+// Token endpoint: failed client authentication is limited through the real router
+// =============================================================================
+
+func TestTokenEndpoint_FailedClientAuthenticationIsLimitedPerAddressAndClient(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, storage, _, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+	tenant := &model.Tenant{ID: uuid.New(), Domain: "test.com", IsActive: true}
+	tuc.ResolveTenantContextMock.Set(func(context.Context, string) (*model.Tenant, error) { return tenant, nil })
+	storage.GetApplicationByClientIDMock.Optional().Return(nil, nil, nil, port.ErrApplicationNotFound)
+	adapter.cryptoPort.(*portmock.CryptoMock).CompareAgainstDummyMock.Optional().Return()
+	adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
+	attempt := func(remote string) int {
+		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {"nobody"}, "client_secret": {"guess"}}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Host = "test.com"
+		req.RemoteAddr = remote
+		rec := httptest.NewRecorder()
+		adapter.Router().ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	assert.Equal(t, http.StatusUnauthorized, attempt("203.0.113.7:1"))
+	assert.Equal(t, http.StatusUnauthorized, attempt("203.0.113.7:2"))
+	assert.Equal(t, http.StatusTooManyRequests, attempt("203.0.113.7:3"))
+	assert.Equal(t, http.StatusUnauthorized, attempt("198.51.100.9:1"), "another address is still answered as before")
 }

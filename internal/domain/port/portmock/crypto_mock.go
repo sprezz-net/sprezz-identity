@@ -21,6 +21,13 @@ type CryptoMock struct {
 	t          minimock.Tester
 	finishOnce sync.Once
 
+	funcCompareAgainstDummy          func(plainSecret string)
+	funcCompareAgainstDummyOrigin    string
+	inspectFuncCompareAgainstDummy   func(plainSecret string)
+	afterCompareAgainstDummyCounter  uint64
+	beforeCompareAgainstDummyCounter uint64
+	CompareAgainstDummyMock          mCryptoMockCompareAgainstDummy
+
 	funcCompareCredential          func(hashedSecret string, plainSecret string) (b1 bool, err error)
 	funcCompareCredentialOrigin    string
 	inspectFuncCompareCredential   func(hashedSecret string, plainSecret string)
@@ -156,6 +163,9 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 		controller.RegisterMocker(m)
 	}
 
+	m.CompareAgainstDummyMock = mCryptoMockCompareAgainstDummy{mock: m}
+	m.CompareAgainstDummyMock.callArgs = []*CryptoMockCompareAgainstDummyParams{}
+
 	m.CompareCredentialMock = mCryptoMockCompareCredential{mock: m}
 	m.CompareCredentialMock.callArgs = []*CryptoMockCompareCredentialParams{}
 
@@ -213,6 +223,310 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 	t.Cleanup(m.MinimockFinish)
 
 	return m
+}
+
+type mCryptoMockCompareAgainstDummy struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockCompareAgainstDummyExpectation
+	expectations       []*CryptoMockCompareAgainstDummyExpectation
+
+	callArgs []*CryptoMockCompareAgainstDummyParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockCompareAgainstDummyExpectation specifies expectation struct of the Crypto.CompareAgainstDummy
+type CryptoMockCompareAgainstDummyExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockCompareAgainstDummyParams
+	paramPtrs          *CryptoMockCompareAgainstDummyParamPtrs
+	expectationOrigins CryptoMockCompareAgainstDummyExpectationOrigins
+
+	returnOrigin string
+	Counter      uint64
+}
+
+// CryptoMockCompareAgainstDummyParams contains parameters of the Crypto.CompareAgainstDummy
+type CryptoMockCompareAgainstDummyParams struct {
+	plainSecret string
+}
+
+// CryptoMockCompareAgainstDummyParamPtrs contains pointers to parameters of the Crypto.CompareAgainstDummy
+type CryptoMockCompareAgainstDummyParamPtrs struct {
+	plainSecret *string
+}
+
+// CryptoMockCompareAgainstDummyOrigins contains origins of expectations of the Crypto.CompareAgainstDummy
+type CryptoMockCompareAgainstDummyExpectationOrigins struct {
+	origin            string
+	originPlainSecret string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Optional() *mCryptoMockCompareAgainstDummy {
+	mmCompareAgainstDummy.optional = true
+	return mmCompareAgainstDummy
+}
+
+// Expect sets up expected params for Crypto.CompareAgainstDummy
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Expect(plainSecret string) *mCryptoMockCompareAgainstDummy {
+	if mmCompareAgainstDummy.mock.funcCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("CryptoMock.CompareAgainstDummy mock is already set by Set")
+	}
+
+	if mmCompareAgainstDummy.defaultExpectation == nil {
+		mmCompareAgainstDummy.defaultExpectation = &CryptoMockCompareAgainstDummyExpectation{}
+	}
+
+	if mmCompareAgainstDummy.defaultExpectation.paramPtrs != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("CryptoMock.CompareAgainstDummy mock is already set by ExpectParams functions")
+	}
+
+	mmCompareAgainstDummy.defaultExpectation.params = &CryptoMockCompareAgainstDummyParams{plainSecret}
+	mmCompareAgainstDummy.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmCompareAgainstDummy.expectations {
+		if minimock.Equal(e.params, mmCompareAgainstDummy.defaultExpectation.params) {
+			mmCompareAgainstDummy.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmCompareAgainstDummy.defaultExpectation.params)
+		}
+	}
+
+	return mmCompareAgainstDummy
+}
+
+// ExpectPlainSecretParam1 sets up expected param plainSecret for Crypto.CompareAgainstDummy
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) ExpectPlainSecretParam1(plainSecret string) *mCryptoMockCompareAgainstDummy {
+	if mmCompareAgainstDummy.mock.funcCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("CryptoMock.CompareAgainstDummy mock is already set by Set")
+	}
+
+	if mmCompareAgainstDummy.defaultExpectation == nil {
+		mmCompareAgainstDummy.defaultExpectation = &CryptoMockCompareAgainstDummyExpectation{}
+	}
+
+	if mmCompareAgainstDummy.defaultExpectation.params != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("CryptoMock.CompareAgainstDummy mock is already set by Expect")
+	}
+
+	if mmCompareAgainstDummy.defaultExpectation.paramPtrs == nil {
+		mmCompareAgainstDummy.defaultExpectation.paramPtrs = &CryptoMockCompareAgainstDummyParamPtrs{}
+	}
+	mmCompareAgainstDummy.defaultExpectation.paramPtrs.plainSecret = &plainSecret
+	mmCompareAgainstDummy.defaultExpectation.expectationOrigins.originPlainSecret = minimock.CallerInfo(1)
+
+	return mmCompareAgainstDummy
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.CompareAgainstDummy
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Inspect(f func(plainSecret string)) *mCryptoMockCompareAgainstDummy {
+	if mmCompareAgainstDummy.mock.inspectFuncCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("Inspect function is already set for CryptoMock.CompareAgainstDummy")
+	}
+
+	mmCompareAgainstDummy.mock.inspectFuncCompareAgainstDummy = f
+
+	return mmCompareAgainstDummy
+}
+
+// Return sets up results that will be returned by Crypto.CompareAgainstDummy
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Return() *CryptoMock {
+	if mmCompareAgainstDummy.mock.funcCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("CryptoMock.CompareAgainstDummy mock is already set by Set")
+	}
+
+	if mmCompareAgainstDummy.defaultExpectation == nil {
+		mmCompareAgainstDummy.defaultExpectation = &CryptoMockCompareAgainstDummyExpectation{mock: mmCompareAgainstDummy.mock}
+	}
+
+	mmCompareAgainstDummy.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmCompareAgainstDummy.mock
+}
+
+// Set uses given function f to mock the Crypto.CompareAgainstDummy method
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Set(f func(plainSecret string)) *CryptoMock {
+	if mmCompareAgainstDummy.defaultExpectation != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("Default expectation is already set for the Crypto.CompareAgainstDummy method")
+	}
+
+	if len(mmCompareAgainstDummy.expectations) > 0 {
+		mmCompareAgainstDummy.mock.t.Fatalf("Some expectations are already set for the Crypto.CompareAgainstDummy method")
+	}
+
+	mmCompareAgainstDummy.mock.funcCompareAgainstDummy = f
+	mmCompareAgainstDummy.mock.funcCompareAgainstDummyOrigin = minimock.CallerInfo(1)
+	return mmCompareAgainstDummy.mock
+}
+
+// When sets expectation for the Crypto.CompareAgainstDummy which will trigger the result defined by the following
+// Then helper
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) When(plainSecret string) *CryptoMockCompareAgainstDummyExpectation {
+	if mmCompareAgainstDummy.mock.funcCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.mock.t.Fatalf("CryptoMock.CompareAgainstDummy mock is already set by Set")
+	}
+
+	expectation := &CryptoMockCompareAgainstDummyExpectation{
+		mock:               mmCompareAgainstDummy.mock,
+		params:             &CryptoMockCompareAgainstDummyParams{plainSecret},
+		expectationOrigins: CryptoMockCompareAgainstDummyExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmCompareAgainstDummy.expectations = append(mmCompareAgainstDummy.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.CompareAgainstDummy return parameters for the expectation previously defined by the When method
+
+func (e *CryptoMockCompareAgainstDummyExpectation) Then() *CryptoMock {
+	return e.mock
+}
+
+// Times sets number of times Crypto.CompareAgainstDummy should be invoked
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Times(n uint64) *mCryptoMockCompareAgainstDummy {
+	if n == 0 {
+		mmCompareAgainstDummy.mock.t.Fatalf("Times of CryptoMock.CompareAgainstDummy mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmCompareAgainstDummy.expectedInvocations, n)
+	mmCompareAgainstDummy.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmCompareAgainstDummy
+}
+
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) invocationsDone() bool {
+	if len(mmCompareAgainstDummy.expectations) == 0 && mmCompareAgainstDummy.defaultExpectation == nil && mmCompareAgainstDummy.mock.funcCompareAgainstDummy == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmCompareAgainstDummy.mock.afterCompareAgainstDummyCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmCompareAgainstDummy.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// CompareAgainstDummy implements mm_port.Crypto
+func (mmCompareAgainstDummy *CryptoMock) CompareAgainstDummy(plainSecret string) {
+	mm_atomic.AddUint64(&mmCompareAgainstDummy.beforeCompareAgainstDummyCounter, 1)
+	defer mm_atomic.AddUint64(&mmCompareAgainstDummy.afterCompareAgainstDummyCounter, 1)
+
+	mmCompareAgainstDummy.t.Helper()
+
+	if mmCompareAgainstDummy.inspectFuncCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.inspectFuncCompareAgainstDummy(plainSecret)
+	}
+
+	mm_params := CryptoMockCompareAgainstDummyParams{plainSecret}
+
+	// Record call args
+	mmCompareAgainstDummy.CompareAgainstDummyMock.mutex.Lock()
+	mmCompareAgainstDummy.CompareAgainstDummyMock.callArgs = append(mmCompareAgainstDummy.CompareAgainstDummyMock.callArgs, &mm_params)
+	mmCompareAgainstDummy.CompareAgainstDummyMock.mutex.Unlock()
+
+	for _, e := range mmCompareAgainstDummy.CompareAgainstDummyMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return
+		}
+	}
+
+	if mmCompareAgainstDummy.CompareAgainstDummyMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmCompareAgainstDummy.CompareAgainstDummyMock.defaultExpectation.Counter, 1)
+		mm_want := mmCompareAgainstDummy.CompareAgainstDummyMock.defaultExpectation.params
+		mm_want_ptrs := mmCompareAgainstDummy.CompareAgainstDummyMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockCompareAgainstDummyParams{plainSecret}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.plainSecret != nil && !minimock.Equal(*mm_want_ptrs.plainSecret, mm_got.plainSecret) {
+				mmCompareAgainstDummy.t.Errorf("CryptoMock.CompareAgainstDummy got unexpected parameter plainSecret, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmCompareAgainstDummy.CompareAgainstDummyMock.defaultExpectation.expectationOrigins.originPlainSecret, *mm_want_ptrs.plainSecret, mm_got.plainSecret, minimock.Diff(*mm_want_ptrs.plainSecret, mm_got.plainSecret))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmCompareAgainstDummy.t.Errorf("CryptoMock.CompareAgainstDummy got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmCompareAgainstDummy.CompareAgainstDummyMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		return
+
+	}
+	if mmCompareAgainstDummy.funcCompareAgainstDummy != nil {
+		mmCompareAgainstDummy.funcCompareAgainstDummy(plainSecret)
+		return
+	}
+	mmCompareAgainstDummy.t.Fatalf("Unexpected call to CryptoMock.CompareAgainstDummy. %v", plainSecret)
+
+}
+
+// CompareAgainstDummyAfterCounter returns a count of finished CryptoMock.CompareAgainstDummy invocations
+func (mmCompareAgainstDummy *CryptoMock) CompareAgainstDummyAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmCompareAgainstDummy.afterCompareAgainstDummyCounter)
+}
+
+// CompareAgainstDummyBeforeCounter returns a count of CryptoMock.CompareAgainstDummy invocations
+func (mmCompareAgainstDummy *CryptoMock) CompareAgainstDummyBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmCompareAgainstDummy.beforeCompareAgainstDummyCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.CompareAgainstDummy.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmCompareAgainstDummy *mCryptoMockCompareAgainstDummy) Calls() []*CryptoMockCompareAgainstDummyParams {
+	mmCompareAgainstDummy.mutex.RLock()
+
+	argCopy := make([]*CryptoMockCompareAgainstDummyParams, len(mmCompareAgainstDummy.callArgs))
+	copy(argCopy, mmCompareAgainstDummy.callArgs)
+
+	mmCompareAgainstDummy.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockCompareAgainstDummyDone returns true if the count of the CompareAgainstDummy invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockCompareAgainstDummyDone() bool {
+	if m.CompareAgainstDummyMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.CompareAgainstDummyMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.CompareAgainstDummyMock.invocationsDone()
+}
+
+// MinimockCompareAgainstDummyInspect logs each unmet expectation
+func (m *CryptoMock) MinimockCompareAgainstDummyInspect() {
+	for _, e := range m.CompareAgainstDummyMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.CompareAgainstDummy at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterCompareAgainstDummyCounter := mm_atomic.LoadUint64(&m.afterCompareAgainstDummyCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.CompareAgainstDummyMock.defaultExpectation != nil && afterCompareAgainstDummyCounter < 1 {
+		if m.CompareAgainstDummyMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.CompareAgainstDummy at\n%s", m.CompareAgainstDummyMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.CompareAgainstDummy at\n%s with params: %#v", m.CompareAgainstDummyMock.defaultExpectation.expectationOrigins.origin, *m.CompareAgainstDummyMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcCompareAgainstDummy != nil && afterCompareAgainstDummyCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.CompareAgainstDummy at\n%s", m.funcCompareAgainstDummyOrigin)
+	}
+
+	if !m.CompareAgainstDummyMock.invocationsDone() && afterCompareAgainstDummyCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.CompareAgainstDummy at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.CompareAgainstDummyMock.expectedInvocations), m.CompareAgainstDummyMock.expectedInvocationsOrigin, afterCompareAgainstDummyCounter)
+	}
 }
 
 type mCryptoMockCompareCredential struct {
@@ -6705,6 +7019,8 @@ func (m *CryptoMock) MinimockVerifyTokenInspect() {
 func (m *CryptoMock) MinimockFinish() {
 	m.finishOnce.Do(func() {
 		if !m.minimockDone() {
+			m.MinimockCompareAgainstDummyInspect()
+
 			m.MinimockCompareCredentialInspect()
 
 			m.MinimockDecodeAndVerifySoftwareStatementInspect()
@@ -6763,6 +7079,7 @@ func (m *CryptoMock) MinimockWait(timeout mm_time.Duration) {
 func (m *CryptoMock) minimockDone() bool {
 	done := true
 	return done &&
+		m.MinimockCompareAgainstDummyDone() &&
 		m.MinimockCompareCredentialDone() &&
 		m.MinimockDecodeAndVerifySoftwareStatementDone() &&
 		m.MinimockExtractUnverifiedMetadataDone() &&

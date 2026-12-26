@@ -16,6 +16,7 @@ import (
 type SignupHandler struct {
 	registrationUseCase port.UserRegistrationUseCase
 	ssoUseCase          port.SSOSessionUseCase
+	rates               *rateGate
 }
 
 func NewSignupHandler(ruc port.UserRegistrationUseCase, suc port.SSOSessionUseCase) *SignupHandler {
@@ -25,8 +26,14 @@ func NewSignupHandler(ruc port.UserRegistrationUseCase, suc port.SSOSessionUseCa
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds account creation.
+func (h *SignupHandler) WithRateGate(g *rateGate) *SignupHandler {
+	h.rates = g
+	return h
+}
+
 func (h *SignupHandler) Routes(r chi.Router) {
-	r.Get(port.RouteWebSignUp, h.HandleSignUpForm)
+	r.With(h.rates.sessionStartGuard()).Get(port.RouteWebSignUp, h.HandleSignUpForm)
 	r.Post(port.RouteWebSignUp, h.HandleSignUpSubmit)
 }
 
@@ -108,6 +115,11 @@ func (h *SignupHandler) HandleSignUpSubmit(w http.ResponseWriter, r *http.Reques
 	case flowOK:
 	}
 	provider := ctxResp.Provider
+
+	if ok, _ := h.rates.count(r.Context(), "signup", keyOf("signup", tenant.ID.String(), h.rates.address(r)), h.rates.rules().Signup); !ok {
+		h.renderInlineFormError(w, r, provider, tx, map[string]string{"global": messageTooManyAttempts})
+		return
+	}
 
 	if err := r.ParseForm(); err != nil {
 		// Wraps input error into a structured map dictionary context envelope

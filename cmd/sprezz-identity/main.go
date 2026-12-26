@@ -15,6 +15,7 @@ import (
 	"sprezz-identity/internal/adapters/out/crypto"
 	"sprezz-identity/internal/adapters/out/federation"
 	"sprezz-identity/internal/adapters/out/logout"
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/adapters/out/postgres"
 	"sprezz-identity/internal/config"
 	"sprezz-identity/internal/domain/port"
@@ -72,6 +73,13 @@ func main() {
 		deps.cfg.AppEnv,
 		deps.cfg.IdentityServer.AdminTenantDomain,
 	).WithAdminUserUseCase(deps.adminUserUseCase).WithAdminTenantUseCase(deps.adminTenantUseCase)
+
+	ratePolicy, err := deps.cfg.IdentityServer.RateLimit.Policy(deps.cfg.AppEnv)
+	if err != nil {
+		log.Fatalf("Rate limit configuration error: %v", err)
+	}
+	handler.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
+	logRateLimitPolicy(ratePolicy, deps.cfg.IdentityServer.RateLimit.Nodes)
 
 	server := &http.Server{
 		Addr:    ":" + deps.cfg.Port,
@@ -299,4 +307,17 @@ func startKeyMaintenanceWorker(ctx context.Context, signer port.Crypto, policy p
 			}
 		}
 	}()
+}
+
+// logRateLimitPolicy says at startup whether limiting is on and how the client address is determined, since a limiter
+// that counts the address of a proxy instead of the client's limits everybody together.
+func logRateLimitPolicy(p port.RateLimitPolicy, nodes int) {
+	if !p.Enabled {
+		log.Println("Rate limiting is off.")
+		return
+	}
+	log.Printf("Rate limiting is on: %d node(s), %d trusted prox(ies).", nodes, len(p.TrustedProxies))
+	if len(p.TrustedProxies) == 0 {
+		log.Println("Rate limiting counts the address of the connection. Behind a reverse proxy that is the proxy's address: set identity_server.rate_limit.trusted_proxies so clients are counted apart.")
+	}
 }
