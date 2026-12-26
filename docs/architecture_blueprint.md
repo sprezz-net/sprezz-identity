@@ -411,6 +411,21 @@ The mathematical evaluation inside the business layer service strictly asserts:
 \text{Base64URL}(\text{SHA256}(\text{code\_verifier})) == \text{code\_challenge}
 ```
 
+#### 5.2.1 When PKCE Is Required, and What Is Checked
+
+PKCE ties an authorization code to the client that asked for it. A public client has no secret, so without PKCE a code taken from the redirect (a custom URI scheme, a malicious browser extension, a log) can be redeemed by whoever took it. Only the **S256** method is supported, and discovery advertises exactly that (`code_challenge_methods_supported: ["S256"]`). `plain` is deliberately not offered: its challenge is the verifier itself, so anyone who can see the authorization request can redeem the code and nothing is protected. OAuth 2.1 and RFC 9700 say the same.
+
+- **The profile decides** (`application_profiles.require_pkce`, the "Require PKCE" toggle of the profile page). A public client (`token_endpoint_auth_method = none`) cannot be saved with it off: the service puts it back on, the form shows it checked and disabled, and a profile made now has it on. A confidential client follows the setting, and a new profile starts with it on.
+- **Existing clients are left alone.** Migration 00039 adds the column with `false` for every profile that exists, so a client that works today keeps working, except the profiles the server makes itself (the console's), which already send PKCE and get `true`. A public client left in that state is reported: the server logs a warning for each authorization request that arrives without a challenge, naming the client and the setting, and the profile page shows a note ("This public client can still skip PKCE"). Switching the setting on closes it.
+- **What is checked, and where**: at `/authorize` and at PAR (`/oauth/par`) a request is refused with `invalid_request` (RFC 7636 section 4.4.1) when a required `code_challenge` is missing, when `code_challenge_method` is anything but `S256` (an omitted method too: RFC 7636 would read it as `plain`, so the pushed-authorization handler no longer fills `S256` in), when a method comes without a challenge, or when the challenge is not a base64url SHA-256 digest (exactly 43 characters). The refusal names the parameter and never echoes a value.
+- **The token endpoint is the check that protects a code.** A code with a stored challenge is redeemed only with a `code_verifier` of 43 to 128 characters from `A-Z a-z 0-9 - . _ ~` (RFC 7636 section 4.1) whose S256 matches, compared in constant time; any other verifier is `invalid_grant` (section 4.6). A code stored **without** a challenge is refused (`invalid_grant`) when the client's profile requires PKCE, which also covers a code issued before the setting was switched on. A client that did send a challenge is held to it whether or not its profile requires PKCE: sending one is a promise.
+- **Where it lives (hexagonal)**: the rules about the shape of the data are pure and live in the domain (`model/pkce.go`: which profiles require PKCE, the method, the 43-character challenge, the 43 to 128 character verifier), and the service maps what they find to protocol errors (`port.ErrPKCE...`). The digest itself, SHA-256 in base64url and the constant-time comparison, is a cryptographic operation and sits behind `port.Crypto` (`PKCEChallenge`, `VerifyPKCEVerifier`), implemented in the crypto adapter. The `ath` claim of a DPoP proof (section 6.6) is computed the same way (`HashAccessToken`), so no domain package hashes anything for a protocol.
+- **Tests** check the digests against vectors the RFCs publish, not ones this code made: the verifier and challenge of RFC 7636 appendix B, and the access token and `ath` of RFC 9449 section 7. A mistake that the code and its tests would share cannot hide behind them. The rules of the domain are tested in the model, the digests in the crypto adapter, and the whole flow in the service.
+
+#### 5.2.2 PKCE Toward an Upstream Provider
+
+When Sprezz itself signs in through an upstream OIDC provider (federation), it sends PKCE (always S256, never `plain`) when the provider's discovery document lists `S256` **or** the provider's `pkce_enabled` setting is on. `pkce_enabled` is **on for every provider added from now on**, and for the `admin-sso` provider every tenant gets for its console. The absence of `code_challenge_methods_supported` does not mean a provider lacks PKCE: the field is optional and many providers leave it out, and one that does not know PKCE ignores the parameters. A provider that really cannot handle it is switched off on its page (Protocol features, PKCE). Existing providers keep the value they have.
+
 ### 5.3 Pushed Authorization Requests (PAR - RFC 9126)
 
 Sprezz Identity implements standard RFC 9126 Pushed Authorization Requests (PAR) at the POST endpoint `/oauth/par` to increase authorization security and compatibility with native application types.
@@ -460,6 +475,7 @@ graph TD
 #### 5.4.2 Cryptographic Replay and Audience Enforcement
 
 To protect the centralized registration plane from cross-tenant token replay attacks, audience validation is non-negotiable:
+
 - The token's `aud` array must contain an exact match for the base URI (`tenant.GetBaseURI()`) of the tenant handling the registration request.
 - If a valid, signed software statement is intercepted on the network, any attempt to replay it against another tenant endpoint will be rejected immediately due to mismatched audience.
 - Standard temporal lifecycle bounds (`iat`, `exp`, `nbf`) and the presence of `software_id` are strictly validated prior to provisioning.
@@ -496,7 +512,7 @@ To maintain complete compatibility with off-the-shelf native app clients, the HT
 #### 5.6.1 Token Endpoint Route Requirements
 
 | Route Endpoint | HTTP Method | RFC/Specification Context | Functional Responsibility |
-| :--- | :--- | :--- | :--- |
+| --- | --- | --- | --- |
 | `/.well-known/openid-configuration` | `GET` | OpenID Discovery 1.0 | Aggregates all protocol server metadata paths and crypto capabilities. |
 | `/.well-known/jwks.json` | `GET` | RFC 7517 (JWK) | Distributes concurrent public signing parameters to external servers. |
 | `/oauth/register` | `POST` | RFC 7591 (DCR) | Executes dynamic onboard profiles for untrusted mobile native clients. |
@@ -709,7 +725,7 @@ This configuration forces the browser to sandbox storage contexts natively (e.g.
 
 ### 8.3.2 Session Lifecycle: Pending, Active, Cleared
 
-There is exactly one cookie per partition (`spz_session_[partition_alias]`, `__Host-` prefixed outside local), and its value is always an **opaque random secret** (256 bits from `crypto/rand`, base64url). It carries no identity and no claims, so it cannot be forged, guessed or decoded. The server keeps the session in the `sso_sessions` table, keyed by the **SHA-256 hash** of the secret, so a database leak cannot be replayed. The row's public `id` (never the secret) is the `sid` claim and the anchor of client session links.
+There is exactly one cookie per partition (`spz_session_[partition_alias]`, `__Host-` prefixed outside local), and its value is always an **opaque random secret** (256 bits from `crypto/rand`, base64url). It carries no identity and no claims, so it cannot be forged, guessed or decoded. The server keeps the session in the `sso_sessions` table, keyed by the **SHA-256 hash** of the secret, so a database leak cannot be replayed. The randomness is drawn by the session service, and the hash is computed behind `port.Crypto` (`HashSessionSecret`, implemented in the crypto adapter), so no domain package hashes anything: a fast hash is right here because the secret is 256 bits of randomness, not a password. The hash is the plain SHA-256 of the cookie value and must never change, because every live session holds the hash it was issued with; a test pins it against a value computed by an independent tool. A cookie value that cannot be a secret this server issued (wrong length or alphabet) is refused before anything is hashed or looked up. The row's public `id` (never the secret) is the `sid` claim and the anchor of client session links.
 
 A session is in one of two states:
 

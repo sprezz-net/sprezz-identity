@@ -56,6 +56,21 @@ type Crypto interface {
 	// and reconstructs it into a compilable Go public key object.
 	FindPublicKeyInJWKS(jwks []map[string]any, kid string) (any, error)
 
+	// --- Digests the protocols define (SHA-256, base64url without padding) ---
+	// PKCEChallenge is the S256 code_challenge of a code_verifier (RFC 7636 section 4.2).
+	PKCEChallenge(verifier string) string
+	// VerifyPKCEVerifier reports whether the S256 of verifier is challenge, comparing in constant time. It judges the
+	// digest only: the format of the verifier is a rule of the domain (model.ValidateCodeVerifierFormat), checked first.
+	VerifyPKCEVerifier(challenge, verifier string) bool
+	// HashAccessToken is the ath claim of a DPoP proof for an access token (RFC 9449 section 4.2).
+	HashAccessToken(accessToken string) string
+
+	// HashSessionSecret is the value stored for a browser session secret: the SHA-256 of the secret as it appears in the
+	// cookie, 32 bytes. The secret is 256 bits of randomness, so a fast hash is right (a slow one protects low-entropy
+	// passwords, which this is not), and the database is asked for the hash, never the secret. The value must not change:
+	// every session that is live holds its hash.
+	HashSessionSecret(secret string) []byte
+
 	// --- Argon2id Secure Password Invariant Helpers ---
 	HashCredential(secret string) (string, error)
 	CompareCredential(hashedSecret, plainSecret string) (bool, error)

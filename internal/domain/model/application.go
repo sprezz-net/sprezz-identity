@@ -50,9 +50,13 @@ type ApplicationProfile struct {
 	RefreshTokenLifetime    time.Duration           `json:"refresh_token_lifetime"`
 	IDTokenLifetime         time.Duration           `json:"id_token_lifetime"`
 	EnforceRTR              bool                    `json:"enforce_rtr"`
-	SigningAlgorithm        SignatureAlgorithm      `json:"signing_algorithm"`
-	CreatedAt               time.Time               `json:"created_at"`
-	UpdatedAt               time.Time               `json:"updated_at"`
+	// RequirePKCE makes the authorization code flow of every client of this profile use PKCE (S256). It is always on for a
+	// public client created or saved now; it is off only for a public client that was registered before PKCE was
+	// required, which keeps working until an administrator switches it on.
+	RequirePKCE      bool               `json:"require_pkce"`
+	SigningAlgorithm SignatureAlgorithm `json:"signing_algorithm"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
 }
 
 // ApplicationGroup houses shared whitelisted redirect URIs, scopes, logout configurations, and IDP maps.

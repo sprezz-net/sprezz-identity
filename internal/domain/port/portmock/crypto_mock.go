@@ -63,12 +63,26 @@ type CryptoMock struct {
 	beforeFindPublicKeyInJWKSCounter uint64
 	FindPublicKeyInJWKSMock          mCryptoMockFindPublicKeyInJWKS
 
+	funcHashAccessToken          func(accessToken string) (s1 string)
+	funcHashAccessTokenOrigin    string
+	inspectFuncHashAccessToken   func(accessToken string)
+	afterHashAccessTokenCounter  uint64
+	beforeHashAccessTokenCounter uint64
+	HashAccessTokenMock          mCryptoMockHashAccessToken
+
 	funcHashCredential          func(secret string) (s1 string, err error)
 	funcHashCredentialOrigin    string
 	inspectFuncHashCredential   func(secret string)
 	afterHashCredentialCounter  uint64
 	beforeHashCredentialCounter uint64
 	HashCredentialMock          mCryptoMockHashCredential
+
+	funcHashSessionSecret          func(secret string) (ba1 []byte)
+	funcHashSessionSecretOrigin    string
+	inspectFuncHashSessionSecret   func(secret string)
+	afterHashSessionSecretCounter  uint64
+	beforeHashSessionSecretCounter uint64
+	HashSessionSecretMock          mCryptoMockHashSessionSecret
 
 	funcJWKSForTenant          func(ctx context.Context, domain string, scheme string) (ma1 []map[string]any, err error)
 	funcJWKSForTenantOrigin    string
@@ -90,6 +104,13 @@ type CryptoMock struct {
 	afterMarshalJWKSetCounter  uint64
 	beforeMarshalJWKSetCounter uint64
 	MarshalJWKSetMock          mCryptoMockMarshalJWKSet
+
+	funcPKCEChallenge          func(verifier string) (s1 string)
+	funcPKCEChallengeOrigin    string
+	inspectFuncPKCEChallenge   func(verifier string)
+	afterPKCEChallengeCounter  uint64
+	beforePKCEChallengeCounter uint64
+	PKCEChallengeMock          mCryptoMockPKCEChallenge
 
 	funcParseAndVerifyExternalToken          func(ctx context.Context, tokenStr string, jwksURI string, expectedIssuer string) (ep1 *model.ExternalTokenClaims, err error)
 	funcParseAndVerifyExternalTokenOrigin    string
@@ -147,6 +168,13 @@ type CryptoMock struct {
 	beforeVerifyLogoutHintCounter uint64
 	VerifyLogoutHintMock          mCryptoMockVerifyLogoutHint
 
+	funcVerifyPKCEVerifier          func(challenge string, verifier string) (b1 bool)
+	funcVerifyPKCEVerifierOrigin    string
+	inspectFuncVerifyPKCEVerifier   func(challenge string, verifier string)
+	afterVerifyPKCEVerifierCounter  uint64
+	beforeVerifyPKCEVerifierCounter uint64
+	VerifyPKCEVerifierMock          mCryptoMockVerifyPKCEVerifier
+
 	funcVerifyToken          func(tokenStr string) (m1 map[string]any, err error)
 	funcVerifyTokenOrigin    string
 	inspectFuncVerifyToken   func(tokenStr string)
@@ -181,8 +209,14 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 	m.FindPublicKeyInJWKSMock = mCryptoMockFindPublicKeyInJWKS{mock: m}
 	m.FindPublicKeyInJWKSMock.callArgs = []*CryptoMockFindPublicKeyInJWKSParams{}
 
+	m.HashAccessTokenMock = mCryptoMockHashAccessToken{mock: m}
+	m.HashAccessTokenMock.callArgs = []*CryptoMockHashAccessTokenParams{}
+
 	m.HashCredentialMock = mCryptoMockHashCredential{mock: m}
 	m.HashCredentialMock.callArgs = []*CryptoMockHashCredentialParams{}
+
+	m.HashSessionSecretMock = mCryptoMockHashSessionSecret{mock: m}
+	m.HashSessionSecretMock.callArgs = []*CryptoMockHashSessionSecretParams{}
 
 	m.JWKSForTenantMock = mCryptoMockJWKSForTenant{mock: m}
 	m.JWKSForTenantMock.callArgs = []*CryptoMockJWKSForTenantParams{}
@@ -192,6 +226,9 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 
 	m.MarshalJWKSetMock = mCryptoMockMarshalJWKSet{mock: m}
 	m.MarshalJWKSetMock.callArgs = []*CryptoMockMarshalJWKSetParams{}
+
+	m.PKCEChallengeMock = mCryptoMockPKCEChallenge{mock: m}
+	m.PKCEChallengeMock.callArgs = []*CryptoMockPKCEChallengeParams{}
 
 	m.ParseAndVerifyExternalTokenMock = mCryptoMockParseAndVerifyExternalToken{mock: m}
 	m.ParseAndVerifyExternalTokenMock.callArgs = []*CryptoMockParseAndVerifyExternalTokenParams{}
@@ -216,6 +253,9 @@ func NewCryptoMock(t minimock.Tester) *CryptoMock {
 
 	m.VerifyLogoutHintMock = mCryptoMockVerifyLogoutHint{mock: m}
 	m.VerifyLogoutHintMock.callArgs = []*CryptoMockVerifyLogoutHintParams{}
+
+	m.VerifyPKCEVerifierMock = mCryptoMockVerifyPKCEVerifier{mock: m}
+	m.VerifyPKCEVerifierMock.callArgs = []*CryptoMockVerifyPKCEVerifierParams{}
 
 	m.VerifyTokenMock = mCryptoMockVerifyToken{mock: m}
 	m.VerifyTokenMock.callArgs = []*CryptoMockVerifyTokenParams{}
@@ -2215,6 +2255,317 @@ func (m *CryptoMock) MinimockFindPublicKeyInJWKSInspect() {
 	}
 }
 
+type mCryptoMockHashAccessToken struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockHashAccessTokenExpectation
+	expectations       []*CryptoMockHashAccessTokenExpectation
+
+	callArgs []*CryptoMockHashAccessTokenParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockHashAccessTokenExpectation specifies expectation struct of the Crypto.HashAccessToken
+type CryptoMockHashAccessTokenExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockHashAccessTokenParams
+	paramPtrs          *CryptoMockHashAccessTokenParamPtrs
+	expectationOrigins CryptoMockHashAccessTokenExpectationOrigins
+	results            *CryptoMockHashAccessTokenResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockHashAccessTokenParams contains parameters of the Crypto.HashAccessToken
+type CryptoMockHashAccessTokenParams struct {
+	accessToken string
+}
+
+// CryptoMockHashAccessTokenParamPtrs contains pointers to parameters of the Crypto.HashAccessToken
+type CryptoMockHashAccessTokenParamPtrs struct {
+	accessToken *string
+}
+
+// CryptoMockHashAccessTokenResults contains results of the Crypto.HashAccessToken
+type CryptoMockHashAccessTokenResults struct {
+	s1 string
+}
+
+// CryptoMockHashAccessTokenOrigins contains origins of expectations of the Crypto.HashAccessToken
+type CryptoMockHashAccessTokenExpectationOrigins struct {
+	origin            string
+	originAccessToken string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Optional() *mCryptoMockHashAccessToken {
+	mmHashAccessToken.optional = true
+	return mmHashAccessToken
+}
+
+// Expect sets up expected params for Crypto.HashAccessToken
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Expect(accessToken string) *mCryptoMockHashAccessToken {
+	if mmHashAccessToken.mock.funcHashAccessToken != nil {
+		mmHashAccessToken.mock.t.Fatalf("CryptoMock.HashAccessToken mock is already set by Set")
+	}
+
+	if mmHashAccessToken.defaultExpectation == nil {
+		mmHashAccessToken.defaultExpectation = &CryptoMockHashAccessTokenExpectation{}
+	}
+
+	if mmHashAccessToken.defaultExpectation.paramPtrs != nil {
+		mmHashAccessToken.mock.t.Fatalf("CryptoMock.HashAccessToken mock is already set by ExpectParams functions")
+	}
+
+	mmHashAccessToken.defaultExpectation.params = &CryptoMockHashAccessTokenParams{accessToken}
+	mmHashAccessToken.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmHashAccessToken.expectations {
+		if minimock.Equal(e.params, mmHashAccessToken.defaultExpectation.params) {
+			mmHashAccessToken.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmHashAccessToken.defaultExpectation.params)
+		}
+	}
+
+	return mmHashAccessToken
+}
+
+// ExpectAccessTokenParam1 sets up expected param accessToken for Crypto.HashAccessToken
+func (mmHashAccessToken *mCryptoMockHashAccessToken) ExpectAccessTokenParam1(accessToken string) *mCryptoMockHashAccessToken {
+	if mmHashAccessToken.mock.funcHashAccessToken != nil {
+		mmHashAccessToken.mock.t.Fatalf("CryptoMock.HashAccessToken mock is already set by Set")
+	}
+
+	if mmHashAccessToken.defaultExpectation == nil {
+		mmHashAccessToken.defaultExpectation = &CryptoMockHashAccessTokenExpectation{}
+	}
+
+	if mmHashAccessToken.defaultExpectation.params != nil {
+		mmHashAccessToken.mock.t.Fatalf("CryptoMock.HashAccessToken mock is already set by Expect")
+	}
+
+	if mmHashAccessToken.defaultExpectation.paramPtrs == nil {
+		mmHashAccessToken.defaultExpectation.paramPtrs = &CryptoMockHashAccessTokenParamPtrs{}
+	}
+	mmHashAccessToken.defaultExpectation.paramPtrs.accessToken = &accessToken
+	mmHashAccessToken.defaultExpectation.expectationOrigins.originAccessToken = minimock.CallerInfo(1)
+
+	return mmHashAccessToken
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.HashAccessToken
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Inspect(f func(accessToken string)) *mCryptoMockHashAccessToken {
+	if mmHashAccessToken.mock.inspectFuncHashAccessToken != nil {
+		mmHashAccessToken.mock.t.Fatalf("Inspect function is already set for CryptoMock.HashAccessToken")
+	}
+
+	mmHashAccessToken.mock.inspectFuncHashAccessToken = f
+
+	return mmHashAccessToken
+}
+
+// Return sets up results that will be returned by Crypto.HashAccessToken
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Return(s1 string) *CryptoMock {
+	if mmHashAccessToken.mock.funcHashAccessToken != nil {
+		mmHashAccessToken.mock.t.Fatalf("CryptoMock.HashAccessToken mock is already set by Set")
+	}
+
+	if mmHashAccessToken.defaultExpectation == nil {
+		mmHashAccessToken.defaultExpectation = &CryptoMockHashAccessTokenExpectation{mock: mmHashAccessToken.mock}
+	}
+	mmHashAccessToken.defaultExpectation.results = &CryptoMockHashAccessTokenResults{s1}
+	mmHashAccessToken.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmHashAccessToken.mock
+}
+
+// Set uses given function f to mock the Crypto.HashAccessToken method
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Set(f func(accessToken string) (s1 string)) *CryptoMock {
+	if mmHashAccessToken.defaultExpectation != nil {
+		mmHashAccessToken.mock.t.Fatalf("Default expectation is already set for the Crypto.HashAccessToken method")
+	}
+
+	if len(mmHashAccessToken.expectations) > 0 {
+		mmHashAccessToken.mock.t.Fatalf("Some expectations are already set for the Crypto.HashAccessToken method")
+	}
+
+	mmHashAccessToken.mock.funcHashAccessToken = f
+	mmHashAccessToken.mock.funcHashAccessTokenOrigin = minimock.CallerInfo(1)
+	return mmHashAccessToken.mock
+}
+
+// When sets expectation for the Crypto.HashAccessToken which will trigger the result defined by the following
+// Then helper
+func (mmHashAccessToken *mCryptoMockHashAccessToken) When(accessToken string) *CryptoMockHashAccessTokenExpectation {
+	if mmHashAccessToken.mock.funcHashAccessToken != nil {
+		mmHashAccessToken.mock.t.Fatalf("CryptoMock.HashAccessToken mock is already set by Set")
+	}
+
+	expectation := &CryptoMockHashAccessTokenExpectation{
+		mock:               mmHashAccessToken.mock,
+		params:             &CryptoMockHashAccessTokenParams{accessToken},
+		expectationOrigins: CryptoMockHashAccessTokenExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmHashAccessToken.expectations = append(mmHashAccessToken.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.HashAccessToken return parameters for the expectation previously defined by the When method
+func (e *CryptoMockHashAccessTokenExpectation) Then(s1 string) *CryptoMock {
+	e.results = &CryptoMockHashAccessTokenResults{s1}
+	return e.mock
+}
+
+// Times sets number of times Crypto.HashAccessToken should be invoked
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Times(n uint64) *mCryptoMockHashAccessToken {
+	if n == 0 {
+		mmHashAccessToken.mock.t.Fatalf("Times of CryptoMock.HashAccessToken mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmHashAccessToken.expectedInvocations, n)
+	mmHashAccessToken.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmHashAccessToken
+}
+
+func (mmHashAccessToken *mCryptoMockHashAccessToken) invocationsDone() bool {
+	if len(mmHashAccessToken.expectations) == 0 && mmHashAccessToken.defaultExpectation == nil && mmHashAccessToken.mock.funcHashAccessToken == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmHashAccessToken.mock.afterHashAccessTokenCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmHashAccessToken.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// HashAccessToken implements mm_port.Crypto
+func (mmHashAccessToken *CryptoMock) HashAccessToken(accessToken string) (s1 string) {
+	mm_atomic.AddUint64(&mmHashAccessToken.beforeHashAccessTokenCounter, 1)
+	defer mm_atomic.AddUint64(&mmHashAccessToken.afterHashAccessTokenCounter, 1)
+
+	mmHashAccessToken.t.Helper()
+
+	if mmHashAccessToken.inspectFuncHashAccessToken != nil {
+		mmHashAccessToken.inspectFuncHashAccessToken(accessToken)
+	}
+
+	mm_params := CryptoMockHashAccessTokenParams{accessToken}
+
+	// Record call args
+	mmHashAccessToken.HashAccessTokenMock.mutex.Lock()
+	mmHashAccessToken.HashAccessTokenMock.callArgs = append(mmHashAccessToken.HashAccessTokenMock.callArgs, &mm_params)
+	mmHashAccessToken.HashAccessTokenMock.mutex.Unlock()
+
+	for _, e := range mmHashAccessToken.HashAccessTokenMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.s1
+		}
+	}
+
+	if mmHashAccessToken.HashAccessTokenMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmHashAccessToken.HashAccessTokenMock.defaultExpectation.Counter, 1)
+		mm_want := mmHashAccessToken.HashAccessTokenMock.defaultExpectation.params
+		mm_want_ptrs := mmHashAccessToken.HashAccessTokenMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockHashAccessTokenParams{accessToken}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.accessToken != nil && !minimock.Equal(*mm_want_ptrs.accessToken, mm_got.accessToken) {
+				mmHashAccessToken.t.Errorf("CryptoMock.HashAccessToken got unexpected parameter accessToken, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmHashAccessToken.HashAccessTokenMock.defaultExpectation.expectationOrigins.originAccessToken, *mm_want_ptrs.accessToken, mm_got.accessToken, minimock.Diff(*mm_want_ptrs.accessToken, mm_got.accessToken))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmHashAccessToken.t.Errorf("CryptoMock.HashAccessToken got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmHashAccessToken.HashAccessTokenMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmHashAccessToken.HashAccessTokenMock.defaultExpectation.results
+		if mm_results == nil {
+			mmHashAccessToken.t.Fatal("No results are set for the CryptoMock.HashAccessToken")
+		}
+		return (*mm_results).s1
+	}
+	if mmHashAccessToken.funcHashAccessToken != nil {
+		return mmHashAccessToken.funcHashAccessToken(accessToken)
+	}
+	mmHashAccessToken.t.Fatalf("Unexpected call to CryptoMock.HashAccessToken. %v", accessToken)
+	return
+}
+
+// HashAccessTokenAfterCounter returns a count of finished CryptoMock.HashAccessToken invocations
+func (mmHashAccessToken *CryptoMock) HashAccessTokenAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmHashAccessToken.afterHashAccessTokenCounter)
+}
+
+// HashAccessTokenBeforeCounter returns a count of CryptoMock.HashAccessToken invocations
+func (mmHashAccessToken *CryptoMock) HashAccessTokenBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmHashAccessToken.beforeHashAccessTokenCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.HashAccessToken.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmHashAccessToken *mCryptoMockHashAccessToken) Calls() []*CryptoMockHashAccessTokenParams {
+	mmHashAccessToken.mutex.RLock()
+
+	argCopy := make([]*CryptoMockHashAccessTokenParams, len(mmHashAccessToken.callArgs))
+	copy(argCopy, mmHashAccessToken.callArgs)
+
+	mmHashAccessToken.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockHashAccessTokenDone returns true if the count of the HashAccessToken invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockHashAccessTokenDone() bool {
+	if m.HashAccessTokenMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.HashAccessTokenMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.HashAccessTokenMock.invocationsDone()
+}
+
+// MinimockHashAccessTokenInspect logs each unmet expectation
+func (m *CryptoMock) MinimockHashAccessTokenInspect() {
+	for _, e := range m.HashAccessTokenMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.HashAccessToken at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterHashAccessTokenCounter := mm_atomic.LoadUint64(&m.afterHashAccessTokenCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.HashAccessTokenMock.defaultExpectation != nil && afterHashAccessTokenCounter < 1 {
+		if m.HashAccessTokenMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.HashAccessToken at\n%s", m.HashAccessTokenMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.HashAccessToken at\n%s with params: %#v", m.HashAccessTokenMock.defaultExpectation.expectationOrigins.origin, *m.HashAccessTokenMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcHashAccessToken != nil && afterHashAccessTokenCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.HashAccessToken at\n%s", m.funcHashAccessTokenOrigin)
+	}
+
+	if !m.HashAccessTokenMock.invocationsDone() && afterHashAccessTokenCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.HashAccessToken at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.HashAccessTokenMock.expectedInvocations), m.HashAccessTokenMock.expectedInvocationsOrigin, afterHashAccessTokenCounter)
+	}
+}
+
 type mCryptoMockHashCredential struct {
 	optional           bool
 	mock               *CryptoMock
@@ -2524,6 +2875,317 @@ func (m *CryptoMock) MinimockHashCredentialInspect() {
 	if !m.HashCredentialMock.invocationsDone() && afterHashCredentialCounter > 0 {
 		m.t.Errorf("Expected %d calls to CryptoMock.HashCredential at\n%s but found %d calls",
 			mm_atomic.LoadUint64(&m.HashCredentialMock.expectedInvocations), m.HashCredentialMock.expectedInvocationsOrigin, afterHashCredentialCounter)
+	}
+}
+
+type mCryptoMockHashSessionSecret struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockHashSessionSecretExpectation
+	expectations       []*CryptoMockHashSessionSecretExpectation
+
+	callArgs []*CryptoMockHashSessionSecretParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockHashSessionSecretExpectation specifies expectation struct of the Crypto.HashSessionSecret
+type CryptoMockHashSessionSecretExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockHashSessionSecretParams
+	paramPtrs          *CryptoMockHashSessionSecretParamPtrs
+	expectationOrigins CryptoMockHashSessionSecretExpectationOrigins
+	results            *CryptoMockHashSessionSecretResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockHashSessionSecretParams contains parameters of the Crypto.HashSessionSecret
+type CryptoMockHashSessionSecretParams struct {
+	secret string
+}
+
+// CryptoMockHashSessionSecretParamPtrs contains pointers to parameters of the Crypto.HashSessionSecret
+type CryptoMockHashSessionSecretParamPtrs struct {
+	secret *string
+}
+
+// CryptoMockHashSessionSecretResults contains results of the Crypto.HashSessionSecret
+type CryptoMockHashSessionSecretResults struct {
+	ba1 []byte
+}
+
+// CryptoMockHashSessionSecretOrigins contains origins of expectations of the Crypto.HashSessionSecret
+type CryptoMockHashSessionSecretExpectationOrigins struct {
+	origin       string
+	originSecret string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Optional() *mCryptoMockHashSessionSecret {
+	mmHashSessionSecret.optional = true
+	return mmHashSessionSecret
+}
+
+// Expect sets up expected params for Crypto.HashSessionSecret
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Expect(secret string) *mCryptoMockHashSessionSecret {
+	if mmHashSessionSecret.mock.funcHashSessionSecret != nil {
+		mmHashSessionSecret.mock.t.Fatalf("CryptoMock.HashSessionSecret mock is already set by Set")
+	}
+
+	if mmHashSessionSecret.defaultExpectation == nil {
+		mmHashSessionSecret.defaultExpectation = &CryptoMockHashSessionSecretExpectation{}
+	}
+
+	if mmHashSessionSecret.defaultExpectation.paramPtrs != nil {
+		mmHashSessionSecret.mock.t.Fatalf("CryptoMock.HashSessionSecret mock is already set by ExpectParams functions")
+	}
+
+	mmHashSessionSecret.defaultExpectation.params = &CryptoMockHashSessionSecretParams{secret}
+	mmHashSessionSecret.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmHashSessionSecret.expectations {
+		if minimock.Equal(e.params, mmHashSessionSecret.defaultExpectation.params) {
+			mmHashSessionSecret.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmHashSessionSecret.defaultExpectation.params)
+		}
+	}
+
+	return mmHashSessionSecret
+}
+
+// ExpectSecretParam1 sets up expected param secret for Crypto.HashSessionSecret
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) ExpectSecretParam1(secret string) *mCryptoMockHashSessionSecret {
+	if mmHashSessionSecret.mock.funcHashSessionSecret != nil {
+		mmHashSessionSecret.mock.t.Fatalf("CryptoMock.HashSessionSecret mock is already set by Set")
+	}
+
+	if mmHashSessionSecret.defaultExpectation == nil {
+		mmHashSessionSecret.defaultExpectation = &CryptoMockHashSessionSecretExpectation{}
+	}
+
+	if mmHashSessionSecret.defaultExpectation.params != nil {
+		mmHashSessionSecret.mock.t.Fatalf("CryptoMock.HashSessionSecret mock is already set by Expect")
+	}
+
+	if mmHashSessionSecret.defaultExpectation.paramPtrs == nil {
+		mmHashSessionSecret.defaultExpectation.paramPtrs = &CryptoMockHashSessionSecretParamPtrs{}
+	}
+	mmHashSessionSecret.defaultExpectation.paramPtrs.secret = &secret
+	mmHashSessionSecret.defaultExpectation.expectationOrigins.originSecret = minimock.CallerInfo(1)
+
+	return mmHashSessionSecret
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.HashSessionSecret
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Inspect(f func(secret string)) *mCryptoMockHashSessionSecret {
+	if mmHashSessionSecret.mock.inspectFuncHashSessionSecret != nil {
+		mmHashSessionSecret.mock.t.Fatalf("Inspect function is already set for CryptoMock.HashSessionSecret")
+	}
+
+	mmHashSessionSecret.mock.inspectFuncHashSessionSecret = f
+
+	return mmHashSessionSecret
+}
+
+// Return sets up results that will be returned by Crypto.HashSessionSecret
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Return(ba1 []byte) *CryptoMock {
+	if mmHashSessionSecret.mock.funcHashSessionSecret != nil {
+		mmHashSessionSecret.mock.t.Fatalf("CryptoMock.HashSessionSecret mock is already set by Set")
+	}
+
+	if mmHashSessionSecret.defaultExpectation == nil {
+		mmHashSessionSecret.defaultExpectation = &CryptoMockHashSessionSecretExpectation{mock: mmHashSessionSecret.mock}
+	}
+	mmHashSessionSecret.defaultExpectation.results = &CryptoMockHashSessionSecretResults{ba1}
+	mmHashSessionSecret.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmHashSessionSecret.mock
+}
+
+// Set uses given function f to mock the Crypto.HashSessionSecret method
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Set(f func(secret string) (ba1 []byte)) *CryptoMock {
+	if mmHashSessionSecret.defaultExpectation != nil {
+		mmHashSessionSecret.mock.t.Fatalf("Default expectation is already set for the Crypto.HashSessionSecret method")
+	}
+
+	if len(mmHashSessionSecret.expectations) > 0 {
+		mmHashSessionSecret.mock.t.Fatalf("Some expectations are already set for the Crypto.HashSessionSecret method")
+	}
+
+	mmHashSessionSecret.mock.funcHashSessionSecret = f
+	mmHashSessionSecret.mock.funcHashSessionSecretOrigin = minimock.CallerInfo(1)
+	return mmHashSessionSecret.mock
+}
+
+// When sets expectation for the Crypto.HashSessionSecret which will trigger the result defined by the following
+// Then helper
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) When(secret string) *CryptoMockHashSessionSecretExpectation {
+	if mmHashSessionSecret.mock.funcHashSessionSecret != nil {
+		mmHashSessionSecret.mock.t.Fatalf("CryptoMock.HashSessionSecret mock is already set by Set")
+	}
+
+	expectation := &CryptoMockHashSessionSecretExpectation{
+		mock:               mmHashSessionSecret.mock,
+		params:             &CryptoMockHashSessionSecretParams{secret},
+		expectationOrigins: CryptoMockHashSessionSecretExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmHashSessionSecret.expectations = append(mmHashSessionSecret.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.HashSessionSecret return parameters for the expectation previously defined by the When method
+func (e *CryptoMockHashSessionSecretExpectation) Then(ba1 []byte) *CryptoMock {
+	e.results = &CryptoMockHashSessionSecretResults{ba1}
+	return e.mock
+}
+
+// Times sets number of times Crypto.HashSessionSecret should be invoked
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Times(n uint64) *mCryptoMockHashSessionSecret {
+	if n == 0 {
+		mmHashSessionSecret.mock.t.Fatalf("Times of CryptoMock.HashSessionSecret mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmHashSessionSecret.expectedInvocations, n)
+	mmHashSessionSecret.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmHashSessionSecret
+}
+
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) invocationsDone() bool {
+	if len(mmHashSessionSecret.expectations) == 0 && mmHashSessionSecret.defaultExpectation == nil && mmHashSessionSecret.mock.funcHashSessionSecret == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmHashSessionSecret.mock.afterHashSessionSecretCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmHashSessionSecret.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// HashSessionSecret implements mm_port.Crypto
+func (mmHashSessionSecret *CryptoMock) HashSessionSecret(secret string) (ba1 []byte) {
+	mm_atomic.AddUint64(&mmHashSessionSecret.beforeHashSessionSecretCounter, 1)
+	defer mm_atomic.AddUint64(&mmHashSessionSecret.afterHashSessionSecretCounter, 1)
+
+	mmHashSessionSecret.t.Helper()
+
+	if mmHashSessionSecret.inspectFuncHashSessionSecret != nil {
+		mmHashSessionSecret.inspectFuncHashSessionSecret(secret)
+	}
+
+	mm_params := CryptoMockHashSessionSecretParams{secret}
+
+	// Record call args
+	mmHashSessionSecret.HashSessionSecretMock.mutex.Lock()
+	mmHashSessionSecret.HashSessionSecretMock.callArgs = append(mmHashSessionSecret.HashSessionSecretMock.callArgs, &mm_params)
+	mmHashSessionSecret.HashSessionSecretMock.mutex.Unlock()
+
+	for _, e := range mmHashSessionSecret.HashSessionSecretMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.ba1
+		}
+	}
+
+	if mmHashSessionSecret.HashSessionSecretMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmHashSessionSecret.HashSessionSecretMock.defaultExpectation.Counter, 1)
+		mm_want := mmHashSessionSecret.HashSessionSecretMock.defaultExpectation.params
+		mm_want_ptrs := mmHashSessionSecret.HashSessionSecretMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockHashSessionSecretParams{secret}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.secret != nil && !minimock.Equal(*mm_want_ptrs.secret, mm_got.secret) {
+				mmHashSessionSecret.t.Errorf("CryptoMock.HashSessionSecret got unexpected parameter secret, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmHashSessionSecret.HashSessionSecretMock.defaultExpectation.expectationOrigins.originSecret, *mm_want_ptrs.secret, mm_got.secret, minimock.Diff(*mm_want_ptrs.secret, mm_got.secret))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmHashSessionSecret.t.Errorf("CryptoMock.HashSessionSecret got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmHashSessionSecret.HashSessionSecretMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmHashSessionSecret.HashSessionSecretMock.defaultExpectation.results
+		if mm_results == nil {
+			mmHashSessionSecret.t.Fatal("No results are set for the CryptoMock.HashSessionSecret")
+		}
+		return (*mm_results).ba1
+	}
+	if mmHashSessionSecret.funcHashSessionSecret != nil {
+		return mmHashSessionSecret.funcHashSessionSecret(secret)
+	}
+	mmHashSessionSecret.t.Fatalf("Unexpected call to CryptoMock.HashSessionSecret. %v", secret)
+	return
+}
+
+// HashSessionSecretAfterCounter returns a count of finished CryptoMock.HashSessionSecret invocations
+func (mmHashSessionSecret *CryptoMock) HashSessionSecretAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmHashSessionSecret.afterHashSessionSecretCounter)
+}
+
+// HashSessionSecretBeforeCounter returns a count of CryptoMock.HashSessionSecret invocations
+func (mmHashSessionSecret *CryptoMock) HashSessionSecretBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmHashSessionSecret.beforeHashSessionSecretCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.HashSessionSecret.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmHashSessionSecret *mCryptoMockHashSessionSecret) Calls() []*CryptoMockHashSessionSecretParams {
+	mmHashSessionSecret.mutex.RLock()
+
+	argCopy := make([]*CryptoMockHashSessionSecretParams, len(mmHashSessionSecret.callArgs))
+	copy(argCopy, mmHashSessionSecret.callArgs)
+
+	mmHashSessionSecret.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockHashSessionSecretDone returns true if the count of the HashSessionSecret invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockHashSessionSecretDone() bool {
+	if m.HashSessionSecretMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.HashSessionSecretMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.HashSessionSecretMock.invocationsDone()
+}
+
+// MinimockHashSessionSecretInspect logs each unmet expectation
+func (m *CryptoMock) MinimockHashSessionSecretInspect() {
+	for _, e := range m.HashSessionSecretMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.HashSessionSecret at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterHashSessionSecretCounter := mm_atomic.LoadUint64(&m.afterHashSessionSecretCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.HashSessionSecretMock.defaultExpectation != nil && afterHashSessionSecretCounter < 1 {
+		if m.HashSessionSecretMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.HashSessionSecret at\n%s", m.HashSessionSecretMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.HashSessionSecret at\n%s with params: %#v", m.HashSessionSecretMock.defaultExpectation.expectationOrigins.origin, *m.HashSessionSecretMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcHashSessionSecret != nil && afterHashSessionSecretCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.HashSessionSecret at\n%s", m.funcHashSessionSecretOrigin)
+	}
+
+	if !m.HashSessionSecretMock.invocationsDone() && afterHashSessionSecretCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.HashSessionSecret at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.HashSessionSecretMock.expectedInvocations), m.HashSessionSecretMock.expectedInvocationsOrigin, afterHashSessionSecretCounter)
 	}
 }
 
@@ -3615,6 +4277,317 @@ func (m *CryptoMock) MinimockMarshalJWKSetInspect() {
 	if !m.MarshalJWKSetMock.invocationsDone() && afterMarshalJWKSetCounter > 0 {
 		m.t.Errorf("Expected %d calls to CryptoMock.MarshalJWKSet at\n%s but found %d calls",
 			mm_atomic.LoadUint64(&m.MarshalJWKSetMock.expectedInvocations), m.MarshalJWKSetMock.expectedInvocationsOrigin, afterMarshalJWKSetCounter)
+	}
+}
+
+type mCryptoMockPKCEChallenge struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockPKCEChallengeExpectation
+	expectations       []*CryptoMockPKCEChallengeExpectation
+
+	callArgs []*CryptoMockPKCEChallengeParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockPKCEChallengeExpectation specifies expectation struct of the Crypto.PKCEChallenge
+type CryptoMockPKCEChallengeExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockPKCEChallengeParams
+	paramPtrs          *CryptoMockPKCEChallengeParamPtrs
+	expectationOrigins CryptoMockPKCEChallengeExpectationOrigins
+	results            *CryptoMockPKCEChallengeResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockPKCEChallengeParams contains parameters of the Crypto.PKCEChallenge
+type CryptoMockPKCEChallengeParams struct {
+	verifier string
+}
+
+// CryptoMockPKCEChallengeParamPtrs contains pointers to parameters of the Crypto.PKCEChallenge
+type CryptoMockPKCEChallengeParamPtrs struct {
+	verifier *string
+}
+
+// CryptoMockPKCEChallengeResults contains results of the Crypto.PKCEChallenge
+type CryptoMockPKCEChallengeResults struct {
+	s1 string
+}
+
+// CryptoMockPKCEChallengeOrigins contains origins of expectations of the Crypto.PKCEChallenge
+type CryptoMockPKCEChallengeExpectationOrigins struct {
+	origin         string
+	originVerifier string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Optional() *mCryptoMockPKCEChallenge {
+	mmPKCEChallenge.optional = true
+	return mmPKCEChallenge
+}
+
+// Expect sets up expected params for Crypto.PKCEChallenge
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Expect(verifier string) *mCryptoMockPKCEChallenge {
+	if mmPKCEChallenge.mock.funcPKCEChallenge != nil {
+		mmPKCEChallenge.mock.t.Fatalf("CryptoMock.PKCEChallenge mock is already set by Set")
+	}
+
+	if mmPKCEChallenge.defaultExpectation == nil {
+		mmPKCEChallenge.defaultExpectation = &CryptoMockPKCEChallengeExpectation{}
+	}
+
+	if mmPKCEChallenge.defaultExpectation.paramPtrs != nil {
+		mmPKCEChallenge.mock.t.Fatalf("CryptoMock.PKCEChallenge mock is already set by ExpectParams functions")
+	}
+
+	mmPKCEChallenge.defaultExpectation.params = &CryptoMockPKCEChallengeParams{verifier}
+	mmPKCEChallenge.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmPKCEChallenge.expectations {
+		if minimock.Equal(e.params, mmPKCEChallenge.defaultExpectation.params) {
+			mmPKCEChallenge.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmPKCEChallenge.defaultExpectation.params)
+		}
+	}
+
+	return mmPKCEChallenge
+}
+
+// ExpectVerifierParam1 sets up expected param verifier for Crypto.PKCEChallenge
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) ExpectVerifierParam1(verifier string) *mCryptoMockPKCEChallenge {
+	if mmPKCEChallenge.mock.funcPKCEChallenge != nil {
+		mmPKCEChallenge.mock.t.Fatalf("CryptoMock.PKCEChallenge mock is already set by Set")
+	}
+
+	if mmPKCEChallenge.defaultExpectation == nil {
+		mmPKCEChallenge.defaultExpectation = &CryptoMockPKCEChallengeExpectation{}
+	}
+
+	if mmPKCEChallenge.defaultExpectation.params != nil {
+		mmPKCEChallenge.mock.t.Fatalf("CryptoMock.PKCEChallenge mock is already set by Expect")
+	}
+
+	if mmPKCEChallenge.defaultExpectation.paramPtrs == nil {
+		mmPKCEChallenge.defaultExpectation.paramPtrs = &CryptoMockPKCEChallengeParamPtrs{}
+	}
+	mmPKCEChallenge.defaultExpectation.paramPtrs.verifier = &verifier
+	mmPKCEChallenge.defaultExpectation.expectationOrigins.originVerifier = minimock.CallerInfo(1)
+
+	return mmPKCEChallenge
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.PKCEChallenge
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Inspect(f func(verifier string)) *mCryptoMockPKCEChallenge {
+	if mmPKCEChallenge.mock.inspectFuncPKCEChallenge != nil {
+		mmPKCEChallenge.mock.t.Fatalf("Inspect function is already set for CryptoMock.PKCEChallenge")
+	}
+
+	mmPKCEChallenge.mock.inspectFuncPKCEChallenge = f
+
+	return mmPKCEChallenge
+}
+
+// Return sets up results that will be returned by Crypto.PKCEChallenge
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Return(s1 string) *CryptoMock {
+	if mmPKCEChallenge.mock.funcPKCEChallenge != nil {
+		mmPKCEChallenge.mock.t.Fatalf("CryptoMock.PKCEChallenge mock is already set by Set")
+	}
+
+	if mmPKCEChallenge.defaultExpectation == nil {
+		mmPKCEChallenge.defaultExpectation = &CryptoMockPKCEChallengeExpectation{mock: mmPKCEChallenge.mock}
+	}
+	mmPKCEChallenge.defaultExpectation.results = &CryptoMockPKCEChallengeResults{s1}
+	mmPKCEChallenge.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmPKCEChallenge.mock
+}
+
+// Set uses given function f to mock the Crypto.PKCEChallenge method
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Set(f func(verifier string) (s1 string)) *CryptoMock {
+	if mmPKCEChallenge.defaultExpectation != nil {
+		mmPKCEChallenge.mock.t.Fatalf("Default expectation is already set for the Crypto.PKCEChallenge method")
+	}
+
+	if len(mmPKCEChallenge.expectations) > 0 {
+		mmPKCEChallenge.mock.t.Fatalf("Some expectations are already set for the Crypto.PKCEChallenge method")
+	}
+
+	mmPKCEChallenge.mock.funcPKCEChallenge = f
+	mmPKCEChallenge.mock.funcPKCEChallengeOrigin = minimock.CallerInfo(1)
+	return mmPKCEChallenge.mock
+}
+
+// When sets expectation for the Crypto.PKCEChallenge which will trigger the result defined by the following
+// Then helper
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) When(verifier string) *CryptoMockPKCEChallengeExpectation {
+	if mmPKCEChallenge.mock.funcPKCEChallenge != nil {
+		mmPKCEChallenge.mock.t.Fatalf("CryptoMock.PKCEChallenge mock is already set by Set")
+	}
+
+	expectation := &CryptoMockPKCEChallengeExpectation{
+		mock:               mmPKCEChallenge.mock,
+		params:             &CryptoMockPKCEChallengeParams{verifier},
+		expectationOrigins: CryptoMockPKCEChallengeExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmPKCEChallenge.expectations = append(mmPKCEChallenge.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.PKCEChallenge return parameters for the expectation previously defined by the When method
+func (e *CryptoMockPKCEChallengeExpectation) Then(s1 string) *CryptoMock {
+	e.results = &CryptoMockPKCEChallengeResults{s1}
+	return e.mock
+}
+
+// Times sets number of times Crypto.PKCEChallenge should be invoked
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Times(n uint64) *mCryptoMockPKCEChallenge {
+	if n == 0 {
+		mmPKCEChallenge.mock.t.Fatalf("Times of CryptoMock.PKCEChallenge mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmPKCEChallenge.expectedInvocations, n)
+	mmPKCEChallenge.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmPKCEChallenge
+}
+
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) invocationsDone() bool {
+	if len(mmPKCEChallenge.expectations) == 0 && mmPKCEChallenge.defaultExpectation == nil && mmPKCEChallenge.mock.funcPKCEChallenge == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmPKCEChallenge.mock.afterPKCEChallengeCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmPKCEChallenge.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// PKCEChallenge implements mm_port.Crypto
+func (mmPKCEChallenge *CryptoMock) PKCEChallenge(verifier string) (s1 string) {
+	mm_atomic.AddUint64(&mmPKCEChallenge.beforePKCEChallengeCounter, 1)
+	defer mm_atomic.AddUint64(&mmPKCEChallenge.afterPKCEChallengeCounter, 1)
+
+	mmPKCEChallenge.t.Helper()
+
+	if mmPKCEChallenge.inspectFuncPKCEChallenge != nil {
+		mmPKCEChallenge.inspectFuncPKCEChallenge(verifier)
+	}
+
+	mm_params := CryptoMockPKCEChallengeParams{verifier}
+
+	// Record call args
+	mmPKCEChallenge.PKCEChallengeMock.mutex.Lock()
+	mmPKCEChallenge.PKCEChallengeMock.callArgs = append(mmPKCEChallenge.PKCEChallengeMock.callArgs, &mm_params)
+	mmPKCEChallenge.PKCEChallengeMock.mutex.Unlock()
+
+	for _, e := range mmPKCEChallenge.PKCEChallengeMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.s1
+		}
+	}
+
+	if mmPKCEChallenge.PKCEChallengeMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmPKCEChallenge.PKCEChallengeMock.defaultExpectation.Counter, 1)
+		mm_want := mmPKCEChallenge.PKCEChallengeMock.defaultExpectation.params
+		mm_want_ptrs := mmPKCEChallenge.PKCEChallengeMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockPKCEChallengeParams{verifier}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.verifier != nil && !minimock.Equal(*mm_want_ptrs.verifier, mm_got.verifier) {
+				mmPKCEChallenge.t.Errorf("CryptoMock.PKCEChallenge got unexpected parameter verifier, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmPKCEChallenge.PKCEChallengeMock.defaultExpectation.expectationOrigins.originVerifier, *mm_want_ptrs.verifier, mm_got.verifier, minimock.Diff(*mm_want_ptrs.verifier, mm_got.verifier))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmPKCEChallenge.t.Errorf("CryptoMock.PKCEChallenge got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmPKCEChallenge.PKCEChallengeMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmPKCEChallenge.PKCEChallengeMock.defaultExpectation.results
+		if mm_results == nil {
+			mmPKCEChallenge.t.Fatal("No results are set for the CryptoMock.PKCEChallenge")
+		}
+		return (*mm_results).s1
+	}
+	if mmPKCEChallenge.funcPKCEChallenge != nil {
+		return mmPKCEChallenge.funcPKCEChallenge(verifier)
+	}
+	mmPKCEChallenge.t.Fatalf("Unexpected call to CryptoMock.PKCEChallenge. %v", verifier)
+	return
+}
+
+// PKCEChallengeAfterCounter returns a count of finished CryptoMock.PKCEChallenge invocations
+func (mmPKCEChallenge *CryptoMock) PKCEChallengeAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmPKCEChallenge.afterPKCEChallengeCounter)
+}
+
+// PKCEChallengeBeforeCounter returns a count of CryptoMock.PKCEChallenge invocations
+func (mmPKCEChallenge *CryptoMock) PKCEChallengeBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmPKCEChallenge.beforePKCEChallengeCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.PKCEChallenge.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmPKCEChallenge *mCryptoMockPKCEChallenge) Calls() []*CryptoMockPKCEChallengeParams {
+	mmPKCEChallenge.mutex.RLock()
+
+	argCopy := make([]*CryptoMockPKCEChallengeParams, len(mmPKCEChallenge.callArgs))
+	copy(argCopy, mmPKCEChallenge.callArgs)
+
+	mmPKCEChallenge.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockPKCEChallengeDone returns true if the count of the PKCEChallenge invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockPKCEChallengeDone() bool {
+	if m.PKCEChallengeMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.PKCEChallengeMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.PKCEChallengeMock.invocationsDone()
+}
+
+// MinimockPKCEChallengeInspect logs each unmet expectation
+func (m *CryptoMock) MinimockPKCEChallengeInspect() {
+	for _, e := range m.PKCEChallengeMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.PKCEChallenge at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterPKCEChallengeCounter := mm_atomic.LoadUint64(&m.afterPKCEChallengeCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.PKCEChallengeMock.defaultExpectation != nil && afterPKCEChallengeCounter < 1 {
+		if m.PKCEChallengeMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.PKCEChallenge at\n%s", m.PKCEChallengeMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.PKCEChallenge at\n%s with params: %#v", m.PKCEChallengeMock.defaultExpectation.expectationOrigins.origin, *m.PKCEChallengeMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcPKCEChallenge != nil && afterPKCEChallengeCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.PKCEChallenge at\n%s", m.funcPKCEChallengeOrigin)
+	}
+
+	if !m.PKCEChallengeMock.invocationsDone() && afterPKCEChallengeCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.PKCEChallenge at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.PKCEChallengeMock.expectedInvocations), m.PKCEChallengeMock.expectedInvocationsOrigin, afterPKCEChallengeCounter)
 	}
 }
 
@@ -6703,6 +7676,348 @@ func (m *CryptoMock) MinimockVerifyLogoutHintInspect() {
 	}
 }
 
+type mCryptoMockVerifyPKCEVerifier struct {
+	optional           bool
+	mock               *CryptoMock
+	defaultExpectation *CryptoMockVerifyPKCEVerifierExpectation
+	expectations       []*CryptoMockVerifyPKCEVerifierExpectation
+
+	callArgs []*CryptoMockVerifyPKCEVerifierParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// CryptoMockVerifyPKCEVerifierExpectation specifies expectation struct of the Crypto.VerifyPKCEVerifier
+type CryptoMockVerifyPKCEVerifierExpectation struct {
+	mock               *CryptoMock
+	params             *CryptoMockVerifyPKCEVerifierParams
+	paramPtrs          *CryptoMockVerifyPKCEVerifierParamPtrs
+	expectationOrigins CryptoMockVerifyPKCEVerifierExpectationOrigins
+	results            *CryptoMockVerifyPKCEVerifierResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// CryptoMockVerifyPKCEVerifierParams contains parameters of the Crypto.VerifyPKCEVerifier
+type CryptoMockVerifyPKCEVerifierParams struct {
+	challenge string
+	verifier  string
+}
+
+// CryptoMockVerifyPKCEVerifierParamPtrs contains pointers to parameters of the Crypto.VerifyPKCEVerifier
+type CryptoMockVerifyPKCEVerifierParamPtrs struct {
+	challenge *string
+	verifier  *string
+}
+
+// CryptoMockVerifyPKCEVerifierResults contains results of the Crypto.VerifyPKCEVerifier
+type CryptoMockVerifyPKCEVerifierResults struct {
+	b1 bool
+}
+
+// CryptoMockVerifyPKCEVerifierOrigins contains origins of expectations of the Crypto.VerifyPKCEVerifier
+type CryptoMockVerifyPKCEVerifierExpectationOrigins struct {
+	origin          string
+	originChallenge string
+	originVerifier  string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Optional() *mCryptoMockVerifyPKCEVerifier {
+	mmVerifyPKCEVerifier.optional = true
+	return mmVerifyPKCEVerifier
+}
+
+// Expect sets up expected params for Crypto.VerifyPKCEVerifier
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Expect(challenge string, verifier string) *mCryptoMockVerifyPKCEVerifier {
+	if mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Set")
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation == nil {
+		mmVerifyPKCEVerifier.defaultExpectation = &CryptoMockVerifyPKCEVerifierExpectation{}
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation.paramPtrs != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by ExpectParams functions")
+	}
+
+	mmVerifyPKCEVerifier.defaultExpectation.params = &CryptoMockVerifyPKCEVerifierParams{challenge, verifier}
+	mmVerifyPKCEVerifier.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmVerifyPKCEVerifier.expectations {
+		if minimock.Equal(e.params, mmVerifyPKCEVerifier.defaultExpectation.params) {
+			mmVerifyPKCEVerifier.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmVerifyPKCEVerifier.defaultExpectation.params)
+		}
+	}
+
+	return mmVerifyPKCEVerifier
+}
+
+// ExpectChallengeParam1 sets up expected param challenge for Crypto.VerifyPKCEVerifier
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) ExpectChallengeParam1(challenge string) *mCryptoMockVerifyPKCEVerifier {
+	if mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Set")
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation == nil {
+		mmVerifyPKCEVerifier.defaultExpectation = &CryptoMockVerifyPKCEVerifierExpectation{}
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation.params != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Expect")
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation.paramPtrs == nil {
+		mmVerifyPKCEVerifier.defaultExpectation.paramPtrs = &CryptoMockVerifyPKCEVerifierParamPtrs{}
+	}
+	mmVerifyPKCEVerifier.defaultExpectation.paramPtrs.challenge = &challenge
+	mmVerifyPKCEVerifier.defaultExpectation.expectationOrigins.originChallenge = minimock.CallerInfo(1)
+
+	return mmVerifyPKCEVerifier
+}
+
+// ExpectVerifierParam2 sets up expected param verifier for Crypto.VerifyPKCEVerifier
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) ExpectVerifierParam2(verifier string) *mCryptoMockVerifyPKCEVerifier {
+	if mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Set")
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation == nil {
+		mmVerifyPKCEVerifier.defaultExpectation = &CryptoMockVerifyPKCEVerifierExpectation{}
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation.params != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Expect")
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation.paramPtrs == nil {
+		mmVerifyPKCEVerifier.defaultExpectation.paramPtrs = &CryptoMockVerifyPKCEVerifierParamPtrs{}
+	}
+	mmVerifyPKCEVerifier.defaultExpectation.paramPtrs.verifier = &verifier
+	mmVerifyPKCEVerifier.defaultExpectation.expectationOrigins.originVerifier = minimock.CallerInfo(1)
+
+	return mmVerifyPKCEVerifier
+}
+
+// Inspect accepts an inspector function that has same arguments as the Crypto.VerifyPKCEVerifier
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Inspect(f func(challenge string, verifier string)) *mCryptoMockVerifyPKCEVerifier {
+	if mmVerifyPKCEVerifier.mock.inspectFuncVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("Inspect function is already set for CryptoMock.VerifyPKCEVerifier")
+	}
+
+	mmVerifyPKCEVerifier.mock.inspectFuncVerifyPKCEVerifier = f
+
+	return mmVerifyPKCEVerifier
+}
+
+// Return sets up results that will be returned by Crypto.VerifyPKCEVerifier
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Return(b1 bool) *CryptoMock {
+	if mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Set")
+	}
+
+	if mmVerifyPKCEVerifier.defaultExpectation == nil {
+		mmVerifyPKCEVerifier.defaultExpectation = &CryptoMockVerifyPKCEVerifierExpectation{mock: mmVerifyPKCEVerifier.mock}
+	}
+	mmVerifyPKCEVerifier.defaultExpectation.results = &CryptoMockVerifyPKCEVerifierResults{b1}
+	mmVerifyPKCEVerifier.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmVerifyPKCEVerifier.mock
+}
+
+// Set uses given function f to mock the Crypto.VerifyPKCEVerifier method
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Set(f func(challenge string, verifier string) (b1 bool)) *CryptoMock {
+	if mmVerifyPKCEVerifier.defaultExpectation != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("Default expectation is already set for the Crypto.VerifyPKCEVerifier method")
+	}
+
+	if len(mmVerifyPKCEVerifier.expectations) > 0 {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("Some expectations are already set for the Crypto.VerifyPKCEVerifier method")
+	}
+
+	mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier = f
+	mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifierOrigin = minimock.CallerInfo(1)
+	return mmVerifyPKCEVerifier.mock
+}
+
+// When sets expectation for the Crypto.VerifyPKCEVerifier which will trigger the result defined by the following
+// Then helper
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) When(challenge string, verifier string) *CryptoMockVerifyPKCEVerifierExpectation {
+	if mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("CryptoMock.VerifyPKCEVerifier mock is already set by Set")
+	}
+
+	expectation := &CryptoMockVerifyPKCEVerifierExpectation{
+		mock:               mmVerifyPKCEVerifier.mock,
+		params:             &CryptoMockVerifyPKCEVerifierParams{challenge, verifier},
+		expectationOrigins: CryptoMockVerifyPKCEVerifierExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmVerifyPKCEVerifier.expectations = append(mmVerifyPKCEVerifier.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Crypto.VerifyPKCEVerifier return parameters for the expectation previously defined by the When method
+func (e *CryptoMockVerifyPKCEVerifierExpectation) Then(b1 bool) *CryptoMock {
+	e.results = &CryptoMockVerifyPKCEVerifierResults{b1}
+	return e.mock
+}
+
+// Times sets number of times Crypto.VerifyPKCEVerifier should be invoked
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Times(n uint64) *mCryptoMockVerifyPKCEVerifier {
+	if n == 0 {
+		mmVerifyPKCEVerifier.mock.t.Fatalf("Times of CryptoMock.VerifyPKCEVerifier mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmVerifyPKCEVerifier.expectedInvocations, n)
+	mmVerifyPKCEVerifier.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmVerifyPKCEVerifier
+}
+
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) invocationsDone() bool {
+	if len(mmVerifyPKCEVerifier.expectations) == 0 && mmVerifyPKCEVerifier.defaultExpectation == nil && mmVerifyPKCEVerifier.mock.funcVerifyPKCEVerifier == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmVerifyPKCEVerifier.mock.afterVerifyPKCEVerifierCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmVerifyPKCEVerifier.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// VerifyPKCEVerifier implements mm_port.Crypto
+func (mmVerifyPKCEVerifier *CryptoMock) VerifyPKCEVerifier(challenge string, verifier string) (b1 bool) {
+	mm_atomic.AddUint64(&mmVerifyPKCEVerifier.beforeVerifyPKCEVerifierCounter, 1)
+	defer mm_atomic.AddUint64(&mmVerifyPKCEVerifier.afterVerifyPKCEVerifierCounter, 1)
+
+	mmVerifyPKCEVerifier.t.Helper()
+
+	if mmVerifyPKCEVerifier.inspectFuncVerifyPKCEVerifier != nil {
+		mmVerifyPKCEVerifier.inspectFuncVerifyPKCEVerifier(challenge, verifier)
+	}
+
+	mm_params := CryptoMockVerifyPKCEVerifierParams{challenge, verifier}
+
+	// Record call args
+	mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.mutex.Lock()
+	mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.callArgs = append(mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.callArgs, &mm_params)
+	mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.mutex.Unlock()
+
+	for _, e := range mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.b1
+		}
+	}
+
+	if mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.Counter, 1)
+		mm_want := mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.params
+		mm_want_ptrs := mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.paramPtrs
+
+		mm_got := CryptoMockVerifyPKCEVerifierParams{challenge, verifier}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.challenge != nil && !minimock.Equal(*mm_want_ptrs.challenge, mm_got.challenge) {
+				mmVerifyPKCEVerifier.t.Errorf("CryptoMock.VerifyPKCEVerifier got unexpected parameter challenge, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.expectationOrigins.originChallenge, *mm_want_ptrs.challenge, mm_got.challenge, minimock.Diff(*mm_want_ptrs.challenge, mm_got.challenge))
+			}
+
+			if mm_want_ptrs.verifier != nil && !minimock.Equal(*mm_want_ptrs.verifier, mm_got.verifier) {
+				mmVerifyPKCEVerifier.t.Errorf("CryptoMock.VerifyPKCEVerifier got unexpected parameter verifier, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.expectationOrigins.originVerifier, *mm_want_ptrs.verifier, mm_got.verifier, minimock.Diff(*mm_want_ptrs.verifier, mm_got.verifier))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmVerifyPKCEVerifier.t.Errorf("CryptoMock.VerifyPKCEVerifier got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmVerifyPKCEVerifier.VerifyPKCEVerifierMock.defaultExpectation.results
+		if mm_results == nil {
+			mmVerifyPKCEVerifier.t.Fatal("No results are set for the CryptoMock.VerifyPKCEVerifier")
+		}
+		return (*mm_results).b1
+	}
+	if mmVerifyPKCEVerifier.funcVerifyPKCEVerifier != nil {
+		return mmVerifyPKCEVerifier.funcVerifyPKCEVerifier(challenge, verifier)
+	}
+	mmVerifyPKCEVerifier.t.Fatalf("Unexpected call to CryptoMock.VerifyPKCEVerifier. %v %v", challenge, verifier)
+	return
+}
+
+// VerifyPKCEVerifierAfterCounter returns a count of finished CryptoMock.VerifyPKCEVerifier invocations
+func (mmVerifyPKCEVerifier *CryptoMock) VerifyPKCEVerifierAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmVerifyPKCEVerifier.afterVerifyPKCEVerifierCounter)
+}
+
+// VerifyPKCEVerifierBeforeCounter returns a count of CryptoMock.VerifyPKCEVerifier invocations
+func (mmVerifyPKCEVerifier *CryptoMock) VerifyPKCEVerifierBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmVerifyPKCEVerifier.beforeVerifyPKCEVerifierCounter)
+}
+
+// Calls returns a list of arguments used in each call to CryptoMock.VerifyPKCEVerifier.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmVerifyPKCEVerifier *mCryptoMockVerifyPKCEVerifier) Calls() []*CryptoMockVerifyPKCEVerifierParams {
+	mmVerifyPKCEVerifier.mutex.RLock()
+
+	argCopy := make([]*CryptoMockVerifyPKCEVerifierParams, len(mmVerifyPKCEVerifier.callArgs))
+	copy(argCopy, mmVerifyPKCEVerifier.callArgs)
+
+	mmVerifyPKCEVerifier.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockVerifyPKCEVerifierDone returns true if the count of the VerifyPKCEVerifier invocations corresponds
+// the number of defined expectations
+func (m *CryptoMock) MinimockVerifyPKCEVerifierDone() bool {
+	if m.VerifyPKCEVerifierMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.VerifyPKCEVerifierMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.VerifyPKCEVerifierMock.invocationsDone()
+}
+
+// MinimockVerifyPKCEVerifierInspect logs each unmet expectation
+func (m *CryptoMock) MinimockVerifyPKCEVerifierInspect() {
+	for _, e := range m.VerifyPKCEVerifierMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to CryptoMock.VerifyPKCEVerifier at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterVerifyPKCEVerifierCounter := mm_atomic.LoadUint64(&m.afterVerifyPKCEVerifierCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.VerifyPKCEVerifierMock.defaultExpectation != nil && afterVerifyPKCEVerifierCounter < 1 {
+		if m.VerifyPKCEVerifierMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to CryptoMock.VerifyPKCEVerifier at\n%s", m.VerifyPKCEVerifierMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to CryptoMock.VerifyPKCEVerifier at\n%s with params: %#v", m.VerifyPKCEVerifierMock.defaultExpectation.expectationOrigins.origin, *m.VerifyPKCEVerifierMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcVerifyPKCEVerifier != nil && afterVerifyPKCEVerifierCounter < 1 {
+		m.t.Errorf("Expected call to CryptoMock.VerifyPKCEVerifier at\n%s", m.funcVerifyPKCEVerifierOrigin)
+	}
+
+	if !m.VerifyPKCEVerifierMock.invocationsDone() && afterVerifyPKCEVerifierCounter > 0 {
+		m.t.Errorf("Expected %d calls to CryptoMock.VerifyPKCEVerifier at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.VerifyPKCEVerifierMock.expectedInvocations), m.VerifyPKCEVerifierMock.expectedInvocationsOrigin, afterVerifyPKCEVerifierCounter)
+	}
+}
+
 type mCryptoMockVerifyToken struct {
 	optional           bool
 	mock               *CryptoMock
@@ -7031,13 +8346,19 @@ func (m *CryptoMock) MinimockFinish() {
 
 			m.MinimockFindPublicKeyInJWKSInspect()
 
+			m.MinimockHashAccessTokenInspect()
+
 			m.MinimockHashCredentialInspect()
+
+			m.MinimockHashSessionSecretInspect()
 
 			m.MinimockJWKSForTenantInspect()
 
 			m.MinimockMaintainKeysInspect()
 
 			m.MinimockMarshalJWKSetInspect()
+
+			m.MinimockPKCEChallengeInspect()
 
 			m.MinimockParseAndVerifyExternalTokenInspect()
 
@@ -7054,6 +8375,8 @@ func (m *CryptoMock) MinimockFinish() {
 			m.MinimockVerifyExternalTokenWithProviderInspect()
 
 			m.MinimockVerifyLogoutHintInspect()
+
+			m.MinimockVerifyPKCEVerifierInspect()
 
 			m.MinimockVerifyTokenInspect()
 		}
@@ -7085,10 +8408,13 @@ func (m *CryptoMock) minimockDone() bool {
 		m.MinimockExtractUnverifiedMetadataDone() &&
 		m.MinimockExtractUnverifiedRevocationMetadataDone() &&
 		m.MinimockFindPublicKeyInJWKSDone() &&
+		m.MinimockHashAccessTokenDone() &&
 		m.MinimockHashCredentialDone() &&
+		m.MinimockHashSessionSecretDone() &&
 		m.MinimockJWKSForTenantDone() &&
 		m.MinimockMaintainKeysDone() &&
 		m.MinimockMarshalJWKSetDone() &&
+		m.MinimockPKCEChallengeDone() &&
 		m.MinimockParseAndVerifyExternalTokenDone() &&
 		m.MinimockSignAccessTokenDone() &&
 		m.MinimockSignIDTokenDone() &&
@@ -7097,5 +8423,6 @@ func (m *CryptoMock) minimockDone() bool {
 		m.MinimockVerifyDPoPProofDone() &&
 		m.MinimockVerifyExternalTokenWithProviderDone() &&
 		m.MinimockVerifyLogoutHintDone() &&
+		m.MinimockVerifyPKCEVerifierDone() &&
 		m.MinimockVerifyTokenDone()
 }

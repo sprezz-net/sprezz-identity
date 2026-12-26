@@ -2,8 +2,6 @@ package service
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"fmt"
 	"net/url"
 	"strings"
@@ -65,16 +63,10 @@ func (s *OAuthService) checkDPoPClaims(proof *model.DPoPProof, method, requestUR
 	if age := s.clock.Now().Sub(proof.IssuedAt); age > dpopProofWindow || age < -dpopProofWindow {
 		return invalidDPoPProof("iat is not within %s of the time of this server", dpopProofWindow)
 	}
-	if accessToken != "" && proof.AccessTokenHash != accessTokenHash(accessToken) {
+	if accessToken != "" && proof.AccessTokenHash != s.crypto.HashAccessToken(accessToken) {
 		return invalidDPoPProof("ath is not the hash of the access token")
 	}
 	return nil
-}
-
-// accessTokenHash is the ath of a token: the base64url SHA-256 of its ASCII value (RFC 9449 section 4.2).
-func accessTokenHash(accessToken string) string {
-	sum := sha256.Sum256([]byte(accessToken))
-	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // sameDPoPURL compares the htu of a proof with the URL of the request, ignoring query and fragment, and normalising the

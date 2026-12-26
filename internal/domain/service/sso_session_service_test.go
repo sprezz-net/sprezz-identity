@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +19,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// sessionCrypto is a crypto port whose session hash is stable, so a hash stored at sign-in is the one looked up later.
+// What the hash is, is checked where it is computed (the crypto adapter); here only that it is the port that makes it.
+func sessionCrypto(t testing.TB) *portmock.CryptoMock {
+	t.Helper()
+	c := portmock.NewCryptoMock(minimock.NewController(t))
+	c.HashSessionSecretMock.Optional().Set(func(secret string) []byte {
+		sum := sha256.Sum256([]byte(secret))
+		return sum[:]
+	})
+	return c
+}
 
 // flowFixture runs the session service against the in-memory store, so the flow scenarios (start, bind, promote,
 // replay, revoke) exercise the real lifecycle instead of canned answers.
@@ -44,7 +58,7 @@ func newFlowFixture(t *testing.T) *flowFixture {
 	require.NoError(t, err)
 	f.partition, f.admin = *defaultPart, *adminPart
 
-	f.svc = NewSSOSessionService(f.storage, f.clock, "production", SSOSessionPolicy{})
+	f.svc = NewSSOSessionService(f.storage, sessionCrypto(t), f.clock, "production", SSOSessionPolicy{})
 	return f
 }
 
@@ -84,7 +98,7 @@ func TestSSOSessionService_BuildSessionCookie_LocalEnvironmentUsesPlainNameAndHt
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl)
 	storage.GetPartitionByIDMock.Return(&model.Partition{ID: 42, AliasName: "test_part"}, nil)
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "local", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "local", SSOSessionPolicy{})
 
 	resp, err := svc.BuildSessionCookie(context.Background(), port.CookieIntentCommand{TenantID: uuid.New(), PartitionID: 42, LifecycleStage: "clear"})
 
@@ -96,7 +110,7 @@ func TestSSOSessionService_BuildSessionCookie_LocalEnvironmentUsesPlainNameAndHt
 func TestSSOSessionService_BuildSessionCookie_ZeroPartitionFallsBackToTheDefault(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl)
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 	tenantID, defaultPartID := uuid.New(), int64(100)
 	storage.ResolveTenantByUUIDMock.Expect(minimock.AnyContext, tenantID).Return(&model.Tenant{ID: tenantID, DefaultPartition: &defaultPartID, IsActive: true}, nil)
 	storage.GetPartitionByIDMock.Expect(minimock.AnyContext, tenantID, defaultPartID).Return(&model.Partition{ID: defaultPartID, AliasName: "default"}, nil)
@@ -185,7 +199,7 @@ func TestStartFlow_RefusesAnInactiveTenant(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl) // strict: nothing is stored
 	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{IsActive: false}, nil)
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 
 	_, err := svc.StartFlow(context.Background(), port.StartFlowCommand{TenantID: uuid.New(), PartitionID: 1})
 
@@ -298,11 +312,11 @@ func TestResolveFlowSessionIDs_BoundsTheLookupsOfOneRequest(t *testing.T) {
 		lookups++
 		return nil, port.ErrSessionNotFound
 	})
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 
 	cookies := map[string]string{}
 	for i := 0; i < 50; i++ {
-		token, _, err := newSessionSecret()
+		token, _, err := svc.newSessionSecret()
 		require.NoError(t, err)
 		cookies["__Host-spz_session_p"+string(rune('a'+i%26))+string(rune('a'+i/26))] = token
 	}
@@ -395,7 +409,7 @@ func TestPromoteSession_RefusesAnInactiveTenant(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl) // strict: nothing is promoted
 	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{IsActive: false}, nil)
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 
 	_, err := svc.PromoteSession(context.Background(), port.PromoteSessionCommand{TenantID: uuid.New(), PartitionID: 1, SessionID: uuid.New()})
 
@@ -420,7 +434,7 @@ func newSessionFixture(t *testing.T, partitionAlias string) *sessionFixture {
 		clock:    portmock.NewMockClock(time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)),
 		tenantID: uuid.New(),
 	}
-	f.svc = NewSSOSessionService(f.storage, f.clock, "production", SSOSessionPolicy{})
+	f.svc = NewSSOSessionService(f.storage, sessionCrypto(t), f.clock, "production", SSOSessionPolicy{})
 	allowTenant(f.storage)
 	f.storage.GetPartitionByIDMock.Optional().Return(&model.Partition{ID: 7, AliasName: partitionAlias}, nil)
 	f.storage.SaveSSOSessionMock.Optional().Set(func(_ context.Context, s model.SSOSession, hash []byte) error {
@@ -492,7 +506,7 @@ func TestSSOSessionService_CreateSession_RefusesAnInactiveTenant(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl)
 	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{IsActive: false}, nil)
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 
 	_, err := svc.CreateSession(context.Background(), port.CreateSessionCommand{TenantID: uuid.New(), PartitionID: 7})
 
@@ -565,9 +579,9 @@ func TestSSOSessionService_ResolveSession_RefusesAnInactiveTenant(t *testing.T) 
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl) // strict: no session lookup is allowed
 	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{IsActive: false}, nil)
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 
-	token, _, err := newSessionSecret()
+	token, _, err := svc.newSessionSecret()
 	require.NoError(t, err)
 
 	_, err = svc.ResolveSession(context.Background(), uuid.New(), token)
@@ -649,7 +663,7 @@ func TestSSOSessionService_ResolveSession_AFailedTouchDoesNotFailTheRequest(t *t
 func TestSSOSessionService_Revoke_WorksForAnInactiveTenant(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl) // strict: no tenant lookup is allowed
-	svc := NewSSOSessionService(storage, portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	svc := NewSSOSessionService(storage, sessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
 	tenantID, sessionID, userID := uuid.New(), uuid.New(), uuid.New()
 	storage.DeleteSSOSessionMock.Expect(minimock.AnyContext, tenantID, sessionID).Return(nil)
 	storage.DeleteSSOSessionsByUserMock.Expect(minimock.AnyContext, tenantID, userID).Return(nil)
@@ -678,4 +692,52 @@ func TestSSOSessionPolicy_ZeroValuesFallBackToTheDefaults(t *testing.T) {
 	assert.Equal(t, DefaultSSOSessionPolicy().AdminIdleTimeout, got.AdminIdleTimeout)
 	assert.Equal(t, DefaultSSOSessionPolicy().PendingLifetime, got.PendingLifetime)
 	assert.Equal(t, DefaultSSOSessionPolicy().TouchInterval, got.TouchInterval)
+}
+
+// =============================================================================
+// The session secret is hashed by the port, and only what could be a secret is hashed
+// =============================================================================
+
+// strictSessionCrypto is a crypto port that fails the test when the session hash is asked for: it proves a path that must
+// not hash does not.
+func strictSessionCrypto(t testing.TB) *portmock.CryptoMock {
+	t.Helper()
+	return portmock.NewCryptoMock(minimock.NewController(t))
+}
+
+// A cookie value that cannot be a secret this server issued (wrong length, wrong alphabet, empty) is refused before the
+// port is asked to hash it and before the database is asked for it: nothing is hashed or looked up for junk.
+func TestSSOSessionService_ResolveSession_JunkCookieValuesAreRefusedWithoutHashingOrLookup(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	storage := portmock.NewStorageMock(ctrl) // strict: no session lookup is allowed
+	allowTenant(storage)
+	svc := NewSSOSessionService(storage, strictSessionCrypto(t), portmock.NewMockClock(time.Now()), "production", SSOSessionPolicy{})
+	junk := []string{"", "short", strings.Repeat("a", 43) + "!", strings.Repeat("a", 100), "not base64 at all %%%", strings.Repeat("a", 42)}
+
+	for _, value := range junk {
+		_, err := svc.ResolveSession(context.Background(), uuid.New(), value)
+
+		assert.ErrorIs(t, err, port.ErrSessionNotFound, "value %q", value)
+	}
+}
+
+// What is stored at sign-in and what is looked up later both come from the port, so a change of hash in the adapter changes
+// both together; the service holds no hash function of its own.
+func TestSSOSessionService_TheStoredAndTheLookedUpHashBothComeFromThePort(t *testing.T) {
+	var asked []string
+	crypto := portmock.NewCryptoMock(minimock.NewController(t))
+	crypto.HashSessionSecretMock.Set(func(secret string) []byte {
+		asked = append(asked, secret)
+		return []byte("hash-of-" + secret)
+	})
+	svc := &SSOSessionService{crypto: crypto}
+
+	token, stored, err := svc.newSessionSecret()
+	require.NoError(t, err)
+	looked, ok := svc.hashSessionSecret(token)
+
+	require.True(t, ok)
+	assert.Equal(t, []byte("hash-of-"+token), stored)
+	assert.Equal(t, stored, looked)
+	assert.Equal(t, []string{token, token}, asked, "the secret as it appears in the cookie, both times")
 }

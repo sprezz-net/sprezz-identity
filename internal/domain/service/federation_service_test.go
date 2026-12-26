@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"net/url"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -341,4 +343,117 @@ func TestFederationService_ExecuteFederatedCallback_ARedeemedButExpiredStateIsRe
 	})
 
 	require.Error(t, err, "an expired state is refused after it was consumed")
+}
+
+// =============================================================================
+// Upstream PKCE: what Sprezz sends to a provider it signs in through
+// =============================================================================
+
+// upstreamFixture is a federation service over strict mocks and one provider.
+type upstreamFixture struct {
+	svc      *FederationService
+	storage  *portmock.StorageMock
+	fed      *portmock.FederationClientMock
+	crypto   *portmock.CryptoMock
+	provider model.IdentityProvider
+	saved    *model.OutboundHandshakeSession
+	tenant   uuid.UUID
+}
+
+func newUpstreamFixture(t *testing.T, config model.IdentityProviderConfig) *upstreamFixture {
+	t.Helper()
+	ctrl := minimock.NewController(t)
+	storage := portmock.NewStorageMock(ctrl)
+	allowTenant(storage)
+	fed := portmock.NewFederationClientMock(ctrl)
+	clock := portmock.NewMockClock(time.Now())
+	crypto := portmock.NewCryptoMock(ctrl)
+	// The service asks the port for the challenge; what the digest is, is checked where it is computed (the crypto adapter).
+	crypto.PKCEChallengeMock.Optional().Set(func(verifier string) string { return "challenge-of-" + verifier })
+	idp := NewIdentityProviderService(storage, portmock.NewAdminStorageMock(ctrl), crypto, clock, nil)
+	f := &upstreamFixture{
+		svc: NewFederationService(storage, fed, crypto, clock, idp, NewOAuthValidatorService(idp)), storage: storage, fed: fed, crypto: crypto,
+		tenant:   uuid.New(),
+		provider: model.IdentityProvider{ID: uuid.New(), Enabled: true, PartitionID: 1, Config: config},
+	}
+	storage.GetIdentityProviderByUUIDMock.Return(&f.provider, nil)
+	storage.SaveOutboundHandshakeMock.Set(func(_ context.Context, s model.OutboundHandshakeSession) error {
+		f.saved = &s
+		return nil
+	})
+	return f
+}
+
+func (f *upstreamFixture) initiate() (*port.InitiateFederatedLoginResponse, error) {
+	return f.svc.InitiateFederatedLogin(context.Background(), port.InitiateFederatedLoginCommand{
+		TenantID: f.tenant, IdentityProviderID: f.provider.ID, ClientID: "c", RequestedScopes: []string{"openid"},
+		LocalCallbackURI: "https://callback", FinalTargetURI: "https://final", FlowSessionID: uuid.New(),
+	})
+}
+
+func (f *upstreamFixture) advertises(methods ...string) {
+	f.fed.FetchOIDCDiscoveryMetadataMock.Return(&model.OIDCDiscoveryMetadata{
+		AuthorizationEndpoint: "https://up.example.com/authorize", CodeChallengeMethodsSupported: methods,
+	}, nil)
+}
+
+func queryOf(t *testing.T, redirect string) url.Values {
+	t.Helper()
+	u, err := url.Parse(redirect)
+	require.NoError(t, err)
+	return u.Query()
+}
+
+func TestFederation_PKCEIsSentWhenTheProviderAdvertisesS256OrTheAdminSwitchedItOn(t *testing.T) {
+	tests := []struct {
+		name       string
+		enabled    bool
+		advertised []string
+	}{
+		{"the admin switched it on", true, nil},
+		{"the provider advertises S256", false, []string{"S256"}},
+		{"S256 in another case", false, []string{"s256"}},
+		{"both", true, []string{"S256"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newUpstreamFixture(t, model.IdentityProviderConfig{DiscoveryEndpoint: "https://up.example.com/.well-known/openid-configuration", ClientID: "c", PkceEnabled: tc.enabled})
+			f.advertises(tc.advertised...)
+
+			resp, err := f.initiate()
+
+			require.NoError(t, err)
+			q := queryOf(t, resp.TargetRedirectURL)
+			assert.Equal(t, "S256", q.Get("code_challenge_method"), "never plain")
+			require.NotNil(t, f.saved)
+			require.NotEmpty(t, f.saved.CodeVerifier, "the verifier is kept to redeem the code")
+			assert.Equal(t, "challenge-of-"+f.saved.CodeVerifier, q.Get("code_challenge"), "and the challenge is what the port made of it")
+		})
+	}
+}
+
+// The opt-out of finding 7: a provider that cannot handle PKCE is switched off, and then it is not sent any.
+func TestFederation_PKCEIsNotSentWhenTheAdminSwitchedItOffAndTheProviderDoesNotAdvertiseIt(t *testing.T) {
+	f := newUpstreamFixture(t, model.IdentityProviderConfig{DiscoveryEndpoint: "https://up.example.com/.well-known/openid-configuration", ClientID: "c", PkceEnabled: false})
+	f.advertises() // advertises nothing
+
+	resp, err := f.initiate()
+
+	require.NoError(t, err)
+	q := queryOf(t, resp.TargetRedirectURL)
+	assert.Empty(t, q.Get("code_challenge"))
+	assert.Empty(t, q.Get("code_challenge_method"))
+	assert.Empty(t, f.saved.CodeVerifier)
+}
+
+// A provider that only advertises plain does not get plain: it gets nothing, or S256 where the admin asked for PKCE.
+func TestFederation_PlainIsNeverSent(t *testing.T) {
+	f := newUpstreamFixture(t, model.IdentityProviderConfig{DiscoveryEndpoint: "https://up.example.com/.well-known/openid-configuration", ClientID: "c", PkceEnabled: false})
+	f.advertises("plain")
+
+	resp, err := f.initiate()
+
+	require.NoError(t, err)
+	assert.NotEqual(t, "plain", queryOf(t, resp.TargetRedirectURL).Get("code_challenge_method"))
+	assert.Empty(t, queryOf(t, resp.TargetRedirectURL).Get("code_challenge"))
 }

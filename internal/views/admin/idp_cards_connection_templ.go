@@ -313,7 +313,7 @@ func IDPConnectionCard(p *model.IdentityProvider, result SectionResult) templ.Co
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = ToggleRow("pkce_enabled", "true", "PKCE", "Bind the authorization code to this sign-in attempt.", p.Config.PkceEnabled, false).Render(ctx, templ_7745c5c3_Buffer)
+			templ_7745c5c3_Err = ToggleRow("pkce_enabled", "true", "PKCE", "Bind the authorization code to this sign-in attempt, so a code taken from the redirect cannot be redeemed by someone else. Switch it off only for a provider that rejects the parameters. Always sent when the provider advertises S256.", p.Config.PkceEnabled, false).Render(ctx, templ_7745c5c3_Buffer)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}

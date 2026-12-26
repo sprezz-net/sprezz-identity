@@ -51,7 +51,9 @@ type CreateProfileCommand struct {
 	RefreshTokenLifetime    time.Duration
 	IDTokenLifetime         time.Duration
 	EnforceRTR              bool
-	SigningAlgorithm        model.SignatureAlgorithm
+	// RequirePKCE makes clients of the profile use PKCE. It is forced on for a public client, which has no secret.
+	RequirePKCE      bool
+	SigningAlgorithm model.SignatureAlgorithm
 }
 
 // UpdateProfileCommand defines parameter inputs for updating an existing security policy profile.
@@ -66,8 +68,10 @@ type UpdateProfileCommand struct {
 	RefreshTokenLifetime    time.Duration
 	IDTokenLifetime         time.Duration
 	EnforceRTR              bool
-	SigningAlgorithm        model.SignatureAlgorithm
-	IsEnabled               *bool // nil preserves the stored enabled state
+	// RequirePKCE makes clients of the profile use PKCE. It is forced on for a public client, which has no secret.
+	RequirePKCE      bool
+	SigningAlgorithm model.SignatureAlgorithm
+	IsEnabled        *bool // nil preserves the stored enabled state
 }
 
 // CreateGroupCommand defines parameter inputs for creating a standalone routing / authorization group.
@@ -169,6 +173,8 @@ type PatchProfileCommand struct {
 	SigningAlgorithm        model.SignatureAlgorithm
 	GrantTypes              []model.GrantType
 	EnforceRTR              bool
+	// RequirePKCE makes clients of the profile use PKCE. It is forced on for a public client, which has no secret.
+	RequirePKCE bool
 
 	// Lifetimes
 	AccessTokenLifetime  time.Duration

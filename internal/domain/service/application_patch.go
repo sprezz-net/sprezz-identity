@@ -117,6 +117,7 @@ func updateCommandFromProfile(p *model.ApplicationProfile) port.UpdateProfileCom
 		RefreshTokenLifetime:    p.RefreshTokenLifetime,
 		IDTokenLifetime:         p.IDTokenLifetime,
 		EnforceRTR:              p.EnforceRTR,
+		RequirePKCE:             p.RequirePKCE,
 		SigningAlgorithm:        p.SigningAlgorithm,
 	}
 }
@@ -131,6 +132,7 @@ func overlayProfileSection(update *port.UpdateProfileCommand, cmd port.PatchProf
 		update.SigningAlgorithm = cmd.SigningAlgorithm
 		update.GrantTypes = cmd.GrantTypes
 		update.EnforceRTR = cmd.EnforceRTR
+		update.RequirePKCE = cmd.RequirePKCE
 	case port.ProfileSectionLifetimes:
 		update.AccessTokenLifetime = cmd.AccessTokenLifetime
 		update.RefreshTokenLifetime = cmd.RefreshTokenLifetime

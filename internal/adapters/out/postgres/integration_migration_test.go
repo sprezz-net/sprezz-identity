@@ -153,3 +153,37 @@ func TestIntegration_Migration00037KeepsExistingKeysAsTheyWere(t *testing.T) {
 		SELECT id, 'rsa-next-2', 'RS256', '\x00', '{}', '\x00', FALSE, NOW() FROM tenants WHERE domain_name = 'keys.example.com'`)
 	assert.Error(t, err, "a second staged key of the algorithm is refused by the database")
 }
+
+// Migration 00039 adds require_pkce. The profiles that exist were made before PKCE was required, so switching it on for
+// them would stop clients that work today: they keep it off, and the server warns about the public ones. The profiles the
+// server makes itself are the exception (the console already sends PKCE), and every profile made from now on has it on.
+func TestIntegration_Migration00039LeavesExistingClientsAloneAndRequiresPKCEFromNowOn(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 28))
+	seedLegacyInstallation(t, ctx, pool)
+
+	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
+
+	required := func(profile string) bool {
+		var on bool
+		require.NoError(t, pool.QueryRow(ctx, `SELECT require_pkce FROM application_profiles WHERE profile_name = $1`, profile).Scan(&on))
+		return on
+	}
+	assert.True(t, required("sprezz_admin_ui_profile"), "the console profile is a public client that already sends PKCE")
+	var customers, withPKCE int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE require_pkce) FROM application_profiles WHERE NOT is_system`).Scan(&customers, &withPKCE))
+	require.Positive(t, customers, "the fixture has customer profiles")
+	assert.Zero(t, withPKCE, "existing customer profiles keep working as they were")
+
+	// a profile made from now on, with nothing said about PKCE, requires it
+	_, err := pool.Exec(ctx, `INSERT INTO application_profiles (tenant_id, profile_name, grant_types, response_types, access_token_lifetime, refresh_token_lifetime, id_token_lifetime)
+		SELECT id, 'brand-new', '{authorization_code}', '{code}', INTERVAL '15 minutes', INTERVAL '1 day', INTERVAL '15 minutes' FROM tenants WHERE domain_name = 'customer.example.com'`)
+	require.NoError(t, err)
+	assert.True(t, required("brand-new"), "the default for a new profile is on")
+}

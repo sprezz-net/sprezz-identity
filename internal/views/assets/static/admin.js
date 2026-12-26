@@ -216,14 +216,18 @@ document.addEventListener('alpine:init', () => {
 	Alpine.data('applicationFormManager', () => ({
 		authMethod: 'client_secret_post',
 		enforceRtr: false,
+		requirePkce: false,
 		init() {
 			this.authMethod = this.$el.dataset.initialAuthMethod || 'client_secret_post';
 			this.enforceRtr = this.$el.dataset.enforceRtr === 'true';
+			this.requirePkce = this.$el.dataset.requirePkce === 'true';
 
-			// Watch authMethod to automatically cascade zero-trust RTR locking rules
+			// A public client has no secret: rotation and PKCE are not optional for it, so switching to one locks them on
+			// (the server enforces the same rule, this only shows it).
 			this.$watch('authMethod', (val) => {
 				if (val === 'none') {
 					this.enforceRtr = true;
+					this.requirePkce = true;
 				}
 			});
 		}

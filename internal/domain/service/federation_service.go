@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -68,15 +67,6 @@ func (s *FederationService) createCodeVerifier() (string, error) {
 	// 2. Encode to create the RFC 7636 compliant high-entropy code_verifier string (43 characters)
 	codeVerifier := base64.RawURLEncoding.EncodeToString(verifierBytes)
 	return codeVerifier, nil
-}
-
-func (s *FederationService) createPKCEChallenge(codeVerifier string) string {
-	// 3. Compute the SHA-256 cryptographic digest over the verifier string bytes
-	hashDigest := sha256.Sum256([]byte(codeVerifier))
-
-	// 4. Compact the raw binary digest to build your final S256 code_challenge
-	pkceChallenge := base64.RawURLEncoding.EncodeToString(hashDigest[:])
-	return pkceChallenge
 }
 
 // InitiateFederatedLogin coordinates Use Case 2.0: Outbound Handshake Construction with dynamic PAR fallback capabilities
@@ -146,7 +136,7 @@ func (s *FederationService) InitiateFederatedLogin(
 		if err != nil {
 			return nil, err
 		}
-		pkceChallenge = s.createPKCEChallenge(codeVerifier)
+		pkceChallenge = s.crypto.PKCEChallenge(codeVerifier)
 	}
 
 	now := s.clock.Now()

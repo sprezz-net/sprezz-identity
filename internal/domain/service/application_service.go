@@ -299,8 +299,10 @@ func (s *ApplicationService) CreateProfile(ctx context.Context, cmd port.CreateP
 	}
 	cmd.ProfileName = strings.TrimSpace(cmd.ProfileName)
 	enforceRTR := cmd.EnforceRTR
+	requirePKCE := cmd.RequirePKCE
 	if cmd.TokenEndpointAuthMethod == model.AuthMethodNone {
 		enforceRTR = true
+		requirePKCE = true // a public client has no secret: PKCE is all that ties a code to the client that asked for it
 	}
 
 	profile := model.ApplicationProfile{
@@ -315,6 +317,7 @@ func (s *ApplicationService) CreateProfile(ctx context.Context, cmd port.CreateP
 		RefreshTokenLifetime:    cmd.RefreshTokenLifetime,
 		IDTokenLifetime:         cmd.IDTokenLifetime,
 		EnforceRTR:              enforceRTR,
+		RequirePKCE:             requirePKCE,
 		SigningAlgorithm:        cmd.SigningAlgorithm,
 		CreatedAt:               s.clock.Now(),
 		UpdatedAt:               s.clock.Now(),
@@ -341,8 +344,10 @@ func (s *ApplicationService) UpdateProfile(ctx context.Context, cmd port.UpdateP
 	cmd.ProfileName = strings.TrimSpace(cmd.ProfileName)
 
 	enforceRTR := cmd.EnforceRTR
+	requirePKCE := cmd.RequirePKCE
 	if cmd.TokenEndpointAuthMethod == model.AuthMethodNone {
 		enforceRTR = true
+		requirePKCE = true // a public client has no secret: PKCE is all that ties a code to the client that asked for it
 	}
 
 	profile := model.ApplicationProfile{
@@ -357,6 +362,7 @@ func (s *ApplicationService) UpdateProfile(ctx context.Context, cmd port.UpdateP
 		RefreshTokenLifetime:    cmd.RefreshTokenLifetime,
 		IDTokenLifetime:         cmd.IDTokenLifetime,
 		EnforceRTR:              enforceRTR,
+		RequirePKCE:             requirePKCE,
 		SigningAlgorithm:        cmd.SigningAlgorithm,
 		UpdatedAt:               s.clock.Now(),
 	}

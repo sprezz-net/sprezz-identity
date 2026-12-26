@@ -29,6 +29,7 @@ SELECT
     p.refresh_token_lifetime,
     p.id_token_lifetime,
     p.enforce_rtr,
+    p.require_pkce,
     p.signing_algorithm,
     p.updated_at AS profile_updated_at,
     g.id AS group_id,
@@ -123,7 +124,7 @@ WITH tenant AS (
     WHERE tenant_uuid = @tenant_uuid::uuid
     LIMIT 1
 )
-SELECT ap.id, ap.tenant_id, ap.profile_name, ap.is_enabled, ap.is_system, ap.token_endpoint_auth_method, ap.grant_types, ap.response_types, ap.access_token_lifetime, ap.refresh_token_lifetime, ap.id_token_lifetime, ap.enforce_rtr, ap.signing_algorithm, ap.created_at, ap.updated_at
+SELECT ap.id, ap.tenant_id, ap.profile_name, ap.is_enabled, ap.is_system, ap.token_endpoint_auth_method, ap.grant_types, ap.response_types, ap.access_token_lifetime, ap.refresh_token_lifetime, ap.id_token_lifetime, ap.enforce_rtr, ap.require_pkce, ap.signing_algorithm, ap.created_at, ap.updated_at
 FROM application_profiles ap, tenant
 WHERE ap.profile_name = @profile_name AND ap.tenant_id = tenant.id
 LIMIT 1;
@@ -206,6 +207,7 @@ INSERT INTO application_profiles (
     id_token_lifetime,
     refresh_token_lifetime,
     enforce_rtr,
+    require_pkce,
     signing_algorithm
 )
 SELECT
@@ -221,6 +223,7 @@ SELECT
     (@id_token_lifetime::integer || ' seconds')::interval,
     (@refresh_token_lifetime::integer || ' seconds')::interval,
     @enforce_rtr,
+    @require_pkce,
     @signing_algorithm
 FROM tenant;
 
@@ -325,6 +328,7 @@ SET
     refresh_token_lifetime = (@refresh_token_lifetime::integer || ' seconds')::interval,
     id_token_lifetime = (@id_token_lifetime::integer || ' seconds')::interval,
     enforce_rtr = @enforce_rtr,
+    require_pkce = @require_pkce,
     signing_algorithm = @signing_algorithm,
     updated_at = NOW()
 FROM tenant

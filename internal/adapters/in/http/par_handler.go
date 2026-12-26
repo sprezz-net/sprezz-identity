@@ -49,10 +49,9 @@ func (h *PARHandler) HandlePARRequest(w http.ResponseWriter, r *http.Request) {
 		requestedScopes = strings.Split(scopeParam, " ")
 	}
 
+	// The method is passed on exactly as sent. RFC 7636 makes "plain" the default when it is left out, so filling in S256
+	// here would treat a client that meant plain as one that meant S256; the use case refuses a missing method instead.
 	challengeMethod := r.Form.Get("code_challenge_method")
-	if challengeMethod == "" && r.Form.Get("code_challenge") != "" {
-		challengeMethod = "S256"
-	}
 
 	cmd := port.PushedAuthCommand{
 		TenantID:              tenantUUID,

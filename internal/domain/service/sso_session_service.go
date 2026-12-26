@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -77,13 +76,14 @@ func (p SSOSessionPolicy) limitsFor(partitionAlias string) (time.Duration, time.
 
 type SSOSessionService struct {
 	storage port.Storage
+	crypto  port.Crypto // hashes the session secret that is stored in place of it
 	clock   port.Clock
 	appEnv  string
 	policy  SSOSessionPolicy
 }
 
-func NewSSOSessionService(s port.Storage, clock port.Clock, appEnv string, policy SSOSessionPolicy) *SSOSessionService {
-	return &SSOSessionService{storage: s, clock: clock, appEnv: appEnv, policy: policy.withDefaults()}
+func NewSSOSessionService(s port.Storage, c port.Crypto, clock port.Clock, appEnv string, policy SSOSessionPolicy) *SSOSessionService {
+	return &SSOSessionService{storage: s, crypto: c, clock: clock, appEnv: appEnv, policy: policy.withDefaults()}
 }
 
 // cookieTarget is the name and transport flags of the partition cookie.
@@ -155,7 +155,7 @@ func (s *SSOSessionService) StartFlow(ctx context.Context, cmd port.StartFlowCom
 		return &port.StartedFlow{Session: *existing}, nil
 	}
 
-	token, hash, err := newSessionSecret()
+	token, hash, err := s.newSessionSecret()
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +189,7 @@ func (s *SSOSessionService) StartFlow(ctx context.Context, cmd port.StartFlowCom
 
 // liveSessionOfPartition resolves the session behind the cookie this browser sent for the partition.
 func (s *SSOSessionService) liveSessionOfPartition(ctx context.Context, cmd port.StartFlowCommand, target *cookieTarget) *model.SSOSession {
-	hash, ok := hashSessionSecret(cmd.Cookies[target.name])
+	hash, ok := s.hashSessionSecret(cmd.Cookies[target.name])
 	if !ok {
 		return nil
 	}
@@ -213,7 +213,7 @@ func (s *SSOSessionService) ResolveFlowSession(ctx context.Context, tenantID uui
 	if err != nil {
 		return nil, err
 	}
-	hash, ok := hashSessionSecret(cookies[target.name])
+	hash, ok := s.hashSessionSecret(cookies[target.name])
 	if !ok {
 		return nil, port.ErrSessionNotFound
 	}
@@ -237,7 +237,7 @@ func (s *SSOSessionService) ResolveDirectFlowSession(ctx context.Context, tenant
 	if err != nil {
 		return nil, err
 	}
-	hash, ok := hashSessionSecret(cookies[target.name])
+	hash, ok := s.hashSessionSecret(cookies[target.name])
 	if !ok {
 		return nil, port.ErrSessionNotFound
 	}
@@ -269,7 +269,7 @@ func (s *SSOSessionService) ResolveFlowSessionIDs(ctx context.Context, tenantID 
 		if checked++; checked > maxFlowCookies {
 			break
 		}
-		hash, ok := hashSessionSecret(value)
+		hash, ok := s.hashSessionSecret(value)
 		if !ok {
 			continue
 		}
@@ -311,7 +311,7 @@ func (s *SSOSessionService) PromoteSession(ctx context.Context, cmd port.Promote
 	if err != nil {
 		return nil, err
 	}
-	token, hash, err := newSessionSecret()
+	token, hash, err := s.newSessionSecret()
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +361,7 @@ func (s *SSOSessionService) CreateSession(ctx context.Context, cmd port.CreateSe
 		return nil, err
 	}
 
-	token, hash, err := newSessionSecret()
+	token, hash, err := s.newSessionSecret()
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func (s *SSOSessionService) ResolveSession(ctx context.Context, tenantID uuid.UU
 		return nil, err
 	}
 
-	hash, ok := hashSessionSecret(cookieValue)
+	hash, ok := s.hashSessionSecret(cookieValue)
 	if !ok {
 		return nil, port.ErrSessionNotFound
 	}
@@ -450,24 +450,23 @@ func (s *SSOSessionService) RevokeUserSessions(ctx context.Context, tenantID uui
 	return s.storage.DeleteSSOSessionsByUser(ctx, tenantID, userProfileID)
 }
 
-// newSessionSecret returns a fresh cookie secret and the hash that is stored for it.
-func newSessionSecret() (string, []byte, error) {
+// newSessionSecret returns a fresh cookie secret and the hash that is stored for it. The randomness is drawn here; the
+// hash is the port's.
+func (s *SSOSessionService) newSessionSecret() (string, []byte, error) {
 	raw := make([]byte, sessionTokenBytes)
 	if _, err := rand.Read(raw); err != nil {
 		return "", nil, fmt.Errorf("sso_session_service: no randomness available: %w", err)
 	}
 	token := base64.RawURLEncoding.EncodeToString(raw)
-	sum := sha256.Sum256([]byte(token))
-	return token, sum[:], nil
+	return token, s.crypto.HashSessionSecret(token), nil
 }
 
 // hashSessionSecret hashes a presented cookie value. Anything that cannot be a secret we issued (wrong length or
-// alphabet) is rejected before the database is asked.
-func hashSessionSecret(token string) ([]byte, bool) {
+// alphabet) is rejected before the database is asked, and before anything is hashed.
+func (s *SSOSessionService) hashSessionSecret(token string) ([]byte, bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(token)
 	if err != nil || len(raw) != sessionTokenBytes {
 		return nil, false
 	}
-	sum := sha256.Sum256([]byte(token))
-	return sum[:], true
+	return s.crypto.HashSessionSecret(token), true
 }

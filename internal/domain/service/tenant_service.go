@@ -100,7 +100,10 @@ func (s *TenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantC
 		EndSessionEndpoint:    adminIssuerURL + port.RouteLogout,
 		// Signing out of the console has to end the session at the admin tenant too, or its silent SSO signs the
 		// browser straight back in.
-		SLOEnabled:        true,
+		SLOEnabled: true,
+		// The console is a public client of the admin tenant, which requires PKCE of it. It is switched on here and not left
+		// to the admin tenant's discovery document, so a console sign-in never depends on that being fetched and read.
+		PkceEnabled:       true,
 		DCRMode:           model.DCRModeSoftwareStatement,
 		Scopes:            []string{"openid", "profile", "email"},
 		AutoProvisionUser: true,

@@ -47,6 +47,15 @@ var (
 	ErrInvalidRequest       = errors.New("invalid_request")
 	ErrUnsupportedGrantType = errors.New("unsupported_grant_type")
 	ErrInvalidClient        = errors.New("invalid_client")
+	// The refusals of the PKCE checks (RFC 7636). They carry no value of the request, and the callers wrap them with the
+	// OAuth error they map to: invalid_request at the authorization endpoint, invalid_grant at the token endpoint.
+	ErrPKCEChallengeRequired = errors.New("code_challenge is required: this client must use PKCE")
+	ErrPKCEMethodUnsupported = errors.New("code_challenge_method must be S256")
+	ErrPKCEChallengeInvalid  = errors.New("code_challenge is not a base64url encoded SHA-256 digest (43 characters)")
+	ErrPKCEMethodWithout     = errors.New("code_challenge_method was sent without a code_challenge")
+	ErrPKCEVerifierMissing   = errors.New("code_verifier is required")
+	ErrPKCEVerifierInvalid   = errors.New("code_verifier must be 43 to 128 characters of A-Z a-z 0-9 - . _ ~")
+	ErrPKCEVerifierMismatch  = errors.New("code_verifier does not match the code_challenge")
 	// ErrBusy is returned when the server has no capacity left to hash a password and does not want to queue more work.
 	// It is not a wrong password: callers must neither count it as a failed attempt nor tell the user the password was wrong.
 	ErrBusy = errors.New("the server is busy, try again shortly")

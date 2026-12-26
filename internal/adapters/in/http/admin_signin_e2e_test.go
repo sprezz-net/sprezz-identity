@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"crypto/sha256"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -69,6 +70,13 @@ func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
 	clock := portmock.NewMockClock(time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC))
 
 	crypto := portmock.NewCryptoMock(ctrl)
+	// The federation service asks the port for the PKCE challenge it sends upstream; the digest is checked in the adapter.
+	crypto.PKCEChallengeMock.Optional().Set(func(verifier string) string { return "challenge-of-" + verifier })
+	// The session service stores and looks up the hash of a session secret; it has to be the same value both times.
+	crypto.HashSessionSecretMock.Optional().Set(func(secret string) []byte {
+		sum := sha256.Sum256([]byte(secret))
+		return sum[:]
+	})
 	crypto.VerifyExternalTokenWithProviderMock.Optional().Set(func(_ context.Context, token, _, _ string) (map[string]any, error) {
 		return map[string]any{"sub": "upstream-admin-1", "email": "admin@example.com", "email_verified": true, "name": "Admin"}, nil
 	})
@@ -101,7 +109,7 @@ func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
 	validator := service.NewOAuthValidatorService(idpService)
 	federation := service.NewFederationService(storage, fedClient, crypto, clock, idpService, validator)
 	adminLogon := service.NewAdminLogonService(storage, storage, nil, crypto, fedClient, federation, clock, "production", e2eAdminHost)
-	sso := service.NewSSOSessionService(storage, clock, "production", service.SSOSessionPolicy{})
+	sso := service.NewSSOSessionService(storage, crypto, clock, "production", service.SSOSessionPolicy{})
 
 	adapter := NewHttpAdapter(tenantService, portmock.NewAuthUseCaseMock(ctrl), federation, adminLogon, sso,
 		portmock.NewUserProfileUseCaseMock(ctrl), portmock.NewUserRegistrationUseCaseMock(ctrl), portmock.NewLocalAuthUseCaseMock(ctrl),
@@ -293,3 +301,15 @@ func (w *adminSignInWorld) setSingleLogout(on bool) {
 }
 
 func contextBackground() context.Context { return context.Background() }
+
+// The console is a public client of the admin tenant, which requires PKCE of it. The admin-sso provider every tenant gets
+// has PKCE switched on explicitly, so a console sign-in never depends on the admin tenant's discovery document being
+// fetched and read to find out that S256 is supported.
+func TestAdminSignIn_TheAdminSSOProviderOfEveryTenantSendsPKCE(t *testing.T) {
+	w := newAdminSignInWorld(t)
+
+	provider, err := w.storage.GetIdentityProviderByAlias(context.Background(), w.tenant.ID, model.AdminSSOAliasName)
+	require.NoError(t, err)
+
+	assert.True(t, provider.Config.PkceEnabled)
+}

@@ -369,7 +369,7 @@ func TestDPoP_ABoundTokenIsHonouredWithAProofOfItsKey(t *testing.T) {
 		t.Run(alg, func(t *testing.T) {
 			key := newClientKey(t, alg)
 			w, tokens := userInfoWorld(t, &key)
-			proof := key.proofFor(t, w, "GET", dpopUserInfoURL, map[string]any{"ath": accessTokenHash(tokens.AccessToken)})
+			proof := key.proofFor(t, w, "GET", dpopUserInfoURL, map[string]any{"ath": w.svc.crypto.HashAccessToken(tokens.AccessToken)})
 
 			claims, err := w.userInfo("DPoP "+tokens.AccessToken, proof, "GET")
 
@@ -384,8 +384,8 @@ func TestDPoP_ABoundTokenIsRefusedInEveryOtherWay(t *testing.T) {
 	owner := newClientKey(t, "ES256")
 	thief := newClientKey(t, "ES256")
 	w, tokens := userInfoWorld(t, &owner)
-	ath := map[string]any{"ath": accessTokenHash(tokens.AccessToken)}
-	otherToken := map[string]any{"ath": accessTokenHash("some-other-token")}
+	ath := map[string]any{"ath": w.svc.crypto.HashAccessToken(tokens.AccessToken)}
+	otherToken := map[string]any{"ath": w.svc.crypto.HashAccessToken("some-other-token")}
 
 	tests := []struct {
 		name          string
@@ -418,7 +418,7 @@ func TestDPoP_ABoundTokenIsRefusedInEveryOtherWay(t *testing.T) {
 func TestDPoP_AProofAtAResourceCannotBeReplayed(t *testing.T) {
 	key := newClientKey(t, "ES256")
 	w, tokens := userInfoWorld(t, &key)
-	proof := key.proofFor(t, w, "GET", dpopUserInfoURL, map[string]any{"ath": accessTokenHash(tokens.AccessToken)})
+	proof := key.proofFor(t, w, "GET", dpopUserInfoURL, map[string]any{"ath": w.svc.crypto.HashAccessToken(tokens.AccessToken)})
 
 	_, first := w.userInfo("DPoP "+tokens.AccessToken, proof, "GET")
 	_, replay := w.userInfo("DPoP "+tokens.AccessToken, proof, "GET")

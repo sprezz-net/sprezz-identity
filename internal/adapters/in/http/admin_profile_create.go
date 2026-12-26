@@ -17,6 +17,7 @@ func defaultProfile() *model.ApplicationProfile {
 		SigningAlgorithm:        model.AlgRS256,
 		GrantTypes:              []model.GrantType{model.GrantTypeAuthorizationCode, model.GrantTypeRefreshToken},
 		EnforceRTR:              true,
+		RequirePKCE:             true,
 		AccessTokenLifetime:     15 * time.Minute,
 		IDTokenLifetime:         15 * time.Minute,
 		RefreshTokenLifetime:    14 * 24 * time.Hour,
@@ -47,6 +48,7 @@ func (h *AdminProfileHandler) create(w http.ResponseWriter, r *http.Request) {
 		GrantTypes:              parseGrantTypes(r.Form["grant_types"]),
 		ResponseTypes:           []model.ResponseType{model.ResponseTypeCode},
 		EnforceRTR:              r.FormValue("enforce_rtr") == "true",
+		RequirePKCE:             r.FormValue("require_pkce") == "true",
 		AccessTokenLifetime:     def.AccessTokenLifetime,
 		IDTokenLifetime:         def.IDTokenLifetime,
 		RefreshTokenLifetime:    def.RefreshTokenLifetime,
@@ -72,6 +74,7 @@ func (h *AdminProfileHandler) renderCreateProfileError(w http.ResponseWriter, r 
 	profile.SigningAlgorithm = model.SignatureAlgorithm(r.FormValue("signing_algorithm"))
 	profile.GrantTypes = parseGrantTypes(r.Form["grant_types"])
 	profile.EnforceRTR = r.FormValue("enforce_rtr") == "true"
+	profile.RequirePKCE = r.FormValue("require_pkce") == "true"
 
 	props := admin.CreateFormProps{ActiveTenant: *tenant, Errors: errs, Values: map[string]string{"profile_name": profile.ProfileName}}
 	h.renderFragment(w, r, http.StatusUnprocessableEntity, admin.NewProfileContent(props, profile))

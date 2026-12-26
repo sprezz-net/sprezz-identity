@@ -120,3 +120,94 @@ func TestApplicationService_CreateApplication_ConfidentialSecretGeneration(t *te
 	assert.NotNil(t, app)
 	assert.True(t, deliveryFired, "expected single-use token delivery handshake execution closure to fire")
 }
+
+// =============================================================================
+// Profiles: PKCE is forced on for a public client, and a choice for a confidential one
+// =============================================================================
+
+func pkceProfileCommand(method model.TokenEndpointAuthMethod, requirePKCE bool) port.CreateProfileCommand {
+	return port.CreateProfileCommand{
+		TenantID: uuid.New(), ProfileName: "pkce profile", TokenEndpointAuthMethod: method, RequirePKCE: requirePKCE,
+		SigningAlgorithm: model.AlgRS256, GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode},
+		ResponseTypes:       []model.ResponseType{model.ResponseTypeCode},
+		AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
+	}
+}
+
+// createdProfile creates a profile through the service and returns what was stored.
+func createdProfile(t *testing.T, cmd port.CreateProfileCommand) model.ApplicationProfile {
+	t.Helper()
+	adminStorage := portmock.NewAdminStorageMock(t)
+	var stored model.ApplicationProfile
+	adminStorage.CreateApplicationProfileMock.Set(func(_ context.Context, _ uuid.UUID, p model.ApplicationProfile) error {
+		stored = p
+		return nil
+	})
+	svc := service.NewApplicationService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
+
+	_, err := svc.CreateProfile(context.Background(), cmd)
+
+	assert.NoError(t, err)
+	return stored
+}
+
+// A public client has no secret, so no setting can switch PKCE off for it.
+func TestApplicationService_CreateProfile_APublicClientAlwaysRequiresPKCE(t *testing.T) {
+	for _, asked := range []bool{false, true} {
+		stored := createdProfile(t, pkceProfileCommand(model.AuthMethodNone, asked))
+
+		assert.True(t, stored.RequirePKCE, "asked=%v", asked)
+		assert.True(t, stored.PKCERequired())
+		assert.False(t, stored.PKCEUnprotected())
+	}
+}
+
+func TestApplicationService_CreateProfile_AConfidentialClientFollowsTheSetting(t *testing.T) {
+	assert.True(t, createdProfile(t, pkceProfileCommand(model.AuthMethodClientSecretBasic, true)).RequirePKCE)
+	assert.False(t, createdProfile(t, pkceProfileCommand(model.AuthMethodClientSecretPost, false)).RequirePKCE)
+}
+
+// Changing a confidential client into a public one, or saving a public one with the setting cleared, must not leave PKCE off.
+func TestApplicationService_UpdateProfile_APublicClientCannotBeSavedWithoutPKCE(t *testing.T) {
+	tenantID, profileID := uuid.New(), uuid.New()
+	adminStorage := portmock.NewAdminStorageMock(t)
+	adminStorage.GetApplicationProfileByIDMock.Return(&model.ApplicationProfile{ID: profileID, TenantID: tenantID, TokenEndpointAuthMethod: model.AuthMethodClientSecretPost}, nil)
+	var saved model.ApplicationProfile
+	adminStorage.UpdateApplicationProfileMock.Set(func(_ context.Context, _ uuid.UUID, p model.ApplicationProfile) error {
+		saved = p
+		return nil
+	})
+	svc := service.NewApplicationService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
+
+	err := svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{
+		TenantID: tenantID, ID: profileID, ProfileName: "now public", TokenEndpointAuthMethod: model.AuthMethodNone, RequirePKCE: false,
+		SigningAlgorithm: model.AlgRS256, GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode}, ResponseTypes: []model.ResponseType{model.ResponseTypeCode},
+		AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
+	})
+
+	assert.NoError(t, err)
+	assert.True(t, saved.RequirePKCE, "the request cleared it; the service put it back")
+}
+
+func TestApplicationService_UpdateProfile_AConfidentialClientCanSwitchItOnAndOff(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		tenantID, profileID := uuid.New(), uuid.New()
+		adminStorage := portmock.NewAdminStorageMock(t)
+		adminStorage.GetApplicationProfileByIDMock.Return(&model.ApplicationProfile{ID: profileID, TenantID: tenantID, TokenEndpointAuthMethod: model.AuthMethodClientSecretPost}, nil)
+		var saved model.ApplicationProfile
+		adminStorage.UpdateApplicationProfileMock.Set(func(_ context.Context, _ uuid.UUID, p model.ApplicationProfile) error {
+			saved = p
+			return nil
+		})
+		svc := service.NewApplicationService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
+
+		err := svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{
+			TenantID: tenantID, ID: profileID, ProfileName: "confidential", TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, RequirePKCE: want,
+			SigningAlgorithm: model.AlgRS256, GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode}, ResponseTypes: []model.ResponseType{model.ResponseTypeCode},
+			AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
+		})
+
+		assert.NoError(t, err)
+		assert.Equal(t, want, saved.RequirePKCE)
+	}
+}

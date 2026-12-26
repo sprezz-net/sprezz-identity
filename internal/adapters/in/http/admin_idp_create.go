@@ -49,6 +49,10 @@ func (h *AdminIDPHandler) create(w http.ResponseWriter, r *http.Request) {
 			ClientSecret:         r.FormValue("client_secret"),
 			AuthenticationMethod: "client_secret_basic",
 			Scopes:               []string{"openid", "profile", "email"},
+			// PKCE is on for a new provider: an authorization code that comes back through the browser is of no use to
+			// whoever intercepts it. A provider that cannot handle it can be switched off on its page; a provider that
+			// does not know PKCE ignores the parameters, so on is the safe default.
+			PkceEnabled: true,
 		},
 	}
 

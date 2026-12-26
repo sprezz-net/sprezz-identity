@@ -367,6 +367,7 @@ func (s *PostgresStorage) GetApplicationByClientID(ctx context.Context, tenantUU
 		RefreshTokenLifetime:    profileRefreshLifetime,
 		IDTokenLifetime:         profileIDTokenLifetime,
 		EnforceRTR:              row.EnforceRtr,
+		RequirePKCE:             row.RequirePkce,
 		SigningAlgorithm:        model.SignatureAlgorithm(row.SigningAlgorithm),
 		UpdatedAt:               profileUpdatedAt,
 	}
@@ -473,6 +474,7 @@ func (s *PostgresStorage) GetProfileByName(ctx context.Context, tenantUUID uuid.
 		RefreshTokenLifetime:    refreshLifetime,
 		IDTokenLifetime:         idTokenLifetime,
 		EnforceRTR:              row.EnforceRtr,
+		RequirePKCE:             row.RequirePkce,
 		SigningAlgorithm:        model.SignatureAlgorithm(row.SigningAlgorithm),
 		CreatedAt:               createdAt,
 		UpdatedAt:               updatedAt,
@@ -1309,6 +1311,7 @@ func (s *PostgresStorage) UpdateApplicationProfile(ctx context.Context, tenantUU
 		RefreshTokenLifetime:    refreshTokenSeconds,
 		IDTokenLifetime:         idTokenSeconds,
 		EnforceRtr:              profile.EnforceRTR,
+		RequirePkce:             profile.RequirePKCE,
 		SigningAlgorithm:        string(profile.SigningAlgorithm),
 		TenantUuid:              toPGUUID(tenantUUID),
 	})
@@ -1517,7 +1520,7 @@ func (s *PostgresStorage) PruneExpiredFederatedSessions(ctx context.Context, now
 func (s *PostgresStorage) GetApplicationProfiles(ctx context.Context, tenantUUID uuid.UUID) ([]model.ApplicationProfile, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT id, profile_name, is_enabled, is_system, token_endpoint_auth_method, grant_types, response_types,
-		       access_token_lifetime, refresh_token_lifetime, id_token_lifetime, enforce_rtr, signing_algorithm, updated_at
+		       access_token_lifetime, refresh_token_lifetime, id_token_lifetime, enforce_rtr, require_pkce, signing_algorithm, updated_at
 		FROM application_profiles
 		WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1 LIMIT 1)
 		ORDER BY profile_name ASC
@@ -1538,7 +1541,7 @@ func (s *PostgresStorage) GetApplicationProfiles(ctx context.Context, tenantUUID
 		var updatedAt pgtype.Timestamptz
 
 		if err := rows.Scan(&pgID, &p.ProfileName, &p.IsEnabled, &p.IsSystem, &authMethod, &grantTypes, &responseTypes,
-			&accessInterval, &refreshInterval, &idInterval, &p.EnforceRTR, &signingAlg, &updatedAt); err != nil {
+			&accessInterval, &refreshInterval, &idInterval, &p.EnforceRTR, &p.RequirePKCE, &signingAlg, &updatedAt); err != nil {
 			return nil, fmt.Errorf("storage: scan profile row: %w", err)
 		}
 
@@ -1632,11 +1635,11 @@ func (s *PostgresStorage) GetApplicationProfileByID(ctx context.Context, tenantU
 
 	err := s.pool.QueryRow(ctx, `
 		SELECT id, profile_name, is_enabled, is_system, token_endpoint_auth_method, grant_types, response_types,
-		       access_token_lifetime, refresh_token_lifetime, id_token_lifetime, enforce_rtr, signing_algorithm, updated_at
+		       access_token_lifetime, refresh_token_lifetime, id_token_lifetime, enforce_rtr, require_pkce, signing_algorithm, updated_at
 		FROM application_profiles
 		WHERE id = $1 AND tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $2 LIMIT 1)
 	`, toPGUUID(id), toPGUUID(tenantUUID)).Scan(&pgID, &p.ProfileName, &p.IsEnabled, &p.IsSystem, &authMethod, &grantTypes, &responseTypes,
-		&accessInterval, &refreshInterval, &idInterval, &p.EnforceRTR, &signingAlg, &updatedAt)
+		&accessInterval, &refreshInterval, &idInterval, &p.EnforceRTR, &p.RequirePKCE, &signingAlg, &updatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, port.ErrProfileNotFound
@@ -3067,6 +3070,7 @@ func (s *PostgresStorage) CreateApplicationProfile(ctx context.Context, tenantUU
 		IDTokenLifetime:         int32(profile.IDTokenLifetime / time.Second),
 		RefreshTokenLifetime:    int32(profile.RefreshTokenLifetime / time.Second),
 		EnforceRtr:              profile.EnforceRTR,
+		RequirePkce:             profile.RequirePKCE,
 		SigningAlgorithm:        string(profile.SigningAlgorithm),
 		TenantUuid:              toPGUUID(tenantUUID),
 	})

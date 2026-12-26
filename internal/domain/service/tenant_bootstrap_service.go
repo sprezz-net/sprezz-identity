@@ -252,6 +252,7 @@ func (s *TenantBootstrapService) ensureAdminApplicationProfileAndGroup(ctx conte
 		IDTokenLifetime:         900 * time.Second,
 		RefreshTokenLifetime:    1209600 * time.Second,
 		EnforceRTR:              true,
+		RequirePKCE:             true,
 		SigningAlgorithm:        model.AlgRS256,
 	}
 

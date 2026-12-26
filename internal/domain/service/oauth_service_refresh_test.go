@@ -55,7 +55,7 @@ func newRefreshWorld(t *testing.T) *refreshWorld {
 
 	tenant := model.Tenant{
 		ID: uuid.New(), Name: "Refresh", Domain: refreshTestHost, Scheme: "https", IsActive: true,
-		Config: model.TenantConfig{PredefinedScopes: []string{"openid", "profile", "email", "offline_access", "api.read"}},
+		Config: model.TenantConfig{PredefinedScopes: []string{"openid", "profile", "email", "offline_access", "api.read"}, RedirectWhitelist: []string{"https://app.example.com/cb"}},
 	}
 	require.NoError(t, storage.CreateTenant(ctx, tenant))
 	partition, err := storage.CreatePartition(ctx, tenant.ID, "Default", "default")
@@ -68,10 +68,15 @@ func newRefreshWorld(t *testing.T) *refreshWorld {
 		AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
 		SigningAlgorithm: model.AlgRS256,
 	}
+	// A local sign-in provider in the partition of the user: the authorization request routes the client to it.
+	localProviderID := uuid.New()
+	require.NoError(t, storage.CreateIdentityProvider(ctx, tenant.ID, model.IdentityProvider{
+		ID: localProviderID, TenantID: tenant.ID, IDPType: model.UsernamePasswordIDPType, Enabled: true, Alias: "local", Name: "Local", PartitionID: partition.ID,
+	}))
 	group := model.ApplicationGroup{
 		ID: uuid.New(), TenantID: tenant.ID, GroupName: "web-group", IsEnabled: true,
 		AllowedScopes: []string{"openid", "profile", "email", "offline_access", "api.read"}, DefaultScopes: []string{"openid"},
-		AllowedAudiences: []string{"https://api.example.com"}, AllowedIDPIDs: []uuid.UUID{}, RedirectURIs: []string{"https://app.example.com/cb"},
+		AllowedAudiences: []string{"https://api.example.com"}, AllowedIDPIDs: []uuid.UUID{localProviderID}, RedirectURIs: []string{"https://app.example.com/cb"},
 	}
 	require.NoError(t, storage.CreateApplicationProfile(ctx, tenant.ID, profile))
 	require.NoError(t, storage.CreateApplicationGroup(ctx, tenant.ID, group))

@@ -187,6 +187,7 @@ INSERT INTO application_profiles (
     id_token_lifetime,
     refresh_token_lifetime,
     enforce_rtr,
+    require_pkce,
     signing_algorithm
 )
 SELECT
@@ -202,7 +203,8 @@ SELECT
     ($10::integer || ' seconds')::interval,
     ($11::integer || ' seconds')::interval,
     $12,
-    $13
+    $13,
+    $14
 FROM tenant
 `
 
@@ -219,6 +221,7 @@ type CreateApplicationProfileParams struct {
 	IDTokenLifetime         int32       `json:"id_token_lifetime"`
 	RefreshTokenLifetime    int32       `json:"refresh_token_lifetime"`
 	EnforceRtr              bool        `json:"enforce_rtr"`
+	RequirePkce             bool        `json:"require_pkce"`
 	SigningAlgorithm        string      `json:"signing_algorithm"`
 }
 
@@ -237,6 +240,7 @@ func (q *Queries) CreateApplicationProfile(ctx context.Context, arg CreateApplic
 		arg.IDTokenLifetime,
 		arg.RefreshTokenLifetime,
 		arg.EnforceRtr,
+		arg.RequirePkce,
 		arg.SigningAlgorithm,
 	)
 	return err
@@ -402,6 +406,7 @@ SELECT
     p.refresh_token_lifetime,
     p.id_token_lifetime,
     p.enforce_rtr,
+    p.require_pkce,
     p.signing_algorithm,
     p.updated_at AS profile_updated_at,
     g.id AS group_id,
@@ -461,6 +466,7 @@ type GetApplicationByClientIDRow struct {
 	RefreshTokenLifetime    pgtype.Interval    `json:"refresh_token_lifetime"`
 	IDTokenLifetime         pgtype.Interval    `json:"id_token_lifetime"`
 	EnforceRtr              bool               `json:"enforce_rtr"`
+	RequirePkce             bool               `json:"require_pkce"`
 	SigningAlgorithm        string             `json:"signing_algorithm"`
 	ProfileUpdatedAt        pgtype.Timestamptz `json:"profile_updated_at"`
 	GroupID                 pgtype.UUID        `json:"group_id"`
@@ -507,6 +513,7 @@ func (q *Queries) GetApplicationByClientID(ctx context.Context, arg GetApplicati
 		&i.RefreshTokenLifetime,
 		&i.IDTokenLifetime,
 		&i.EnforceRtr,
+		&i.RequirePkce,
 		&i.SigningAlgorithm,
 		&i.ProfileUpdatedAt,
 		&i.GroupID,
@@ -842,7 +849,7 @@ WITH tenant AS (
     WHERE tenant_uuid = $1::uuid
     LIMIT 1
 )
-SELECT ap.id, ap.tenant_id, ap.profile_name, ap.is_enabled, ap.is_system, ap.token_endpoint_auth_method, ap.grant_types, ap.response_types, ap.access_token_lifetime, ap.refresh_token_lifetime, ap.id_token_lifetime, ap.enforce_rtr, ap.signing_algorithm, ap.created_at, ap.updated_at
+SELECT ap.id, ap.tenant_id, ap.profile_name, ap.is_enabled, ap.is_system, ap.token_endpoint_auth_method, ap.grant_types, ap.response_types, ap.access_token_lifetime, ap.refresh_token_lifetime, ap.id_token_lifetime, ap.enforce_rtr, ap.require_pkce, ap.signing_algorithm, ap.created_at, ap.updated_at
 FROM application_profiles ap, tenant
 WHERE ap.profile_name = $2 AND ap.tenant_id = tenant.id
 LIMIT 1
@@ -866,6 +873,7 @@ type GetProfileByNameRow struct {
 	RefreshTokenLifetime    pgtype.Interval    `json:"refresh_token_lifetime"`
 	IDTokenLifetime         pgtype.Interval    `json:"id_token_lifetime"`
 	EnforceRtr              bool               `json:"enforce_rtr"`
+	RequirePkce             bool               `json:"require_pkce"`
 	SigningAlgorithm        string             `json:"signing_algorithm"`
 	CreatedAt               pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
@@ -888,6 +896,7 @@ func (q *Queries) GetProfileByName(ctx context.Context, arg GetProfileByNamePara
 		&i.RefreshTokenLifetime,
 		&i.IDTokenLifetime,
 		&i.EnforceRtr,
+		&i.RequirePkce,
 		&i.SigningAlgorithm,
 		&i.CreatedAt,
 		&i.UpdatedAt,
@@ -1089,10 +1098,11 @@ SET
     refresh_token_lifetime = ($8::integer || ' seconds')::interval,
     id_token_lifetime = ($9::integer || ' seconds')::interval,
     enforce_rtr = $10,
-    signing_algorithm = $11,
+    require_pkce = $11,
+    signing_algorithm = $12,
     updated_at = NOW()
 FROM tenant
-WHERE p.id = $12::uuid
+WHERE p.id = $13::uuid
   AND p.tenant_id = tenant.id
 `
 
@@ -1107,6 +1117,7 @@ type UpdateApplicationProfileParams struct {
 	RefreshTokenLifetime    int32       `json:"refresh_token_lifetime"`
 	IDTokenLifetime         int32       `json:"id_token_lifetime"`
 	EnforceRtr              bool        `json:"enforce_rtr"`
+	RequirePkce             bool        `json:"require_pkce"`
 	SigningAlgorithm        string      `json:"signing_algorithm"`
 	ID                      pgtype.UUID `json:"id"`
 }
@@ -1124,6 +1135,7 @@ func (q *Queries) UpdateApplicationProfile(ctx context.Context, arg UpdateApplic
 		arg.RefreshTokenLifetime,
 		arg.IDTokenLifetime,
 		arg.EnforceRtr,
+		arg.RequirePkce,
 		arg.SigningAlgorithm,
 		arg.ID,
 	)

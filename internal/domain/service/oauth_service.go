@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -210,6 +209,10 @@ func (s *OAuthService) ProcessAuthorizeRequest(ctx context.Context, cmd port.Aut
 	}
 	if profile == nil || !profile.IsEnabled {
 		return nil, fmt.Errorf("%s: target application profile is disabled", port.ErrInvalidClient)
+	}
+
+	if err := s.checkPKCERequest(ctx, tenant, app, profile, cmd.CodeChallenge, cmd.ChallengeMethod); err != nil {
+		return nil, err
 	}
 
 	// 2. Resolve optional redirect_uri fallbacks via pre-registered application groups
@@ -616,18 +619,8 @@ func (s *OAuthService) ExchangeCodeForTokens(
 	}
 
 	// 4. Cryptographic Validation Layer: Enforce High-Entropy PKCE S256 Verifier verification
-	if authSession.CodeChallenge != "" {
-		if cmd.CodeVerifier == "" {
-			return nil, fmt.Errorf("%w: missing mandatory code_verifier parameter", port.ErrInvalidGrant)
-		}
-
-		// Compute the S256 digest transformation loop over the incoming verifier string
-		hashDigest := sha256.Sum256([]byte(cmd.CodeVerifier))
-		computedChallenge := base64.RawURLEncoding.EncodeToString(hashDigest[:])
-
-		if authSession.CodeChallenge != computedChallenge {
-			return nil, fmt.Errorf("%w: pkce code verification challenge mismatch", port.ErrInvalidGrant)
-		}
+	if err := s.checkPKCEVerifier(ctx, cmd, authSession); err != nil {
+		return nil, err
 	}
 
 	// 5. Dual-Track Namespace Translation: Resolve raw database PartitionID to stateless wire-level Alias
@@ -1288,6 +1281,10 @@ func (s *OAuthService) ProcessPushedAuthorization(ctx context.Context, cmd port.
 	}
 	if profile == nil || !profile.IsEnabled {
 		return nil, fmt.Errorf("%s: target application profile is disabled", port.ErrInvalidClient)
+	}
+
+	if err := s.checkPKCERequest(ctx, tenant, app, profile, cmd.CodeChallenge, cmd.ChallengeMethod); err != nil {
+		return nil, err
 	}
 
 	// 2. Resolve optional redirect_uri fallbacks via pre-registered application groups

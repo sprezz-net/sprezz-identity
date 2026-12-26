@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,4 +122,84 @@ func TestProfileSection_AuthenticationForwardsGrantsAndRTR(t *testing.T) {
 	assert.Equal(t, model.AlgES256, got.SigningAlgorithm)
 	assert.Equal(t, []model.GrantType{model.GrantTypeAuthorizationCode, model.GrantTypeRefreshToken}, got.GrantTypes)
 	assert.True(t, got.EnforceRTR)
+}
+
+// =============================================================================
+// Profile page: Require PKCE, and the note for a public client that can still skip it
+// =============================================================================
+
+func TestProfileSection_AuthenticationForwardsRequirePKCE(t *testing.T) {
+	for _, sent := range []string{"true", ""} {
+		f := newPagesFixture(t)
+		p := testProfile()
+		f.stubProfilePage(p, nil)
+		var got port.PatchProfileCommand
+		f.apps.PatchProfileMock.Set(func(_ context.Context, cmd port.PatchProfileCommand) error {
+			got = cmd
+			return nil
+		})
+		form := url.Values{"token_endpoint_auth_method": {"client_secret_post"}, "signing_algorithm": {"RS256"}, "grant_types": {"authorization_code"}}
+		if sent != "" {
+			form.Set("require_pkce", sent)
+		}
+
+		rec := f.do(http.MethodPut, "/admin/applications/profiles/"+p.ID.String()+"/authentication", form, htmx())
+
+		require.Equal(t, http.StatusOK, rec.Code)
+		assert.Equal(t, sent == "true", got.RequirePKCE, "a checked box is sent, an unchecked one is not")
+	}
+}
+
+func TestProfileCreate_ForwardsRequirePKCE(t *testing.T) {
+	f := newPagesFixture(t)
+	var got port.CreateProfileCommand
+	f.apps.CreateProfileMock.Set(func(_ context.Context, cmd port.CreateProfileCommand) (*model.ApplicationProfile, error) {
+		got = cmd
+		p := testProfile()
+		return &p, nil
+	})
+
+	rec := f.do(http.MethodPost, "/admin/applications/profiles", url.Values{
+		"profile_name": {"spa"}, "token_endpoint_auth_method": {"client_secret_basic"}, "signing_algorithm": {"RS256"},
+		"grant_types": {"authorization_code"}, "require_pkce": {"true"},
+	}, htmx())
+
+	require.NotEqual(t, http.StatusUnprocessableEntity, rec.Code, rec.Body.String())
+	assert.True(t, got.RequirePKCE)
+}
+
+// The new-profile form starts with PKCE on: a new profile is safe unless someone turns it off.
+func TestProfileNew_StartsWithPKCERequired(t *testing.T) {
+	assert.True(t, defaultProfile().RequirePKCE)
+}
+
+func TestProfilePage_ShowsTheToggleAndWarnsAboutAPublicClientThatCanSkipPKCE(t *testing.T) {
+	tests := []struct {
+		name        string
+		method      model.TokenEndpointAuthMethod
+		require     bool
+		wantWarning bool
+		wantInitial string
+	}{
+		{"public and not required: the warning", model.AuthMethodNone, false, true, `data-require-pkce="false"`},
+		{"public and required: none", model.AuthMethodNone, true, false, `data-require-pkce="true"`},
+		{"confidential and not required: none", model.AuthMethodClientSecretPost, false, false, `data-require-pkce="false"`},
+		{"confidential and required: none", model.AuthMethodClientSecretBasic, true, false, `data-require-pkce="true"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPagesFixture(t)
+			p := testProfile()
+			p.TokenEndpointAuthMethod, p.RequirePKCE = tc.method, tc.require
+			f.stubProfilePage(p, nil)
+
+			rec := f.do(http.MethodGet, "/admin/applications/profiles/"+p.ID.String(), nil, nil)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			body := rec.Body.String()
+			assert.Contains(t, body, `name="require_pkce"`, "the toggle is on the page")
+			assert.Contains(t, body, tc.wantInitial, "and its starting state reaches the component")
+			assert.Equal(t, tc.wantWarning, strings.Contains(body, "can still skip PKCE"))
+		})
+	}
 }

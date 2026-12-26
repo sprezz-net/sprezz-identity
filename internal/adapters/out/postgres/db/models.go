@@ -156,6 +156,7 @@ type ApplicationProfile struct {
 	CreatedAt               pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
 	IsSystem                bool               `json:"is_system"`
+	RequirePkce             bool               `json:"require_pkce"`
 }
 
 type AuditEventLog struct {

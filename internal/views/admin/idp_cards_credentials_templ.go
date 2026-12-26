@@ -105,7 +105,7 @@ func IDPDiscoverySummary(p *model.IdentityProvider) templ.Component {
 					return templ_7745c5c3_Err
 				}
 			} else {
-				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "Not advertised")
+				templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 9, "Not advertised (the provider may still support it; many do not list it)")
 				if templ_7745c5c3_Err != nil {
 					return templ_7745c5c3_Err
 				}

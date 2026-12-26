@@ -32,6 +32,7 @@ func profilePatchFromForm(r *http.Request, section port.ProfileSection, errs map
 		cmd.SigningAlgorithm = model.SignatureAlgorithm(r.FormValue("signing_algorithm"))
 		cmd.GrantTypes = parseGrantTypes(r.Form["grant_types"])
 		cmd.EnforceRTR = r.FormValue("enforce_rtr") == "true"
+		cmd.RequirePKCE = r.FormValue("require_pkce") == "true"
 	case port.ProfileSectionLifetimes:
 		cmd.AccessTokenLifetime = parseLifetime(r.FormValue("access_token_lifetime"), "access_token_lifetime", errs)
 		cmd.IDTokenLifetime = parseLifetime(r.FormValue("id_token_lifetime"), "id_token_lifetime", errs)
@@ -47,7 +48,7 @@ func applyProfileEdits(profile *model.ApplicationProfile, cmd port.PatchProfileC
 		profile.ProfileName, profile.IsEnabled = cmd.ProfileName, cmd.IsEnabled
 	case port.ProfileSectionAuthentication:
 		profile.TokenEndpointAuthMethod, profile.SigningAlgorithm = cmd.TokenEndpointAuthMethod, cmd.SigningAlgorithm
-		profile.GrantTypes, profile.EnforceRTR = cmd.GrantTypes, cmd.EnforceRTR
+		profile.GrantTypes, profile.EnforceRTR, profile.RequirePKCE = cmd.GrantTypes, cmd.EnforceRTR, cmd.RequirePKCE
 	case port.ProfileSectionLifetimes:
 		profile.AccessTokenLifetime, profile.IDTokenLifetime, profile.RefreshTokenLifetime = cmd.AccessTokenLifetime, cmd.IDTokenLifetime, cmd.RefreshTokenLifetime
 	}
