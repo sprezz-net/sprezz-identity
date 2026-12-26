@@ -127,6 +127,7 @@ func (p *signedInProfile) changePassword(remote string) *httptest.ResponseRecord
 	req := httptest.NewRequest(http.MethodPost, "/profile/password", strings.NewReader(form.Encode()))
 	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
 	req.Header.Set("Cookie", p.cookie)
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // the form of the profile page posted it
 	req.Host = "test.com"
 	req.RemoteAddr = remote
 	rec := httptest.NewRecorder()

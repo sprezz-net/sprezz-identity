@@ -106,6 +106,7 @@ func newLoginFixture(t *testing.T) *loginFixture {
 func (f *loginFixture) post(cookie string, form url.Values) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // the form of the login page posted it
 	req.Host = "test.com"
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: testFlowCookie, Value: cookie})
@@ -437,6 +438,7 @@ func (f *loginFixture) postAs(remote, xff, user string) *httptest.ResponseRecord
 	form.Set("username", user)
 	req := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
 	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // the form of the login page posted it
 	req.Host = "test.com"
 	req.RemoteAddr = remote
 	if xff != "" {

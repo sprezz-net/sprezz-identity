@@ -81,6 +81,7 @@ func (f *pagesFixture) do(method, path string, form url.Values, headers map[stri
 	}
 	req.Host = testAdminHost
 	req.AddCookie(&http.Cookie{Name: testAdminCookieName, Value: testSessionSecret})
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // a page of the console sent it; a test that wants otherwise overrides it
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

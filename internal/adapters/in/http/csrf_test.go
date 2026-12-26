@@ -32,12 +32,12 @@ func TestCSRFGuard_WhatCountsAsCrossSite(t *testing.T) {
 		{"cross-site fetch", http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site"}, true},
 		{"same-site is another origin", http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-site"}, true},
 		{"same origin", http.MethodPost, map[string]string{"Sec-Fetch-Site": "same-origin"}, false},
-		{"typed in by the user", http.MethodPost, map[string]string{"Sec-Fetch-Site": "none"}, false},
+		{"typed in by the user is not a form post", http.MethodPost, map[string]string{"Sec-Fetch-Site": "none"}, true},
 		{"foreign origin, no fetch metadata", http.MethodPost, map[string]string{"Origin": "https://evil.example"}, true},
 		{"null origin", http.MethodPost, map[string]string{"Origin": "null"}, true},
 		{"own origin, no fetch metadata", http.MethodPost, map[string]string{"Origin": "https://test.com"}, false},
 		{"fetch metadata wins over a matching origin", http.MethodPost, map[string]string{"Sec-Fetch-Site": "cross-site", "Origin": "https://test.com"}, true},
-		{"no headers at all is a client that is not a browser", http.MethodPost, nil, false},
+		{"no headers at all is not a browser: it belongs on an API", http.MethodPost, nil, true},
 		{"delete is a state change", http.MethodDelete, map[string]string{"Sec-Fetch-Site": "cross-site"}, true},
 		{"a read is never refused", http.MethodGet, map[string]string{"Sec-Fetch-Site": "cross-site"}, false},
 	}
@@ -102,8 +102,10 @@ func TestPublicPages_RefuseStateChangesFromAnotherSite(t *testing.T) {
 			})
 
 			for name, headers := range map[string]map[string]string{
-				"fetch metadata": {"Sec-Fetch-Site": "cross-site"},
-				"origin":         {"Origin": "https://evil.example"},
+				"fetch metadata":                  {"Sec-Fetch-Site": "cross-site"},
+				"origin":                          {"Origin": "https://evil.example"},
+				"typed in, which a form never is": {"Sec-Fetch-Site": "none"},
+				"nothing at all":                  nil,
 			} {
 				req := httptest.NewRequest(route.method, route.path, strings.NewReader(url.Values{"x": {"y"}}.Encode()))
 				req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
@@ -178,5 +180,51 @@ func TestPublicPages_EveryStateChangingRouteIsGuardedOrExempt(t *testing.T) {
 	assert.GreaterOrEqual(t, guarded, 6, "login, sign-up and the profile forms are guarded")
 	for route := range exemptFromCrossSiteCheck {
 		assert.True(t, seen[route], "%s is listed as exempt but is not a state-changing route", route)
+	}
+}
+
+// The other side of the rule: a post from a page of this site gets through the guard, whichever way the browser says so,
+// and for every method that changes state. The handler behind it is a stand-in, so the test asks only whether the guard
+// let the request through. Which routes have the guard is the job of the tests above and of the router walk.
+func TestRejectCrossSite_APostFromThePageOfThisSitePasses(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		for name, headers := range map[string]map[string]string{
+			"fetch metadata": {"Sec-Fetch-Site": "same-origin"},
+			"origin":         {"Origin": "https://test.com"},
+		} {
+			t.Run(method+" "+name, func(t *testing.T) {
+				reached := false
+				h := rejectCrossSite(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					reached = true
+					w.WriteHeader(http.StatusNoContent)
+				}))
+				req := httptest.NewRequest(method, "/profile/name", nil)
+				req.Host = "test.com"
+				for k, v := range headers {
+					req.Header.Set(k, v)
+				}
+				rec := httptest.NewRecorder()
+
+				h.ServeHTTP(rec, req)
+
+				assert.True(t, reached)
+				assert.Equal(t, http.StatusNoContent, rec.Code)
+			})
+		}
+	}
+}
+
+func TestRejectCrossSite_AReadIsNeverRefused(t *testing.T) {
+	for _, site := range []string{"cross-site", "same-site", "none", ""} {
+		reached := false
+		h := rejectCrossSite(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+		req := httptest.NewRequest(http.MethodGet, "/profile", nil)
+		if site != "" {
+			req.Header.Set("Sec-Fetch-Site", site)
+		}
+
+		h.ServeHTTP(httptest.NewRecorder(), req)
+
+		assert.True(t, reached, "Sec-Fetch-Site %q", site)
 	}
 }

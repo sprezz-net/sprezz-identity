@@ -109,6 +109,7 @@ func (f *signupFixture) form(extra url.Values) url.Values {
 func (f *signupFixture) post(cookie string, form url.Values) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, port.RouteWebSignUp, strings.NewReader(form.Encode()))
 	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // the form of the sign-up page posted it
 	if cookie != "" {
 		req.AddCookie(&http.Cookie{Name: testFlowCookie, Value: cookie})
 	}
@@ -239,6 +240,7 @@ func TestSignUpSubmit_MismatchedPasswordsRegisterNobody(t *testing.T) {
 func (f *signupFixture) postFrom(remote string, form url.Values) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, port.RouteWebSignUp, strings.NewReader(form.Encode()))
 	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Header.Set("Sec-Fetch-Site", "same-origin") // the form of the sign-up page posted it
 	req.RemoteAddr = remote
 	req.AddCookie(&http.Cookie{Name: testFlowCookie, Value: "pending-secret"})
 	return f.serve(req)

@@ -110,7 +110,9 @@ func TestRequireAdminSession_UnauthenticatedMutationsGet401(t *testing.T) {
 		t.Run(method, func(t *testing.T) {
 			f := newAdminGuardFixture(t)
 
-			rec := f.do(method, "/admin/applications/some-client", nil)
+			rec := f.do(method, "/admin/applications/some-client", func(r *http.Request) {
+				r.Header.Set("Sec-Fetch-Site", "same-origin") // a page of the console sent it: what is missing is the session
+			})
 
 			assert.Equal(t, http.StatusUnauthorized, rec.Code)
 		})
@@ -136,6 +138,8 @@ func TestRequireAdminSession_RejectsCrossSiteMutations(t *testing.T) {
 		{name: "foreign origin", headers: map[string]string{"Origin": "https://evil.example"}, want: http.StatusForbidden},
 		{name: "same-origin passes the origin check", headers: map[string]string{"Sec-Fetch-Site": "same-origin"}, want: http.StatusUnauthorized},
 		{name: "own origin passes the origin check", headers: map[string]string{"Origin": "http://" + testAdminHost}, want: http.StatusUnauthorized},
+		{name: "a request that says nothing about its origin is refused before the session is looked at", headers: nil, want: http.StatusForbidden},
+		{name: "typed in the address bar is not a form post", headers: map[string]string{"Sec-Fetch-Site": "none"}, want: http.StatusForbidden},
 	}
 
 	for _, tt := range tests {
@@ -162,9 +166,9 @@ func TestIsCrossSiteStateChange(t *testing.T) {
 		want   bool
 	}{
 		{name: "GET is never a state change", method: http.MethodGet, header: map[string]string{"Sec-Fetch-Site": "cross-site"}, want: false},
-		{name: "no browser headers", method: http.MethodPost, want: false},
+		{name: "no browser headers is refused: only a browser reaches these pages", method: http.MethodPost, want: true},
 		{name: "fetch metadata wins over origin", method: http.MethodPost, header: map[string]string{"Sec-Fetch-Site": "same-origin", "Origin": "https://evil.example"}, want: false},
-		{name: "user initiated navigation", method: http.MethodPost, header: map[string]string{"Sec-Fetch-Site": "none"}, want: false},
+		{name: "user initiated navigation is refused: a form post is never one", method: http.MethodPost, header: map[string]string{"Sec-Fetch-Site": "none"}, want: true},
 		{name: "unparseable origin", method: http.MethodPost, header: map[string]string{"Origin": "://bad"}, want: true},
 	}
 

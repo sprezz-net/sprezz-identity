@@ -12,29 +12,16 @@ import (
 // messageCrossSite is what a person is told when a form was posted from another site. It names no header and no rule.
 const messageCrossSite = "This request did not come from this site and was not carried out."
 
-// isCrossSiteStateChange reports whether a state-changing request originates from another site.
-// Browsers send Sec-Fetch-Site on every request; Origin is checked as a fallback for older clients. A request that
-// carries neither is let through, because a client that is not a browser sends neither and the session cookie is
-// SameSite=Lax; this is a second layer on top of that, not a replacement for it.
+// isCrossSiteStateChange reports whether a state-changing request is not known to come from a page of this site. It is
+// strict: a request that says nothing about where it came from is refused, and so is one that says "none" (typed in
+// the address bar), which a form post never is. Only a browser reaches the pages it guards, and every browser that
+// matters sends Sec-Fetch-Site or Origin on a state change. A client that is not a browser belongs on an API.
 func isCrossSiteStateChange(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
-		return site != "same-origin" && site != "none"
-	}
-
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return false
-	}
-	parsed, err := url.Parse(origin)
-	if err != nil {
-		return true
-	}
-	return parsed.Host != r.Host
+	return !isSameOriginRequest(r)
 }
 
 // isSameOriginRequest reports whether the browser says that a page of this site made the request. Unlike
