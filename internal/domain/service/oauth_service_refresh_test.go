@@ -58,8 +58,12 @@ func newRefreshWorld(t *testing.T) *refreshWorld {
 		Config: model.TenantConfig{PredefinedScopes: []string{"openid", "profile", "email", "offline_access", "api.read"}, RedirectWhitelist: []string{"https://app.example.com/cb"}},
 	}
 	require.NoError(t, storage.CreateTenant(ctx, tenant))
-	partition, err := storage.CreatePartition(ctx, tenant.ID, "Default", "default")
+	// creating a tenant gives it a partition with the alias "default", which is the one this world uses: a second partition
+	// with the same alias is what the database refuses
+	partitions, err := storage.GetPartitions(ctx, tenant.ID)
 	require.NoError(t, err)
+	require.Len(t, partitions, 1)
+	partition := &partitions[0]
 
 	profile := model.ApplicationProfile{
 		ID: uuid.New(), TenantID: tenant.ID, ProfileName: "web", IsEnabled: true, TokenEndpointAuthMethod: model.AuthMethodClientSecretPost,

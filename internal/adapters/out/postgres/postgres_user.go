@@ -222,56 +222,6 @@ func (s *PostgresStorage) GetUserProfileByIDAndPartitionAlias(
 	}, nil
 }
 
-// GetUserProfileByIdentifier fetches a user profile row matching a specific identity provider
-// under strict multi-tenant partition isolation rules.
-func (s *PostgresStorage) GetUserProfileByIdentifier(
-	ctx context.Context,
-	tenantUUID uuid.UUID,
-	partitionID int64,
-	providerID uuid.UUID,
-	identifier string,
-) (*model.UserProfile, error) {
-
-	// 1. Pack parameters into the type-safe compiled sqlc container params struct [3.1]
-	arg := sqlcdb.GetUserProfileByIdentifierParams{
-		PartitionID:        partitionID,
-		IdentityProviderID: toPGUUID(providerID),
-		Identifier:         strings.TrimSpace(identifier),
-		TenantUuid:         toPGUUID(tenantUUID), // Materialized CTE parameter hook [5.7]
-	}
-
-	// 2. Execute the indexed database query pass over the queries repository handle [3.1]
-	row, err := s.queries.GetUserProfileByIdentifier(ctx, arg)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("storage: user profile context not found for provider: %w", port.ErrUserProfileNotFound)
-		}
-		return nil, fmt.Errorf("storage: database error during provider-scoped profile lookup: %w", err)
-	}
-
-	// 3. Unpack type-safe pgtype database columns back into your decoupled domain model layout [3.1]
-	parsedID, err := pgUUIDToUUID(row.ID)
-	if err != nil {
-		return nil, fmt.Errorf("storage: corrupt user profile identifier layout: %w", err)
-	}
-
-	return &model.UserProfile{
-		ID:                parsedID,
-		TenantID:          tenantUUID,
-		PartitionID:       row.PartitionID,
-		PreferredUsername: row.PreferredUsername,
-		Name:              row.Name,
-		FirstName:         row.FirstName,
-		LastName:          row.LastName,
-		Email:             row.Email,
-		EmailVerified:     row.EmailVerified,
-		LifecycleState:    model.ProfileLifecycleState(row.LifecycleState), // Safely casts sqlcdb.ProfileLifecycleState to domain string types [3.1]
-		Blocked:           row.Blocked,
-		CreatedAt:         pgTimestamptzToTimeOrZero(row.CreatedAt),
-		UpdatedAt:         pgTimestamptzToTimeOrZero(row.UpdatedAt),
-	}, nil
-}
-
 func (s *PostgresStorage) GetPasswordCredential(ctx context.Context, userProfileID uuid.UUID, providerID uuid.UUID) (*model.PasswordCredential, error) {
 	var hash string
 	var createdAt, updatedAt pgtype.Timestamptz

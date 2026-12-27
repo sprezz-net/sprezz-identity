@@ -199,31 +199,3 @@ FROM tenant
 WHERE up.tenant_id = tenant.id
   AND up.partition_id = @partition_id
   AND up.id = @id::uuid;
-
--- name: GetUserProfileByIdentifier :one
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = @tenant_uuid::uuid
-    LIMIT 1
-)
-SELECT
-    up.id,
-    up.partition_id,
-    up.preferred_username,
-    up.name,
-    up.first_name,
-    up.last_name,
-    up.email,
-    up.email_verified,
-    up.lifecycle_state,
-    up.blocked,
-    up.created_at,
-    up.updated_at
-FROM user_profiles up
-INNER JOIN tenant t ON up.tenant_id = t.id
-INNER JOIN user_identities ui ON ui.user_profile_id = up.id AND ui.partition_id = up.partition_id
-WHERE up.partition_id = @partition_id::bigint
-  AND ui.identity_provider_id = @identity_provider_id::uuid
-  AND (up.preferred_username = @identifier::varchar OR up.email = @identifier::varchar)
-LIMIT 1;

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -50,6 +51,11 @@ func (s *Storage) CreatePartition(ctx context.Context, tenantID uuid.UUID, name,
 		s.partitions[tenantID.String()] = make(map[int64]model.Partition)
 	}
 
+	for _, existing := range s.partitions[tenantID.String()] {
+		if existing.AliasName == aliasName {
+			return nil, fmt.Errorf("create partition: alias %q is already used by a partition of the tenant", aliasName)
+		}
+	}
 	id := int64(len(s.partitions[tenantID.String()]) + 1)
 	p := model.Partition{
 		ID:        id,

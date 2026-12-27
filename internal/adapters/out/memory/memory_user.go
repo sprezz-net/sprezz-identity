@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"sprezz-identity/internal/domain/model"
@@ -62,6 +63,8 @@ func (s *Storage) UpdateUserProfile(ctx context.Context, tenantID uuid.UUID, par
 	existing.LastName = profile.LastName   // Preserves split name parameter fields
 	existing.Email = profile.Email
 	existing.EmailVerified = profile.EmailVerified
+	existing.Blocked = profile.Blocked
+	existing.LifecycleState = profile.LifecycleState
 	existing.PartitionID = partitionID
 	existing.UpdatedAt = time.Now().UTC()
 
@@ -128,25 +131,12 @@ func (s *Storage) SavePasswordCredential(ctx context.Context, credential model.P
 	return nil
 }
 
-func (s *Storage) GetUserProfileByIdentifier(ctx context.Context, tenantID uuid.UUID, partitionID int64, providerID uuid.UUID, identifier string) (*model.UserProfile, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	for _, profile := range s.userProfiles {
-		if profile.TenantID == tenantID && profile.PartitionID == partitionID && (profile.PreferredUsername == identifier || profile.Email == identifier) {
-			clone := *profile
-			return &clone, nil
-		}
-	}
-	return nil, port.ErrUserProfileNotFound
-}
-
 func (s *Storage) GetUserProfileByID(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) (*model.UserProfile, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	profile, ok := s.userProfiles[id.String()]
-	if !ok || profile.TenantID != tenantID {
+	if !ok || profile.TenantID != tenantID || profile.PartitionID != partitionID {
 		return nil, port.ErrUserProfileNotFound
 	}
 	clone := *profile
@@ -212,18 +202,20 @@ func (s *Storage) GetUserIdentityByIdentifier(ctx context.Context, tenantID uuid
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	profile, err := s.GetUserProfileByIdentifier(ctx, tenantID, partitionID, providerID, identifier)
-	if err != nil {
-		return nil, port.ErrIdentityNotFound
+	wanted := strings.ToLower(strings.TrimSpace(identifier))
+	for _, profile := range s.userProfiles {
+		if profile.TenantID != tenantID || profile.PartitionID != partitionID {
+			continue
+		}
+		if strings.ToLower(profile.PreferredUsername) != wanted && strings.ToLower(profile.Email) != wanted {
+			continue
+		}
+		if identity, ok := s.identities[fmt.Sprintf("%s|%s", profile.ID.String(), providerID.String())]; ok {
+			clone := *identity
+			return &clone, nil
+		}
 	}
-
-	key := fmt.Sprintf("%s|%s", profile.ID.String(), providerID.String())
-	identity, ok := s.identities[key]
-	if !ok {
-		return nil, port.ErrIdentityNotFound
-	}
-	clone := *identity
-	return &clone, nil
+	return nil, port.ErrIdentityNotFound
 }
 
 func (s *Storage) GetUserIdentityByProviderAndExternalID(ctx context.Context, tenantID uuid.UUID, partitionID int64, providerID uuid.UUID, externalID string) (*model.UserIdentity, error) {
@@ -282,6 +274,17 @@ func (s *Storage) GetUserProfileByIDAndPartitionAlias(ctx context.Context, tenan
 
 	profile, ok := s.userProfiles[id.String()]
 	if !ok || profile.TenantID != tenantID {
+		return nil, port.ErrUserProfileNotFound
+	}
+	// the alias names a partition of the tenant, and the user has to be in it, as the join of the SQL says
+	var named *model.Partition
+	for _, p := range s.partitions[tenantID.String()] {
+		if p.AliasName == partitionAlias {
+			named = &p
+			break
+		}
+	}
+	if named == nil || named.ID != profile.PartitionID {
 		return nil, port.ErrUserProfileNotFound
 	}
 	clone := *profile
