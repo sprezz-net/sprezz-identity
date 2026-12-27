@@ -1,13 +1,13 @@
 package config
 
 import (
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
 	"time"
 
 	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/pkg/masterkey"
 
 	"github.com/ilyakaznacheev/cleanenv"
 )
@@ -168,17 +168,8 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
-	if cfg.MasterKey == "" {
-		return nil, fmt.Errorf("invalid configuration: SPREZZ_MASTER_KEY must be set")
-	}
-	var rawKey []byte
-	if decoded, err := hex.DecodeString(cfg.MasterKey); err == nil && len(decoded) == 32 {
-		rawKey = decoded
-	} else {
-		rawKey = []byte(cfg.MasterKey)
-	}
-	if len(rawKey) != 32 {
-		return nil, fmt.Errorf("invalid configuration: SPREZZ_MASTER_KEY length is invalid (%d bytes). Must be exactly 32 bytes or 32-byte hex for AES-256 envelope operations", len(rawKey))
+	if _, err := masterkey.Parse(cfg.MasterKey); err != nil {
+		return nil, fmt.Errorf("invalid configuration: %w", err)
 	}
 
 	return &cfg, nil

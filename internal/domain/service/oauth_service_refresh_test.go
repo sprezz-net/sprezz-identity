@@ -23,7 +23,7 @@ import (
 const (
 	refreshTestHost   = "idp.example.com"
 	refreshTestClient = "refresh-client"
-	refreshTestKey    = "thisisa32byteplaintextsecretkey!"
+	refreshTestKey    = "hex:9d88562a67da94a660f23940a788748eb3d1c73ff837f630ef0d87c2b34884ad"
 )
 
 // refreshWorld is a tenant with a client that may use the refresh grant, over the real in-memory storage and the real

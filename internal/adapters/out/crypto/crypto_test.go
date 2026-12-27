@@ -3,6 +3,7 @@ package crypto
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -637,50 +638,33 @@ func newTestSigner(t *testing.T) *JWTSigner {
 	// A standard dynamic evaluation functions perfectly for your basic token tests
 	staticClock := portmock.NewMockClock(time.Now().UTC())
 
-	signer, err := NewJWTSigner(newMockStorage(), staticClock, http.DefaultClient, "thisisa32byteplaintextsecretkey!", "default", "unittest")
+	signer, err := NewJWTSigner(newMockStorage(), staticClock, http.DefaultClient, testMasterKey, "default", "unittest")
 	if err != nil {
 		t.Fatalf("failed to create signer: %v", err)
 	}
 	return signer
 }
 
-// TestNewJWTSignerMasterKeyParsing verifies the hybrid evaluation strategies
-// introduced to support raw, hex, and base64 encoded SPREZZ_MASTER_KEY layouts.
+// TestNewJWTSignerMasterKeyParsing verifies that the signer takes a prefixed 32-byte key and refuses everything else.
+// The parser itself is tested in the masterkey package; this checks that the constructor uses it.
 func TestNewJWTSignerMasterKeyParsing(t *testing.T) {
+	sequential := make([]byte, 32)
+	for i := range sequential {
+		sequential[i] = byte(i)
+	}
+
 	tests := []struct {
 		name        string
 		masterKey   string
 		expectError bool
-		expectedLen int
 	}{
-		{
-			name:        "Raw Text Key 32 Bytes Compliant",
-			masterKey:   "thisisa32byteplaintextsecretkey!", // Exactly 32 characters
-			expectError: false,
-			expectedLen: 32,
-		},
-		{
-			name:        "Hex Key Generated via OpenSSL (64 Hex Characters)",
-			masterKey:   "6465762d61646d696e2d7365637265742d646f6e742d7573652d696e2d70726f", // 64 Hex chars -> 32 binary bytes
-			expectError: false,
-			expectedLen: 32,
-		},
-		{
-			name:        "Base64 Encoded Key Translating to 32 Bytes",
-			masterKey:   base64.StdEncoding.EncodeToString([]byte("thisisa32byteplaintextsecretkey!")), // Valid 32-byte Base64 token
-			expectError: false,
-			expectedLen: 32,
-		},
-		{
-			name:        "Invalid Length Plaintext Triggers Failure",
-			masterKey:   "shortkey", // Insufficient key length
-			expectError: true,
-		},
-		{
-			name:        "Invalid 48-byte Base64 Decoding Triggers Failure",
-			masterKey:   base64.StdEncoding.EncodeToString([]byte("this_is_an_invalidly_padded_forty_eight_byte_key")), // Decodes to 48 binary bytes -> Rejected
-			expectError: true,
-		},
+		{name: "Hex Key With Prefix", masterKey: testMasterKey},
+		{name: "Base64 Key With Prefix", masterKey: "base64:" + base64.StdEncoding.EncodeToString(sequential)},
+		{name: "Raw 32 Character Text Is Refused", masterKey: "thisisa32byteplaintextsecretkey!", expectError: true},
+		{name: "Hex Without Prefix Is Refused", masterKey: strings.TrimPrefix(testMasterKey, "hex:"), expectError: true},
+		{name: "Sixteen Bytes Are Refused", masterKey: "hex:" + hex.EncodeToString(sequential[:16]), expectError: true},
+		{name: "Low Entropy Key Is Refused", masterKey: "hex:" + strings.Repeat("ab", 32), expectError: true},
+		{name: "Empty Is Refused", masterKey: "", expectError: true},
 	}
 
 	for _, tt := range tests {
@@ -689,31 +673,15 @@ func TestNewJWTSignerMasterKeyParsing(t *testing.T) {
 			signer, err := NewJWTSigner(nil, nil, http.DefaultClient, tt.masterKey, "default", "unittest")
 
 			if tt.expectError {
-				if err == nil {
-					t.Fatalf("expected initialization validation error but constructor returned green")
-				}
+				require.Error(t, err)
 				return
 			}
 
-			if err != nil {
-				t.Fatalf("failed to initialize cryptographic boundaries: %v", err)
-			}
-
-			if len(signer.masterKey) != tt.expectedLen {
-				t.Errorf("signer internal key footprint mismatch: expected %d bytes, got %d", tt.expectedLen, len(signer.masterKey))
-			}
-
-			if signer.adminDomain != "default" {
-				t.Errorf("signer adminDomain not initialized correctly: expected 'default', got '%s'", signer.adminDomain)
-			}
-
-			if signer.appEnv != "unittest" {
-				t.Errorf("signer appEnv not initialized correctly: expected 'unittest', got '%s'", signer.appEnv)
-			}
-
-			if signer.httpClient != http.DefaultClient {
-				t.Errorf("signer httpClient was not initialized correctly")
-			}
+			require.NoError(t, err)
+			assert.Len(t, signer.masterKey, 32)
+			assert.Equal(t, "default", signer.adminDomain)
+			assert.Equal(t, "unittest", signer.appEnv)
+			assert.Equal(t, http.DefaultClient, signer.httpClient)
 		})
 	}
 }

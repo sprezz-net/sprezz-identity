@@ -137,7 +137,7 @@ jobs:
         run: |
           docker run -d --name sprezz --network host \
             -e POSTGRES_HOST=localhost -e POSTGRES_PORT=5432 -e POSTGRES_USER=it -e POSTGRES_PASSWORD=it -e POSTGRES_DB=it \
-            -e SPREZZ_MASTER_KEY="$(openssl rand -hex 32)" \
+            -e SPREZZ_MASTER_KEY="hex:$(openssl rand -hex 32)" \
             -e ADMIN_TENANT_DOMAIN=admin.example.com -e PORT=8080 \
             sprezz-identity:ci
           for i in $(seq 1 30); do

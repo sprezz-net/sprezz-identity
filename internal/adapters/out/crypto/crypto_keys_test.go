@@ -15,7 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testMasterKey = "thisisa32byteplaintextsecretkey!"
+// testMasterKey is a throwaway key in the format SPREZZ_MASTER_KEY takes: a prefix naming the encoding, then 32 random bytes.
+const testMasterKey = "hex:9d88562a67da94a660f23940a788748eb3d1c73ff837f630ef0d87c2b34884ad"
 
 // keysPerTenant is how many signing keys a tenant has: one per supported algorithm.
 var keysPerTenant = len(model.SupportedSignatureAlgorithms())

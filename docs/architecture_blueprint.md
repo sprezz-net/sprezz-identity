@@ -694,7 +694,7 @@ Sprezz Identity is engineered from the ground up as a stateless cluster layer. C
 - **Database-Centric Cluster Architecture:** Sprezz Identity coordinates all active runtime states—including active OAuth2 authorization codes, user login sessions, outbound federation handshakes, and token validations—strictly through the centralized, transactional PostgreSQL database layer. This eliminates the need for complex distributed memory cache synchronization grids.
 - **Stateless Execution Workers:** Each auto-scaled application replica node operates as a completely stateless execution worker. Upon system boot or container launch, every node queries the single shared source of truth (PostgreSQL) to read the active tenant configuration parameters.
 - **Master Secret Encryption (Deterministic Derivation):** To ensure all cluster nodes validate the Admin UI tokens using the identical cryptographic envelope without storing plaintext credentials on disk, the system enforces a secure key derivation pipeline:
-  1. The production environment configuration must share a single, identical `SPREZZ_MASTER_KEY` environment variable (32-byte AES key) across all running instances.
+  1. The production environment configuration must share a single, identical `SPREZZ_MASTER_KEY` environment variable (32-byte AES key) across all running instances. The value names its encoding with a prefix, `hex:<64 hex characters>` (`hex:$(openssl rand -hex 32)`) or `base64:<base64 of 32 bytes>` (`base64:$(openssl rand -base64 32)`), so nothing is guessed from its length. It must decode to exactly 32 bytes and must look random (at least 16 different byte values); a bare passphrase, a key of 16 or 24 bytes and a value without a prefix are refused at startup. The same check (`internal/pkg/masterkey`) runs when the configuration is loaded and when the signer is built.
   2. During the data bootstrapping transaction, the initial node generates a secure random 32-byte admin client secret, encrypts it using **AES-256-GCM** with the `SPREZZ_MASTER_KEY`, and saves the ciphertext to the `tenants` metadata block in PostgreSQL.
   3. On every subsequent server restart or horizontal scale-out event, each node reads the ciphertext from the database, decrypts it using its local `SPREZZ_MASTER_KEY` environment variable, and safely loads the identical operational plaintext secret directly into its local process token endpoint validation memory workspace.
 
@@ -999,7 +999,7 @@ The server refuses to start with a proxy entry that is not a network or an addre
 docker build -t sprezz-identity .
 docker run --rm -p 8080:8080 \
   -e POSTGRES_HOST=db -e POSTGRES_USER=sprezz -e POSTGRES_PASSWORD=... -e POSTGRES_DB=sprezz \
-  -e SPREZZ_MASTER_KEY=$(openssl rand -hex 32) -e ADMIN_TENANT_DOMAIN=id.example.com \
+  -e SPREZZ_MASTER_KEY=hex:$(openssl rand -hex 32) -e ADMIN_TENANT_DOMAIN=id.example.com \
   -e HTTP_TRUSTED_PROXIES=10.0.0.0/8 \
   sprezz-identity
 ```
@@ -1019,7 +1019,7 @@ Building behind a corporate proxy: Docker reads the proxy from its own client co
 
 **`APP_ENV` is `production` when nothing says otherwise.** A deployment that forgets to name its environment gets secure cookies with the `__Host-` prefix, rate limiting, HSTS and `https` tenant URLs, and not the relaxed rules of a developer's machine. The profile is taken from `-env`, then `APP_ENV`, then `production`. Developing locally takes `-env=local` or `APP_ENV=local` (in `.env`, which `make run` loads), and loads `local.yaml`.
 
-The variables a container needs: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (or `DATABASE_URL`), `SPREZZ_MASTER_KEY`, `ADMIN_TENANT_DOMAIN`, and `HTTP_TRUSTED_PROXIES` behind a reverse proxy. Everything else has a default.
+The variables a container needs: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (or `DATABASE_URL`), `SPREZZ_MASTER_KEY` (`hex:` or `base64:` followed by 32 random bytes), `ADMIN_TENANT_DOMAIN`, and `HTTP_TRUSTED_PROXIES` behind a reverse proxy. Everything else has a default.
 
 #### 8.10.4 Continuous Integration
 

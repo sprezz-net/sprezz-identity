@@ -135,7 +135,7 @@ func TestHttpAdapter_JWKS_CacheControl(t *testing.T) {
 		keys:        make(map[uuid.UUID][]model.SigningKey),
 	}
 
-	crypto, err := jwtcrypto.NewJWTSigner(mockStore, clock, http.DefaultClient, "01234567890123456789012345678901", "admin-domain.com", "unittest")
+	crypto, err := jwtcrypto.NewJWTSigner(mockStore, clock, http.DefaultClient, "hex:9d88562a67da94a660f23940a788748eb3d1c73ff837f630ef0d87c2b34884ad", "admin-domain.com", "unittest")
 	if err != nil {
 		t.Fatalf("failed to create signer: %v", err)
 	}

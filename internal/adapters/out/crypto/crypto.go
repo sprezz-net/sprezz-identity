@@ -12,7 +12,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +25,7 @@ import (
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
+	"sprezz-identity/internal/pkg/masterkey"
 
 	"github.com/alexedwards/argon2id"
 	"github.com/golang-jwt/jwt/v5"
@@ -85,43 +85,14 @@ type JWKSCluster struct {
 var _ port.Crypto = (*JWTSigner)(nil)
 
 func NewJWTSigner(storage Storage, cl port.Clock, httpClient *http.Client, masterKey string, adminDomain string, appEnv string) (*JWTSigner, error) {
-	if masterKey == "" {
-		return nil, errors.New("SPREZZ_MASTER_KEY must not be empty")
+	// The master key is a 32-byte AES-256 key that names its encoding with a prefix (hex: or base64:). The same check
+	// runs when the configuration is loaded, so a bad key is refused before anything else starts.
+	decodedBytes, err := masterkey.Parse(masterKey)
+	if err != nil {
+		return nil, err
 	}
 	if adminDomain == "" {
 		return nil, errors.New("crypto_init: admin_tenant_domain must be explicitly provided")
-	}
-
-	keyBytes := []byte(masterKey)
-	keyLen := len(keyBytes)
-
-	var decodedBytes []byte
-
-	// 1. If the raw string is already directly 16, 24, or 32 binary bytes, use it immediately
-	if keyLen == 16 || keyLen == 24 || keyLen == 32 {
-		decodedBytes = keyBytes
-	} else if len(masterKey) == 64 {
-		// 2. If it is 64 characters long, it's likely an openssl rand -hex 32 string! Try Hex Decoding.
-		if db, err := hex.DecodeString(masterKey); err == nil {
-			decodedLen := len(db)
-			if decodedLen == 16 || decodedLen == 24 || decodedLen == 32 {
-				decodedBytes = db
-			}
-		}
-	}
-
-	if decodedBytes == nil {
-		// 3. Fallback: Treat as Base64 encoded transport layout string
-		db, err := base64.StdEncoding.DecodeString(masterKey)
-		if err != nil {
-			db, _ = base64.RawStdEncoding.DecodeString(masterKey)
-		}
-		decodedBytes = db
-	}
-
-	// 4. Enforce strict constraint checking on Base64 payload output data
-	if len(decodedBytes) != 16 && len(decodedBytes) != 24 && len(decodedBytes) != 32 {
-		return nil, fmt.Errorf("decoded SPREZZ_MASTER_KEY size is invalid: %d", len(decodedBytes))
 	}
 
 	return &JWTSigner{

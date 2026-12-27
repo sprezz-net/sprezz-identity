@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const eddsaTestMasterKey = "thisisa32byteplaintextsecretkey!"
+const eddsaTestMasterKey = "hex:6ab237246d32cd2ae694256a9ad4dda0bf78b9718e8220ea0a16573fca000386"
 
 func accessTokenClaims(issuer string) model.TokenClaims {
 	return model.TokenClaims{BaseTokenClaims: model.BaseTokenClaims{
