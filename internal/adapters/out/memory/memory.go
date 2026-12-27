@@ -40,6 +40,7 @@ type Storage struct {
 	nonces              map[uuid.UUID][]byte
 	signingKeys         map[uuid.UUID][]model.SigningKey
 	outboundHandshakes  map[string]model.OutboundHandshakeSession
+	clientSessions      map[string]time.Time // "tenant|session|client" -> when the client joined the session
 	appEnv              string
 
 	// inTx is true for the copy of the store that a transaction works on: a transaction started on it is the same one.
@@ -71,6 +72,7 @@ func NewStorage(appEnv string) *Storage {
 		nonces:              make(map[uuid.UUID][]byte),
 		signingKeys:         make(map[uuid.UUID][]model.SigningKey),
 		outboundHandshakes:  make(map[string]model.OutboundHandshakeSession),
+		clientSessions:      make(map[string]time.Time),
 		appEnv:              appEnv,
 	}
 }

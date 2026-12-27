@@ -65,16 +65,12 @@ JOIN tenants t ON t.id = rt.tenant_id
 WHERE rt.token_id = $1
 LIMIT 1;
 
--- name: RevokeRefreshTokens :exec
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = @tenant_uuid::uuid LIMIT 1
-)
+-- name: RevokeRefreshTokensOfProvider :exec
+-- Deletes the refresh tokens a user got through one identity provider, the whole family of each.
 DELETE FROM refresh_tokens
-WHERE tenant_id = tenant.id
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
   AND subject = @subject
-  AND client_id = @client_id;
+  AND identity_provider_id = @identity_provider_id::uuid;
 
 -- name: MarkRefreshTokenUsed :execrows
 -- Marks a refresh token used, only while it is not: of two requests that present the same token at the same moment exactly

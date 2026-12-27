@@ -13,7 +13,7 @@ import (
 
 const getApplicationsLogoutContextBySession = `-- name: GetApplicationsLogoutContextBySession :many
 WITH tenant AS (
-    SELECT id
+    SELECT id, tenant_uuid
     FROM tenants
     WHERE tenant_uuid = $1::uuid
     LIMIT 1
@@ -35,8 +35,8 @@ SELECT
     ag.back_channel_logout_uri,
     ap.signing_algorithm
 FROM client_sessions cs
-JOIN tenant t ON t.id = cs.tenant_id
-JOIN applications a ON a.tenant_id = cs.tenant_id AND a.client_id = cs.client_id
+JOIN tenant t ON t.tenant_uuid = cs.tenant_id
+JOIN applications a ON a.tenant_id = t.id AND a.client_id = cs.client_id
 JOIN application_groups ag ON ag.tenant_id = a.tenant_id AND ag.id = a.group_id
 JOIN application_profiles ap ON ap.tenant_id = a.tenant_id AND ap.id = a.profile_id
 WHERE cs.session_id = $2::varchar
@@ -104,14 +104,15 @@ func (q *Queries) GetApplicationsLogoutContextBySession(ctx context.Context, arg
 }
 
 const pruneClientSessionsByExpiry = `-- name: PruneClientSessionsByExpiry :exec
-DELETE FROM client_sessions
-WHERE session_id NOT IN (
-    SELECT session_id FROM auth_sessions
+DELETE FROM client_sessions cs
+WHERE NOT EXISTS (
+    SELECT 1 FROM sso_sessions s WHERE s.id::text = cs.session_id
 )
 `
 
-// Sweeps and removes client session records that no longer point to an active, valid session context.
-// Invoked by the background worker on 15-minute ticks to preserve O(log N) index traversal speeds.
+// Removes the links of browser sessions that no longer exist. A link is made when the client exchanges its code, which
+// consumes the authorization code, so the link belongs to the SSO session and not to a code: it stays for as long as that
+// session does, and goes with it. Run after the expired SSO sessions are pruned, or their links wait for the next run.
 func (q *Queries) PruneClientSessionsByExpiry(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, pruneClientSessionsByExpiry)
 	return err

@@ -60,7 +60,10 @@ type Storage interface {
 	GetPasswordCredentialByProfileID(ctx context.Context, tenantID uuid.UUID, partitionID int64, userProfileID uuid.UUID, providerID uuid.UUID) (*model.PasswordCredential, error)
 	SavePasswordCredential(ctx context.Context, credential model.PasswordCredential) error
 
-	RevokeSession(ctx context.Context, tenantID uuid.UUID, subject string, clientID string) error
+	// RevokeProviderGrants deletes what a user was granted by signing in through one identity provider: the authorization
+	// codes not yet exchanged and the refresh tokens, whole families of them. Sessions that are open and tokens already
+	// issued are not touched here.
+	RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) error
 
 	// Browser SSO sessions. The token hash is the SHA-256 of the cookie secret; the secret itself is never stored.
 	// A session is pending (a sign-in in progress, no user) or active.

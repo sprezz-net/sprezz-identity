@@ -317,13 +317,6 @@ func (s *PostgresStorage) PruneExpiredTokens(ctx context.Context) error {
 		return fmt.Errorf("storage: failed to prune stale auth sessions: %w", err)
 	}
 
-	// 3. Prune orphan client sessions records
-	// Must run immediately after PruneExpiredAuthSessions so it can accurately calculate
-	// which session_ids no longer exist within the live parent authorization session tables.
-	if err := s.queries.PruneClientSessionsByExpiry(ctx); err != nil {
-		return fmt.Errorf("storage: failed to prune orphaned client sessions links: %w", err)
-	}
-
 	// 4. Prune expired interaction sessions
 	if err := s.queries.PruneExpiredInteractionSessions(ctx); err != nil {
 		return fmt.Errorf("storage: failed to prune expired interaction sessions: %w", err)
@@ -342,6 +335,12 @@ func (s *PostgresStorage) PruneExpiredTokens(ctx context.Context) error {
 	// 7. Prune browser sessions past their absolute or idle deadline
 	if err := s.queries.PruneExpiredSSOSessions(ctx); err != nil {
 		return fmt.Errorf("storage: failed to prune expired sso sessions: %w", err)
+	}
+
+	// 8. Prune the client links of browser sessions that are gone. Last, because it is the sessions pruned just above that
+	// leave links behind.
+	if err := s.queries.PruneClientSessionsByExpiry(ctx); err != nil {
+		return fmt.Errorf("storage: failed to prune orphaned client sessions links: %w", err)
 	}
 
 	return nil
@@ -415,46 +414,29 @@ func (s *PostgresStorage) ConsumeDPoPProof(ctx context.Context, jti string, expi
 	return rows == 1, nil
 }
 
-// RevokeSession terminates active authorization code and refresh token sessions
-// by passing tracking parameters straight through your safe generated sqlc queries.
-func (s *PostgresStorage) RevokeSession(ctx context.Context, tenantID uuid.UUID, subject string, clientID string) error {
-	// 1. Initialize a transaction block to ensure atomic execution passes
+// RevokeProviderGrants deletes the authorization codes and the refresh tokens a user got through one identity provider,
+// in one transaction: either both are gone or neither is.
+func (s *PostgresStorage) RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("revoke session: failed to initiate database transaction: %w", err)
+		return fmt.Errorf("revoke provider grants: failed to initiate database transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-
-	// 2. Bind the transactional handle straight to your type-safe query container
 	txQueries := s.queries.WithTx(tx)
 
-	pgTenantID := toPGUUID(tenantID)
-
-	// 3. Fire the type-safe generated auth session deletion query
-	err = txQueries.RevokeSession(ctx, sqlcdb.RevokeSessionParams{
-		TenantUuid: pgTenantID,
-		Subject:    subject,
-		ClientID:   clientID,
-	})
-	if err != nil {
-		return fmt.Errorf("revoke session: failed to execute auth session clear: %w", err)
+	if err := txQueries.RevokeAuthSessionsOfProvider(ctx, sqlcdb.RevokeAuthSessionsOfProviderParams{
+		TenantUuid: toPGUUID(tenantID), Subject: subject, IdentityProviderID: toPGUUID(providerID),
+	}); err != nil {
+		return fmt.Errorf("revoke provider grants: failed to clear the authorization codes: %w", err)
 	}
-
-	// 4. Fire the type-safe generated refresh token family deletion query
-	err = txQueries.RevokeRefreshTokens(ctx, sqlcdb.RevokeRefreshTokensParams{
-		TenantUuid: pgTenantID,
-		Subject:    subject,
-		ClientID:   clientID,
-	})
-	if err != nil {
-		return fmt.Errorf("revoke session: failed to execute refresh token clear: %w", err)
+	if err := txQueries.RevokeRefreshTokensOfProvider(ctx, sqlcdb.RevokeRefreshTokensOfProviderParams{
+		TenantUuid: toPGUUID(tenantID), Subject: subject, IdentityProviderID: toPGUUID(providerID),
+	}); err != nil {
+		return fmt.Errorf("revoke provider grants: failed to clear the refresh tokens: %w", err)
 	}
-
-	// 5. Commit everything safely down to the database catalog
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("revoke session: failed to commit transaction state changes: %w", err)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("revoke provider grants: failed to commit: %w", err)
 	}
-
 	return nil
 }
 

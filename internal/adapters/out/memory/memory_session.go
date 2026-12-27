@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"sprezz-identity/internal/domain/model"
@@ -135,11 +136,9 @@ func (s *Storage) GetAndConsumePAR(ctx context.Context, tenantID uuid.UUID, requ
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	req, ok := s.parSessions[requestURI]
-	if !ok {
-		return nil, fmt.Errorf("pushed authorization request not found")
-	}
-	if req.TenantID != tenantID {
-		return nil, fmt.Errorf("pushed authorization request tenant mismatch")
+	if !ok || req.TenantID != tenantID {
+		// another tenant's request is as good as none, and tells the caller nothing more than none does
+		return nil, fmt.Errorf("pushed authorization request %s not found: %w", requestURI, port.ErrSessionNotFound)
 	}
 	delete(s.parSessions, requestURI)
 	return &req, nil
@@ -182,7 +181,24 @@ func (s *Storage) PruneExpiredTokens(ctx context.Context) error {
 			delete(s.dpopProofs, k)
 		}
 	}
+	s.pruneClientSessionsLocked()
 	return nil
+}
+
+// pruneClientSessionsLocked drops the links of browser sessions that no longer exist, as the pruning of the database does
+// after it has pruned the sessions. A link has no foreign key to its session, so nothing else removes it.
+func (s *Storage) pruneClientSessionsLocked() {
+	live := make(map[string]struct{}, len(s.ssoSessions))
+	for _, session := range s.ssoSessions {
+		live[session.TenantID.String()+"|"+session.ID.String()] = struct{}{}
+	}
+	for key := range s.clientSessions {
+		tenant, rest, _ := strings.Cut(key, "|")
+		session, _, _ := strings.Cut(rest, "|")
+		if _, ok := live[tenant+"|"+session]; !ok {
+			delete(s.clientSessions, key)
+		}
+	}
 }
 
 func (s *Storage) PruneExpiredRevokedTokens(ctx context.Context, now time.Time) error {
@@ -218,7 +234,20 @@ func (s *Storage) PruneExpiredInteractionSessions(ctx context.Context, now time.
 	return nil
 }
 
-func (s *Storage) RevokeSession(ctx context.Context, tenantID uuid.UUID, subject string, clientID string) error {
+// RevokeProviderGrants deletes the authorization codes and the refresh tokens a user got through one identity provider.
+func (s *Storage) RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for code, session := range s.sessions {
+		if session.TenantID == tenantID && session.Subject == subject && session.IdentityProviderID == providerID {
+			delete(s.sessions, code)
+		}
+	}
+	for id, token := range s.refreshTokens {
+		if token.TenantID == tenantID && token.Subject == subject && token.IdentityProviderID == providerID {
+			delete(s.refreshTokens, id)
+		}
+	}
 	return nil
 }
 
@@ -247,10 +276,44 @@ func (s *Storage) PurgeTenantSessionsAndTokens(ctx context.Context, tenantID uui
 	return nil
 }
 
+// GetApplicationsLogoutContextBySession returns the enabled applications that joined the session, with the logout URIs of
+// their group and the signing algorithm of their profile: whom a sign-out has to tell.
 func (s *Storage) GetApplicationsLogoutContextBySession(ctx context.Context, tenantUUID uuid.UUID, sessionID string) ([]model.Application, error) {
-	return nil, nil
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var result []model.Application
+	for _, app := range s.applications {
+		if app.TenantID != tenantUUID || !app.IsEnabled {
+			continue
+		}
+		if _, joined := s.clientSessions[clientSessionKey(tenantUUID, sessionID, app.ClientID)]; !joined {
+			continue
+		}
+		group, hasGroup := s.groups[app.GroupID]
+		profile, hasProfile := s.profiles[app.ProfileID]
+		if !hasGroup || !hasProfile {
+			continue
+		}
+		clone := *app
+		clone.FrontChannelLogoutURI, clone.BackChannelLogoutURI = group.FrontChannelLogoutURI, group.BackChannelLogoutURI
+		clone.SigningAlgorithm = profile.SigningAlgorithm
+		result = append(result, clone)
+	}
+	return result, nil
 }
 
+// RecordClientSessionLink notes that a client joined a browser session; noting it again changes nothing.
 func (s *Storage) RecordClientSessionLink(ctx context.Context, tenantID uuid.UUID, sessionID string, clientID string, associatedAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := clientSessionKey(tenantID, sessionID, clientID)
+	if _, exists := s.clientSessions[key]; !exists {
+		s.clientSessions[key] = associatedAt
+	}
 	return nil
+}
+
+func clientSessionKey(tenantID uuid.UUID, sessionID, clientID string) string {
+	return tenantID.String() + "|" + sessionID + "|" + clientID
 }

@@ -5,12 +5,15 @@ import (
 	"testing"
 	"time"
 
+	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestUserProfileService_CreateUserProfile(t *testing.T) {
@@ -476,7 +479,8 @@ func TestUserProfileService_DecoupleUserIdentity(t *testing.T) {
 		ctrl := minimock.NewController(t)
 		storage := portmock.NewStorageMock(ctrl)
 		allowTenant(storage)
-		svc := NewUserProfileService(storage, nil, nil, nil)
+		adminStorage := portmock.NewAdminStorageMock(ctrl)
+		svc := NewUserProfileService(storage, adminStorage, nil, nil)
 
 		tenantID := uuid.New()
 		partitionID := int64(1)
@@ -492,7 +496,14 @@ func TestUserProfileService_DecoupleUserIdentity(t *testing.T) {
 			ID:      idp2,
 			IDPType: model.OpenIDConnectIDPType,
 		}, nil)
-		storage.RevokeSessionMock.Expect(minimock.AnyContext, tenantID, userProfileID.String(), idp2.String()).Return(nil)
+		storage.InTransactionMock.Set(func(ctx context.Context, fn func(txRepo port.Storage) error) error {
+			return fn(struct {
+				port.Storage
+				port.AdminStorage
+			}{Storage: storage, AdminStorage: adminStorage})
+		})
+		adminStorage.DecoupleIdentityMock.Expect(minimock.AnyContext, userProfileID, idp2).Return(nil)
+		storage.RevokeProviderGrantsMock.Expect(minimock.AnyContext, tenantID, userProfileID.String(), idp2).Return(nil)
 
 		err := svc.DecoupleUserIdentity(context.Background(), port.DecoupleIdentityCommand{
 			TenantID:           tenantID,
@@ -504,6 +515,57 @@ func TestUserProfileService_DecoupleUserIdentity(t *testing.T) {
 			t.Fatalf("unexpected error during decoupling: %v", err)
 		}
 	})
+}
+
+// What the user asked for when they remove a sign-in method: the link is gone, so is whatever they were granted through it,
+// and nothing else of theirs changes. Over the real memory adapter, so that the answer is what the storage holds.
+func TestUserProfileService_DecoupleUserIdentity_RemovesTheLinkAndTheGrantsOfThatProviderOnly(t *testing.T) {
+	ctx := context.Background()
+	storage := memory.NewStorage("production")
+	tenantID, partitionID := uuid.New(), int64(1)
+	require.NoError(t, storage.CreateTenant(ctx, model.Tenant{ID: tenantID, Domain: "decouple.example.com", IsActive: true}))
+	local := model.IdentityProvider{ID: uuid.New(), TenantID: tenantID, IDPType: model.UsernamePasswordIDPType, Alias: "local", Enabled: true, PartitionID: partitionID}
+	corp := model.IdentityProvider{ID: uuid.New(), TenantID: tenantID, IDPType: model.OpenIDConnectIDPType, Alias: "corp", Enabled: true, PartitionID: partitionID}
+	require.NoError(t, storage.CreateIdentityProvider(ctx, tenantID, local))
+	require.NoError(t, storage.CreateIdentityProvider(ctx, tenantID, corp))
+
+	user, bystander := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{user, bystander} {
+		require.NoError(t, storage.SaveUserProfile(ctx, tenantID, partitionID, model.UserProfile{ID: id, TenantID: tenantID, PartitionID: partitionID, PreferredUsername: id.String(), Email: id.String() + "@example.com"}))
+		for _, p := range []uuid.UUID{local.ID, corp.ID} {
+			require.NoError(t, storage.UpsertUserIdentity(ctx, tenantID, partitionID, model.UserIdentity{ID: uuid.New(), UserProfileID: id, IdentityProviderID: p, ExternalIdentityID: id.String() + p.String()}))
+		}
+	}
+	grant := func(id string, subject uuid.UUID, provider uuid.UUID) {
+		require.NoError(t, storage.SaveRefreshToken(ctx, model.RefreshToken{TokenID: id, TenantID: tenantID, Subject: subject.String(), IdentityProviderID: provider}))
+	}
+	grant("user-corp", user, corp.ID)
+	grant("user-local", user, local.ID)
+	grant("bystander-corp", bystander, corp.ID)
+	svc := NewUserProfileService(storage, storage, nil, nil)
+
+	err := svc.DecoupleUserIdentity(ctx, port.DecoupleIdentityCommand{TenantID: tenantID, PartitionID: partitionID, UserProfileID: user, IdentityProviderID: corp.ID})
+
+	require.NoError(t, err)
+	links, err := storage.GetUserIdentities(ctx, user)
+	require.NoError(t, err)
+	require.Len(t, links, 1, "the link of that provider is gone")
+	assert.Equal(t, local.ID, links[0].IdentityProviderID, "and the other sign-in method stays")
+	_, err = storage.GetRefreshToken(ctx, "user-corp")
+	assert.Error(t, err, "what the user was granted through that provider is revoked")
+	_, err = storage.GetRefreshToken(ctx, "user-local")
+	assert.NoError(t, err, "not what they were granted through the other")
+	_, err = storage.GetRefreshToken(ctx, "bystander-corp")
+	assert.NoError(t, err, "and not what anyone else was")
+	bystanderLinks, err := storage.GetUserIdentities(ctx, bystander)
+	require.NoError(t, err)
+	assert.Len(t, bystanderLinks, 2)
+
+	err = svc.DecoupleUserIdentity(ctx, port.DecoupleIdentityCommand{TenantID: tenantID, PartitionID: partitionID, UserProfileID: user, IdentityProviderID: local.ID})
+	assert.Error(t, err, "the last sign-in method cannot be removed")
+	still, err := storage.GetUserIdentities(ctx, user)
+	require.NoError(t, err)
+	assert.Len(t, still, 1)
 }
 
 func TestUserProfileService_GetUserProfile(t *testing.T) {

@@ -118,26 +118,22 @@ func (q *Queries) RevokeRefreshTokenFamily(ctx context.Context, tokenFamilyID st
 	return err
 }
 
-const revokeRefreshTokens = `-- name: RevokeRefreshTokens :exec
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = $1::uuid LIMIT 1
-)
+const revokeRefreshTokensOfProvider = `-- name: RevokeRefreshTokensOfProvider :exec
 DELETE FROM refresh_tokens
-WHERE tenant_id = tenant.id
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
   AND subject = $2
-  AND client_id = $3
+  AND identity_provider_id = $3::uuid
 `
 
-type RevokeRefreshTokensParams struct {
-	TenantUuid pgtype.UUID `json:"tenant_uuid"`
-	Subject    string      `json:"subject"`
-	ClientID   string      `json:"client_id"`
+type RevokeRefreshTokensOfProviderParams struct {
+	TenantUuid         pgtype.UUID `json:"tenant_uuid"`
+	Subject            string      `json:"subject"`
+	IdentityProviderID pgtype.UUID `json:"identity_provider_id"`
 }
 
-func (q *Queries) RevokeRefreshTokens(ctx context.Context, arg RevokeRefreshTokensParams) error {
-	_, err := q.db.Exec(ctx, revokeRefreshTokens, arg.TenantUuid, arg.Subject, arg.ClientID)
+// Deletes the refresh tokens a user got through one identity provider, the whole family of each.
+func (q *Queries) RevokeRefreshTokensOfProvider(ctx context.Context, arg RevokeRefreshTokensOfProviderParams) error {
+	_, err := q.db.Exec(ctx, revokeRefreshTokensOfProvider, arg.TenantUuid, arg.Subject, arg.IdentityProviderID)
 	return err
 }
 

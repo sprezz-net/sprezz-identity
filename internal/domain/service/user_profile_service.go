@@ -326,8 +326,21 @@ func (s *UserProfileService) DecoupleUserIdentity(ctx context.Context, cmd port.
 		return errors.New("user_profile_service: administrative policy blocks decoupling this partition's local password directory")
 	}
 
-	// 2. Perform a targeted revocation strictly limited to the user-to-IDP connection string
-	return s.storage.RevokeSession(ctx, cmd.TenantID, cmd.UserProfileID.String(), idp.ID.String())
+	// 2. Remove the link and revoke what the user was granted through it, as one step: a link that is gone while its
+	// refresh tokens still work, or the other way round, is what the user asked not to have.
+	return s.storage.InTransaction(ctx, func(tx port.Storage) error {
+		txAdmin, ok := tx.(port.AdminStorage)
+		if !ok {
+			return errors.New("user_profile_service: storage repository context type assertion failure")
+		}
+		if err := txAdmin.DecoupleIdentity(ctx, cmd.UserProfileID, idp.ID); err != nil {
+			return fmt.Errorf("user_profile_service: failed removing the identity link: %w", err)
+		}
+		if err := tx.RevokeProviderGrants(ctx, cmd.TenantID, cmd.UserProfileID.String(), idp.ID); err != nil {
+			return fmt.Errorf("user_profile_service: failed revoking the grants of the provider: %w", err)
+		}
+		return nil
+	})
 }
 
 func (s *UserProfileService) GetUserProfile(ctx context.Context, cmd port.GetUserProfileCommand) (*model.UserProfile, error) {

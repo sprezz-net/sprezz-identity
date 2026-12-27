@@ -108,27 +108,22 @@ func (q *Queries) PurgeAuthSessionsByTenant(ctx context.Context, tenantUuid pgty
 	return err
 }
 
-const revokeSession = `-- name: RevokeSession :exec
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = $1::uuid
-    LIMIT 1
-)
+const revokeAuthSessionsOfProvider = `-- name: RevokeAuthSessionsOfProvider :exec
 DELETE FROM auth_sessions
-WHERE tenant_id = tenant.id
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
   AND subject = $2
-  AND client_id = $3
+  AND identity_provider_id = $3::uuid
 `
 
-type RevokeSessionParams struct {
-	TenantUuid pgtype.UUID `json:"tenant_uuid"`
-	Subject    string      `json:"subject"`
-	ClientID   string      `json:"client_id"`
+type RevokeAuthSessionsOfProviderParams struct {
+	TenantUuid         pgtype.UUID `json:"tenant_uuid"`
+	Subject            string      `json:"subject"`
+	IdentityProviderID pgtype.UUID `json:"identity_provider_id"`
 }
 
-func (q *Queries) RevokeSession(ctx context.Context, arg RevokeSessionParams) error {
-	_, err := q.db.Exec(ctx, revokeSession, arg.TenantUuid, arg.Subject, arg.ClientID)
+// Deletes the authorization codes a user got through one identity provider.
+func (q *Queries) RevokeAuthSessionsOfProvider(ctx context.Context, arg RevokeAuthSessionsOfProviderParams) error {
+	_, err := q.db.Exec(ctx, revokeAuthSessionsOfProvider, arg.TenantUuid, arg.Subject, arg.IdentityProviderID)
 	return err
 }
 

@@ -80,17 +80,12 @@ SELECT
 FROM deleted_session ds
 LEFT JOIN identity_providers idp ON ds.identity_provider_id = idp.id;
 
--- name: RevokeSession :exec
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = @tenant_uuid::uuid
-    LIMIT 1
-)
+-- name: RevokeAuthSessionsOfProvider :exec
+-- Deletes the authorization codes a user got through one identity provider.
 DELETE FROM auth_sessions
-WHERE tenant_id = tenant.id
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
   AND subject = @subject
-  AND client_id = @client_id;
+  AND identity_provider_id = @identity_provider_id::uuid;
 
 -- name: PurgeAuthSessionsByTenant :exec
 DELETE FROM auth_sessions
