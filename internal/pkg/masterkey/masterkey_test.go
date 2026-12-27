@@ -120,6 +120,48 @@ func TestParse_AcceptsTheLeastDistinctBytesAllowed(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestParsePrevious_EmptyMeansThereIsNone(t *testing.T) {
+	previous, err := ParsePrevious("", sequentialKey())
+
+	require.NoError(t, err)
+	assert.Nil(t, previous)
+}
+
+func TestParsePrevious_FollowsTheRulesOfTheCurrentKey(t *testing.T) {
+	current := sequentialKey()
+	other := append([]byte{0xff}, current[1:]...)
+
+	got, err := ParsePrevious(HexPrefix+hex.EncodeToString(other), current)
+	require.NoError(t, err)
+	assert.Equal(t, other, got)
+
+	for name, value := range map[string]string{
+		"no prefix":     hex.EncodeToString(other),
+		"wrong size":    HexPrefix + hex.EncodeToString(other[:16]),
+		"low entropy":   HexPrefix + strings.Repeat("ab", Size),
+		"not hex":       HexPrefix + strings.Repeat("zz", Size),
+		"not base64":    Base64Prefix + "!!!",
+		"a passphrase":  "thisisa32byteplaintextsecretkey!",
+		"hex of 31 B.":  HexPrefix + hex.EncodeToString(other[:31]),
+		"base64 of 33B": Base64Prefix + base64.StdEncoding.EncodeToString(append(other, 1)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParsePrevious(value, current)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), PreviousName, "the error names the variable that is wrong")
+		})
+	}
+}
+
+func TestParsePrevious_RefusesTheSameKeyInAnotherEncoding(t *testing.T) {
+	current := sequentialKey()
+
+	_, err := ParsePrevious(Base64Prefix+base64.StdEncoding.EncodeToString(current), current)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "must differ")
+}
+
 func TestParse_NeverPutsTheValueInAnError(t *testing.T) {
 	secret := "thisisa32byteplaintextsecretkey!"
 	for _, value := range []string{secret, HexPrefix + secret, Base64Prefix + secret, HexPrefix + hex.EncodeToString([]byte(secret))[:20]} {

@@ -143,3 +143,44 @@ WHERE NOT is_active_signing
   AND is_active_verification
   AND demoted_at IS NOT NULL
   AND demoted_at <= @demoted_before::timestamptz;
+
+-- name: ListSigningKeysForRekey :many
+-- Lists every key row of a tenant with its encrypted private key: the keys that sign, the staged and the demoted ones, and
+-- the retired ones that are still stored. A change of the data encryption key has to cover all of them.
+SELECT
+    tsk.kid,
+    tsk.algorithm,
+    tsk.encrypted_private_key,
+    tsk.nonce
+FROM tenant_signing_keys tsk
+INNER JOIN tenants t ON t.id = tsk.tenant_id
+WHERE t.tenant_uuid = @tenant_uuid::uuid
+ORDER BY tsk.id;
+
+-- name: ResealSigningKey :execrows
+-- Stores the private key of a key row encrypted with another data encryption key.
+UPDATE tenant_signing_keys
+SET
+    encrypted_private_key = @encrypted_private_key,
+    nonce = @nonce
+WHERE kid = @kid
+  AND tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid);
+
+-- name: DeleteStagedSigningKeys :execrows
+-- Removes the staged keys of a tenant: published, not signing yet and never demoted.
+DELETE FROM tenant_signing_keys
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
+  AND activates_at IS NOT NULL
+  AND NOT is_active_signing
+  AND demoted_at IS NULL
+  AND is_active_verification;
+
+-- name: RetireDemotedSigningKeysOfTenant :execrows
+-- Stops the demoted keys of a tenant from verifying, whenever they were demoted. A key that signs, or is staged, is left
+-- alone.
+UPDATE tenant_signing_keys
+SET is_active_verification = FALSE
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
+  AND NOT is_active_signing
+  AND is_active_verification
+  AND demoted_at IS NOT NULL;

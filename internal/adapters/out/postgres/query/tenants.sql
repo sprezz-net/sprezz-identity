@@ -72,6 +72,25 @@ SET
 WHERE tenant_uuid = @tenant_uuid::uuid
   AND (encrypted_dek IS NULL OR octet_length(encrypted_dek) = 0);
 
+-- name: LockTenantDEKNonceForShare :one
+-- LockTenantDEKNonceForShare reads the nonce of the wrapped DEK of a tenant and holds the row until the transaction ends,
+-- so that the DEK cannot be replaced while keys sealed with it are being stored.
+SELECT dek_nonce
+FROM tenants
+WHERE tenant_uuid = @tenant_uuid::uuid
+FOR SHARE;
+
+-- name: ReplaceTenantDEK :execrows
+-- ReplaceTenantDEK stores a wrapped DEK in place of the one wrapped with expected_nonce. It changes nothing, and reports
+-- no rows, when the tenant has another one by now. The row stays locked until the transaction ends.
+UPDATE tenants
+SET
+    encrypted_dek = @encrypted_dek,
+    dek_nonce = @dek_nonce,
+    updated_at = NOW()
+WHERE tenant_uuid = @tenant_uuid::uuid
+  AND dek_nonce = @expected_nonce;
+
 -- name: UpdateTenantDefaultPartition :exec
 -- UpdateTenantDefaultPartition sets the default partition foreign key link column
 -- on the root tenant record to wrap up the self-linking side effect pass.

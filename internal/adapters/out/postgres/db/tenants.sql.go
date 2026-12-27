@@ -149,6 +149,54 @@ func (q *Queries) GetTenantIDByUUID(ctx context.Context, tenantUuid pgtype.UUID)
 	return id, err
 }
 
+const lockTenantDEKNonceForShare = `-- name: LockTenantDEKNonceForShare :one
+SELECT dek_nonce
+FROM tenants
+WHERE tenant_uuid = $1::uuid
+FOR SHARE
+`
+
+// LockTenantDEKNonceForShare reads the nonce of the wrapped DEK of a tenant and holds the row until the transaction ends,
+// so that the DEK cannot be replaced while keys sealed with it are being stored.
+func (q *Queries) LockTenantDEKNonceForShare(ctx context.Context, tenantUuid pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockTenantDEKNonceForShare, tenantUuid)
+	var dek_nonce []byte
+	err := row.Scan(&dek_nonce)
+	return dek_nonce, err
+}
+
+const replaceTenantDEK = `-- name: ReplaceTenantDEK :execrows
+UPDATE tenants
+SET
+    encrypted_dek = $1,
+    dek_nonce = $2,
+    updated_at = NOW()
+WHERE tenant_uuid = $3::uuid
+  AND dek_nonce = $4
+`
+
+type ReplaceTenantDEKParams struct {
+	EncryptedDek  []byte      `json:"encrypted_dek"`
+	DekNonce      []byte      `json:"dek_nonce"`
+	TenantUuid    pgtype.UUID `json:"tenant_uuid"`
+	ExpectedNonce []byte      `json:"expected_nonce"`
+}
+
+// ReplaceTenantDEK stores a wrapped DEK in place of the one wrapped with expected_nonce. It changes nothing, and reports
+// no rows, when the tenant has another one by now. The row stays locked until the transaction ends.
+func (q *Queries) ReplaceTenantDEK(ctx context.Context, arg ReplaceTenantDEKParams) (int64, error) {
+	result, err := q.db.Exec(ctx, replaceTenantDEK,
+		arg.EncryptedDek,
+		arg.DekNonce,
+		arg.TenantUuid,
+		arg.ExpectedNonce,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const resolveTenantByDomain = `-- name: ResolveTenantByDomain :one
 SELECT tenant_uuid, name, domain_name, is_active, is_system, created_at, config, default_partition, updated_at, encrypted_dek, dek_nonce
 FROM tenants

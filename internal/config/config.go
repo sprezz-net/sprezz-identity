@@ -85,6 +85,9 @@ type Config struct {
 	IdentityServer IdentityServerConfig `yaml:"identity_server"`
 	DatabaseURL    string               `env:"DATABASE_URL"`
 	MasterKey      string               `yaml:"master_key" env:"SPREZZ_MASTER_KEY"`
+	// MasterKeyPrevious is the master key that SPREZZ_MASTER_KEY replaces. It is set only while the data encryption keys
+	// are being wrapped with the new key (the rekey command), and removed after. Same format as the master key.
+	MasterKeyPrevious string `yaml:"master_key_previous" env:"SPREZZ_MASTER_KEY_PREVIOUS"`
 }
 
 // GetDSN dynamically builds the connection string or prioritizes a raw DATABASE_URL override.
@@ -168,11 +171,24 @@ func LoadConfig() (*Config, error) {
 		return nil, err
 	}
 
-	if _, err := masterkey.Parse(cfg.MasterKey); err != nil {
-		return nil, fmt.Errorf("invalid configuration: %w", err)
+	if err := cfg.validateMasterKeys(); err != nil {
+		return nil, err
 	}
 
 	return &cfg, nil
+}
+
+// validateMasterKeys refuses a master key, or a previous one, that is not a prefixed 32-byte random-looking key, and a
+// previous key that is the current one. The server does not start with either.
+func (c *Config) validateMasterKeys() error {
+	current, err := masterkey.Parse(c.MasterKey)
+	if err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
+	if _, err := masterkey.ParsePrevious(c.MasterKeyPrevious, current); err != nil {
+		return fmt.Errorf("invalid configuration: %w", err)
+	}
+	return nil
 }
 
 // validateKeyRetention refuses a retention that would cut off tokens that are still valid. A key demoted at one moment

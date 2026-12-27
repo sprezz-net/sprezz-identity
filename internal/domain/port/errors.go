@@ -89,7 +89,11 @@ var (
 	ErrSigningKeyConflict = errors.New("an active signing key of this algorithm already exists")
 	// ErrTenantDEKExists is returned when the data encryption key of a tenant is already set: another node created it
 	// first, and the signing keys in storage are encrypted with that one.
-	ErrTenantDEKExists          = errors.New("the data encryption key of this tenant already exists")
+	ErrTenantDEKExists = errors.New("the data encryption key of this tenant already exists")
+	// ErrDEKChanged is returned when the data encryption key of a tenant was replaced after the caller read it: what the
+	// caller encrypted with the key it read must not be stored, because nothing could open it. The caller reads the key
+	// again and tries again.
+	ErrDEKChanged               = errors.New("the data encryption key of this tenant changed")
 	ErrAliasAlreadyExists       = errors.New("identity provider alias already in use")
 	ErrUserProfileAlreadyExists = errors.New("user profile with this identifier already exists")
 	ErrEmailAlreadyExists       = errors.New("email address already in use")

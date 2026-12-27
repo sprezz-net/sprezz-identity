@@ -15,4 +15,4 @@ APP_ENV=local make run     # or put APP_ENV=local in .env
 ./sprezz-identity -env local
 ```
 
-Secrets (`POSTGRES_PASSWORD`, `SPREZZ_MASTER_KEY`) come from the environment or from `.env`. `SPREZZ_MASTER_KEY` names its encoding with a prefix and holds 32 random bytes: `SPREZZ_MASTER_KEY=hex:$(openssl rand -hex 32)` (or `base64:` followed by `openssl rand -base64 32`). A value without the prefix is refused at startup. See `docs/architecture_blueprint.md` section 8.10 for the image, the probes and the CI pipeline.
+Secrets (`POSTGRES_PASSWORD`, `SPREZZ_MASTER_KEY`) come from the environment or from `.env`. `SPREZZ_MASTER_KEY` names its encoding with a prefix and holds 32 random bytes: `SPREZZ_MASTER_KEY=hex:$(openssl rand -hex 32)` (or `base64:` followed by `openssl rand -base64 32`). A value without the prefix is refused at startup. To replace the key, or to respond to a leak of the key or of the database, see section 8.11 of the same document: `sprezz-identity rekey` re-wraps the keys of every tenant, and `SPREZZ_MASTER_KEY_PREVIOUS` keeps the nodes running meanwhile. See `docs/architecture_blueprint.md` section 8.10 for the image, the probes and the CI pipeline.

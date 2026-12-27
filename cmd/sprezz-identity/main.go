@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"log/slog"
@@ -50,14 +51,24 @@ type dependencies struct {
 }
 
 func main() {
+	// The configuration is read first: it also parses the command line, which says whether this is the server or a command.
+	cfg, err := config.LoadConfig()
+	if err != nil {
+		log.Fatalf("Configuration bootstrap error: %v", err)
+	}
+	configureLogging(cfg)
+	if args := flag.Args(); len(args) > 0 {
+		os.Exit(runCommand(args, cfg))
+	}
+
 	log.Println("Starting Sprezz Identity server...")
 
 	// Create a cancelable root application context for background workers
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// 1. PURE ENCAPSULATION: Load configuration, connect DB, run migrations, bootstrap tenants, and spin up workers
-	deps := initDependencies(ctx)
+	// 1. PURE ENCAPSULATION: Connect DB, run migrations, bootstrap tenants, and spin up workers
+	deps := initDependencies(ctx, cfg)
 
 	// 2. DECLARATIVE WIRING: Build central HttpAdapter using fully prepared dependencies
 	handler := httpadapter.NewHttpAdapter(
@@ -126,14 +137,8 @@ func serverSettings(c config.HTTPServerConfig) httpadapter.ServerSettings {
 	}
 }
 
-func initDependencies(ctx context.Context) *dependencies {
-	// 1. Load configuration file fragments
-	cfg, err := config.LoadConfig()
-	if err != nil {
-		log.Fatalf("Configuration bootstrap error: %v", err)
-	}
-
-	// 2. Configure structured system logging parameters dynamically from configuration
+// configureLogging sets the structured logger of the process from the configuration.
+func configureLogging(cfg *config.Config) {
 	logLevel := slog.LevelInfo
 	switch strings.ToLower(cfg.LogLevel) {
 	case "debug":
@@ -146,7 +151,9 @@ func initDependencies(ctx context.Context) *dependencies {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
 		Level: logLevel,
 	})))
+}
 
+func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 	sysClock := clock.NewSystemClock()
 
 	// 3. Establish connection pool properties for PostgreSQL
@@ -194,9 +201,13 @@ func initDependencies(ctx context.Context) *dependencies {
 		cfg.MasterKey,
 		cfg.IdentityServer.AdminTenantDomain,
 		cfg.AppEnv,
+		crypto.WithPreviousMasterKey(cfg.MasterKeyPrevious),
 	)
 	if err != nil {
 		log.Fatalf("Failed to initialize cryptographic boundaries: %v", err)
+	}
+	if cfg.MasterKeyPrevious != "" {
+		slog.Warn("SPREZZ_MASTER_KEY_PREVIOUS is set: keys wrapped with it are still read. Run the rekey command, then remove it.")
 	}
 
 	// Outbound federation traffic (discovery, PAR, token exchange) must go through the SSRF and DNS-rebinding guarded client.

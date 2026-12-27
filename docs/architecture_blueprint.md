@@ -694,7 +694,7 @@ Sprezz Identity is engineered from the ground up as a stateless cluster layer. C
 - **Database-Centric Cluster Architecture:** Sprezz Identity coordinates all active runtime states—including active OAuth2 authorization codes, user login sessions, outbound federation handshakes, and token validations—strictly through the centralized, transactional PostgreSQL database layer. This eliminates the need for complex distributed memory cache synchronization grids.
 - **Stateless Execution Workers:** Each auto-scaled application replica node operates as a completely stateless execution worker. Upon system boot or container launch, every node queries the single shared source of truth (PostgreSQL) to read the active tenant configuration parameters.
 - **Master Secret Encryption (Deterministic Derivation):** To ensure all cluster nodes validate the Admin UI tokens using the identical cryptographic envelope without storing plaintext credentials on disk, the system enforces a secure key derivation pipeline:
-  1. The production environment configuration must share a single, identical `SPREZZ_MASTER_KEY` environment variable (32-byte AES key) across all running instances. The value names its encoding with a prefix, `hex:<64 hex characters>` (`hex:$(openssl rand -hex 32)`) or `base64:<base64 of 32 bytes>` (`base64:$(openssl rand -base64 32)`), so nothing is guessed from its length. It must decode to exactly 32 bytes and must look random (at least 16 different byte values); a bare passphrase, a key of 16 or 24 bytes and a value without a prefix are refused at startup. The same check (`internal/pkg/masterkey`) runs when the configuration is loaded and when the signer is built.
+  1. The production environment configuration must share a single, identical `SPREZZ_MASTER_KEY` environment variable (32-byte AES key) across all running instances. The value names its encoding with a prefix, `hex:<64 hex characters>` (`hex:$(openssl rand -hex 32)`) or `base64:<base64 of 32 bytes>` (`base64:$(openssl rand -base64 32)`), so nothing is guessed from its length. It must decode to exactly 32 bytes and must look random (at least 16 different byte values); a bare passphrase, a key of 16 or 24 bytes and a value without a prefix are refused at startup. The same check (`internal/pkg/masterkey`) runs when the configuration is loaded and when the signer is built. Replacing the key, and what to do when it or the database leaked, is section 8.11.
   2. During the data bootstrapping transaction, the initial node generates a secure random 32-byte admin client secret, encrypts it using **AES-256-GCM** with the `SPREZZ_MASTER_KEY`, and saves the ciphertext to the `tenants` metadata block in PostgreSQL.
   3. On every subsequent server restart or horizontal scale-out event, each node reads the ciphertext from the database, decrypts it using its local `SPREZZ_MASTER_KEY` environment variable, and safely loads the identical operational plaintext secret directly into its local process token endpoint validation memory workspace.
 
@@ -1019,7 +1019,7 @@ Building behind a corporate proxy: Docker reads the proxy from its own client co
 
 **`APP_ENV` is `production` when nothing says otherwise.** A deployment that forgets to name its environment gets secure cookies with the `__Host-` prefix, rate limiting, HSTS and `https` tenant URLs, and not the relaxed rules of a developer's machine. The profile is taken from `-env`, then `APP_ENV`, then `production`. Developing locally takes `-env=local` or `APP_ENV=local` (in `.env`, which `make run` loads), and loads `local.yaml`.
 
-The variables a container needs: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (or `DATABASE_URL`), `SPREZZ_MASTER_KEY` (`hex:` or `base64:` followed by 32 random bytes), `ADMIN_TENANT_DOMAIN`, and `HTTP_TRUSTED_PROXIES` behind a reverse proxy. Everything else has a default.
+The variables a container needs: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (or `DATABASE_URL`), `SPREZZ_MASTER_KEY` (`hex:` or `base64:` followed by 32 random bytes), `ADMIN_TENANT_DOMAIN`, and `HTTP_TRUSTED_PROXIES` behind a reverse proxy. `SPREZZ_MASTER_KEY_PREVIOUS` is set only while the master key is being replaced (8.11). Everything else has a default. The image runs `sprezz-identity rekey` as well as the server, with the same environment (8.11.2).
 
 #### 8.10.4 Continuous Integration
 
@@ -1030,3 +1030,144 @@ The variables a container needs: `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USE
 - **The race detector is on** (`-race` in `make test`).
 - **The image is built** after that, from the same commit, and started against the database: `/healthz` and `/readyz` must answer, and an unknown host must be a `404`.
 - **Nothing is published.** The workflow has read-only permissions (no `packages: write`), never logs in to a registry and gives the image no tag. Publishing is for the first release, and is a separate change: a login step, `packages: write`, and a trigger such as a version tag.
+
+### 8.11 Key Compromise and Rotation
+
+Three layers of keys protect a tenant, and each can be replaced on its own:
+
+| Layer | What it is | Protects | Replaced by |
+| --- | --- | --- | --- |
+| Master key | `SPREZZ_MASTER_KEY`, 32 bytes, held outside the database | the wrapped data encryption key (DEK) of every tenant | `rekey` (step 1) |
+| DEK | a random 32-byte key per tenant, stored wrapped in `tenants.encrypted_dek` | the private signing keys of that tenant (every row of `tenant_signing_keys`) | `rekey --rotate-deks` (step 2) |
+| Signing keys | RS256, ES256 and EdDSA key pairs per tenant | the tokens clients hold | `rekey --rotate-signing-keys` (step 3), and on a schedule by the key maintenance worker (6.5) |
+
+Replacing a layer protects the data from then on. It does not undo what an attacker already copied. What to replace depends on what was exposed.
+
+#### 8.11.1 Which Scenario Is It
+
+| What was exposed | What the attacker can do | Response |
+| --- | --- | --- |
+| Nothing known; a person who knew the key left, or a yearly routine | nothing | scenario A, as routine |
+| **The master key only** (`.env` committed, a CI log, a lost laptop) | nothing yet: the wrapped DEKs are in the database, and without a copy of it the key opens nothing | scenario A |
+| **The database only** (a dump, a backup, a replica, read access through SQL injection) | nothing with the keys: the DEKs are wrapped with AES-256-GCM under a key that is not in the database | scenario C: no rotation; fix the leak and rotate what the copy held |
+| **Both**, in any order | unwrap every DEK, decrypt every private signing key, sign valid tokens for every tenant | scenario B |
+| Not sure whether a copy of the database was exposed | assume both | scenario B |
+
+"A copy of the database" includes backups, snapshots, replicas, dumps on a laptop, and the access of a cloud provider or a DBA. When the key and the database were kept in the same place (the same host, the same backup bucket), the exposure was of both.
+
+#### 8.11.2 How a Rotation Runs Without Downtime
+
+**The previous key.** `SPREZZ_MASTER_KEY_PREVIOUS` names the key that `SPREZZ_MASTER_KEY` replaces, in the same format (`hex:` or `base64:`, 32 random bytes, and different from the current key; the server does not start otherwise). While it is set, a node opens a wrapped DEK with `SPREZZ_MASTER_KEY` first and with the previous key when that fails. AES-GCM authenticates, so a wrong key is always refused and never yields a wrong answer. A node never wraps anything with the previous key. Nodes with both keys therefore work whether a tenant is wrapped with the old key or the new one, and a rolling deployment needs no maintenance window. A node logs a warning at startup and the first time it has to use the previous key.
+
+**The command.** `sprezz-identity rekey` is a one-shot command of the same image and the same configuration; it runs the steps and exits, and it starts neither the server nor the workers. It writes nothing without `--apply`: without it, it reads every key it would change, which proves that each one can be opened, and reports what it would do.
+
+| Flag | Effect |
+| --- | --- |
+| (none) | step 1: wrap the DEK of every tenant with `SPREZZ_MASTER_KEY`. A tenant that is wrapped with it already is skipped. No signing key changes |
+| `--rotate-deks` | step 2, and it includes step 1: generate a new DEK for each tenant, encrypt every signing key row of the tenant again with it (the active, the staged and the demoted ones) and wrap the new DEK with `SPREZZ_MASTER_KEY`, in one transaction |
+| `--rotate-signing-keys` | step 3, first half: stage new signing keys for every tenant now, whatever the age of the current ones. They are published at once and start signing after `key_lead_time` (15 minutes by default). Keys staged earlier are replaced |
+| `--retire-demoted` | step 3, second half: stop every demoted signing key from verifying now, instead of after `key_retention` (72 hours by default). Tokens those keys signed are refused from then on |
+| `--tenant <domain>` | limit the run to one tenant, to try it first |
+| `--apply` | do it |
+
+The flags combine. The DEK is replaced first, so the signing keys staged in the same run are encrypted with the new one.
+
+**Safe to stop and to repeat.** Each step of a tenant is one transaction: the new wrapped DEK and the re-encrypted signing keys are stored together or not at all, so a run that is interrupted leaves every tenant readable. Running the command again does what is left; a tenant that is done is skipped (a repeated `--rotate-deks` replaces the DEK again, which is harmless). A tenant that fails is reported with the reason and does not stop the others, and the exit code is not zero.
+
+**Concurrent writers.** A node that creates or stages keys at the moment a DEK is replaced would store keys encrypted with a DEK that is gone, which nothing could open. Every key a node stores names the wrapped DEK it was encrypted with, and storage refuses the key (`ErrDEKChanged`) when the tenant has another one by then; the replacement itself is refused when keys were stored after it read them. Either way the loser reads the DEK again and repeats. This is covered by tests against PostgreSQL, where the two run at the same moment.
+
+**Rolling out the new key.** Every node must have both keys before the command runs: a node that has only the old key cannot read a tenant that was wrapped with the new one.
+
+#### 8.11.3 Scenario A: the Master Key Was Exposed, the Database Was Not
+
+Examples: the `.env` file was committed, the key appeared in a CI log, a laptop with the file was lost, someone who knew it left.
+
+Re-wrapping every DEK under a new key closes the exposure completely, because the old key never met a copy of the database. Nothing changes for tokens or clients: no signing key is touched.
+
+1. Generate the new key and keep the old one at hand:
+
+   ```bash
+   NEW=hex:$(openssl rand -hex 32)
+   OLD=$SPREZZ_MASTER_KEY
+   ```
+
+2. Deploy every node with both keys. Nothing breaks yet: every DEK is still wrapped with the old key and is opened through the previous key.
+
+   ```bash
+   SPREZZ_MASTER_KEY=$NEW
+   SPREZZ_MASTER_KEY_PREVIOUS=$OLD
+   ```
+
+3. Look at what would change, then do it, with the same environment as the nodes:
+
+   ```bash
+   docker run --rm --env-file prod.env sprezz-identity rekey
+   docker run --rm --env-file prod.env sprezz-identity rekey --apply
+   ```
+
+   The first prints one line per tenant and writes nothing:
+
+   ```
+   rekey: dry run, nothing was written (add -apply to do it)
+     id.example.com                           would wrap the data encryption key with the master key
+     acme.example.com                         would wrap the data encryption key with the master key
+   rekey: 2 tenant(s), 2 changed, 0 failed
+   ```
+
+   After `--apply`, the report says `wrapped` and the command ends with: `every data encryption key is wrapped with SPREZZ_MASTER_KEY now; remove SPREZZ_MASTER_KEY_PREVIOUS and deploy again`. If a tenant failed, fix the cause and run the command again.
+
+4. Remove `SPREZZ_MASTER_KEY_PREVIOUS` and deploy again. The old key opens nothing now.
+
+Do step 4 promptly. While the previous key is set, the exposed key still opens the DEKs. Destroy the old key when no backup that predates the rotation is needed.
+
+#### 8.11.4 Scenario B: the Master Key and a Copy of the Database Were Exposed
+
+Examples: a backup and the key were kept in the same bucket, a host was taken over, an administrator's access was abused.
+
+The attacker may hold plaintext DEKs and with them the private signing keys of every tenant. Re-wrapping alone does not help: the DEKs and the signing keys have not changed. All three layers are replaced, and the last step is what makes the stolen keys useless.
+
+1. Do steps 1 and 2 of scenario A (a new key, both keys on every node).
+
+2. Replace the DEKs and the signing keys in one run:
+
+   ```bash
+   docker run --rm --env-file prod.env sprezz-identity rekey --apply --rotate-deks --rotate-signing-keys
+   ```
+
+   ```
+   rekey: applied
+     id.example.com                           replaced the data encryption key (6 signing key(s) encrypted again); staged 3 new signing key(s)
+   rekey: 1 tenant(s), 1 changed, 0 failed
+   ```
+
+   The new signing keys are encrypted with the new DEK. They are published at once and start signing after `key_lead_time`. Until then the stolen keys still sign. From then on they sign nothing new, but they still verify what they signed.
+
+3. Wait until the new keys sign: `key_lead_time` plus `key_maintenance_interval` (16 minutes with the defaults; use your configured values). Check the key set of a tenant: the new `kid` values are published, and a fresh access token carries one of them in its header.
+
+4. Stop the old keys from verifying. Without this, a token forged with a stolen key stays valid until `key_retention` is over (72 hours by default):
+
+   ```bash
+   docker run --rm --env-file prod.env sprezz-identity rekey --apply --retire-demoted
+   ```
+
+   Every client that holds a token signed by an old key is refused from this moment. Access tokens live up to a day, so expect clients to sign in or refresh again. Run it at once when you believe the stolen keys are in use; otherwise pick a quiet hour, because it is the only step that logs people out. Nodes drop the retired keys from memory at their next maintenance run (`key_maintenance_interval`, one minute by default).
+
+5. Remove `SPREZZ_MASTER_KEY_PREVIOUS` and deploy again.
+
+What this does not undo: whatever the attacker read in the copy of the database that this scheme does not encrypt. User profiles, client registrations, password hashes, sessions and refresh tokens were readable, and rotating keys does not change that. Revoke sessions and refresh tokens, and reset what must be reset, separately.
+
+#### 8.11.5 Scenario C: the Database Was Exposed, the Master Key Was Not
+
+No key rotation is needed: the private signing keys are encrypted, and the key to them was never available. Fix the cause of the exposure and rotate what the copy contained (passwords, client secrets, sessions). If there is any doubt that the master key stayed secret, run scenario B.
+
+#### 8.11.6 Trying It First, and Routine Rotation
+
+- To try a rotation on one tenant, add `--tenant id.example.com`. A dry run of `--rotate-deks` decrypts every key the real run would encrypt again, so a key that cannot be opened is found before anything is written.
+- Rotate the master key on a schedule (for example once a year) and whenever a person who knew it leaves: scenario A. DEKs and signing keys need no schedule of their own. Signing keys already rotate every `key_rotation_interval` (24 hours by default, 6.5), and a DEK only matters together with a copy of the database.
+- `rekey` needs the configuration of the server (the database and the keys) and uses two database connections. It does not run migrations: the server does.
+
+#### 8.11.7 What Rotation Cannot Do
+
+- **Losing the master key loses every tenant's signing keys.** The wrapped DEKs cannot be read, so nothing can be signed or verified. Recovery is to restore the key from wherever it was kept, or to create new keys for every tenant, which invalidates every token. Keep an offline copy of the current key, and of the previous one until step 4 is done.
+- **Old backups keep what they held.** A backup from before a rotation holds the old wrapped DEKs and the old signing keys, readable with the old master key. Rotation protects the live data. Destroy or re-encrypt the old backups when the old key was exposed.
+- **A DEK that neither key opens** is reported by `rekey` for the tenant it belongs to. It means the tenant was wrapped with a key that is neither `SPREZZ_MASTER_KEY` nor `SPREZZ_MASTER_KEY_PREVIOUS`; find that key before anything else is done to the tenant.

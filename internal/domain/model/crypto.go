@@ -115,4 +115,10 @@ type SigningKey struct {
 
 	// CryptoNonce contains the 12-byte initialization vector (IV) used to lock/unlock this specific key.
 	CryptoNonce []byte
+
+	// SealedUnder names the wrapped data encryption key the private key was encrypted with: it is the nonce of that
+	// wrapped key, which changes every time the key is wrapped again. Storage refuses to store a key whose tenant has
+	// another one by then (port.ErrDEKChanged), so a key sealed with a key that was just replaced is not stored. Empty
+	// means the caller does not say, and nothing is checked.
+	SealedUnder []byte
 }

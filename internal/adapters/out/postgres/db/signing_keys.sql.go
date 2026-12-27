@@ -11,6 +11,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const deleteStagedSigningKeys = `-- name: DeleteStagedSigningKeys :execrows
+DELETE FROM tenant_signing_keys
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
+  AND activates_at IS NOT NULL
+  AND NOT is_active_signing
+  AND demoted_at IS NULL
+  AND is_active_verification
+`
+
+// Removes the staged keys of a tenant: published, not signing yet and never demoted.
+func (q *Queries) DeleteStagedSigningKeys(ctx context.Context, tenantUuid pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStagedSigningKeys, tenantUuid)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const demoteSigningKeysWithDueSuccessor = `-- name: DemoteSigningKeysWithDueSuccessor :exec
 UPDATE tenant_signing_keys cur
 SET
@@ -299,6 +317,52 @@ func (q *Queries) InsertSigningKey(ctx context.Context, arg InsertSigningKeyPara
 	return id, err
 }
 
+const listSigningKeysForRekey = `-- name: ListSigningKeysForRekey :many
+SELECT
+    tsk.kid,
+    tsk.algorithm,
+    tsk.encrypted_private_key,
+    tsk.nonce
+FROM tenant_signing_keys tsk
+INNER JOIN tenants t ON t.id = tsk.tenant_id
+WHERE t.tenant_uuid = $1::uuid
+ORDER BY tsk.id
+`
+
+type ListSigningKeysForRekeyRow struct {
+	Kid                 string `json:"kid"`
+	Algorithm           string `json:"algorithm"`
+	EncryptedPrivateKey []byte `json:"encrypted_private_key"`
+	Nonce               []byte `json:"nonce"`
+}
+
+// Lists every key row of a tenant with its encrypted private key: the keys that sign, the staged and the demoted ones, and
+// the retired ones that are still stored. A change of the data encryption key has to cover all of them.
+func (q *Queries) ListSigningKeysForRekey(ctx context.Context, tenantUuid pgtype.UUID) ([]ListSigningKeysForRekeyRow, error) {
+	rows, err := q.db.Query(ctx, listSigningKeysForRekey, tenantUuid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSigningKeysForRekeyRow{}
+	for rows.Next() {
+		var i ListSigningKeysForRekeyRow
+		if err := rows.Scan(
+			&i.Kid,
+			&i.Algorithm,
+			&i.EncryptedPrivateKey,
+			&i.Nonce,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const promoteDueSigningKeys = `-- name: PromoteDueSigningKeys :execrows
 UPDATE tenant_signing_keys
 SET is_active_signing = TRUE
@@ -312,6 +376,55 @@ WHERE activates_at IS NOT NULL
 // Second half of an activation: the staged keys whose time has come start signing.
 func (q *Queries) PromoteDueSigningKeys(ctx context.Context, now pgtype.Timestamptz) (int64, error) {
 	result, err := q.db.Exec(ctx, promoteDueSigningKeys, now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resealSigningKey = `-- name: ResealSigningKey :execrows
+UPDATE tenant_signing_keys
+SET
+    encrypted_private_key = $1,
+    nonce = $2
+WHERE kid = $3
+  AND tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $4::uuid)
+`
+
+type ResealSigningKeyParams struct {
+	EncryptedPrivateKey []byte      `json:"encrypted_private_key"`
+	Nonce               []byte      `json:"nonce"`
+	Kid                 string      `json:"kid"`
+	TenantUuid          pgtype.UUID `json:"tenant_uuid"`
+}
+
+// Stores the private key of a key row encrypted with another data encryption key.
+func (q *Queries) ResealSigningKey(ctx context.Context, arg ResealSigningKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resealSigningKey,
+		arg.EncryptedPrivateKey,
+		arg.Nonce,
+		arg.Kid,
+		arg.TenantUuid,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const retireDemotedSigningKeysOfTenant = `-- name: RetireDemotedSigningKeysOfTenant :execrows
+UPDATE tenant_signing_keys
+SET is_active_verification = FALSE
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
+  AND NOT is_active_signing
+  AND is_active_verification
+  AND demoted_at IS NOT NULL
+`
+
+// Stops the demoted keys of a tenant from verifying, whenever they were demoted. A key that signs, or is staged, is left
+// alone.
+func (q *Queries) RetireDemotedSigningKeysOfTenant(ctx context.Context, tenantUuid pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, retireDemotedSigningKeysOfTenant, tenantUuid)
 	if err != nil {
 		return 0, err
 	}

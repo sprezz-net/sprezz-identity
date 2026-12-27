@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"runtime"
@@ -52,8 +53,12 @@ type JWTSigner struct {
 	clock          port.Clock
 	httpClient     *http.Client
 	masterKey      []byte
-	adminDomain    string
-	appEnv         string
+	// previousMasterKey is the key SPREZZ_MASTER_KEY replaces, set while the data encryption keys are being wrapped with
+	// the new one. It only opens wrapped keys: nothing is ever wrapped with it. Nil when there is none.
+	previousMasterKey []byte
+	previousWarned    sync.Once
+	adminDomain       string
+	appEnv            string
 
 	// dummyHash is made once, with the parameters of HashCredential, the first time it is needed.
 	dummyOnce sync.Once
@@ -84,7 +89,25 @@ type JWKSCluster struct {
 // Ensure JWTSigner strictly satisfies port.Crypto at compile time.
 var _ port.Crypto = (*JWTSigner)(nil)
 
-func NewJWTSigner(storage Storage, cl port.Clock, httpClient *http.Client, masterKey string, adminDomain string, appEnv string) (*JWTSigner, error) {
+// Option changes how NewJWTSigner builds the signer.
+type Option func(*JWTSigner) error
+
+// WithPreviousMasterKey gives the signer the key that SPREZZ_MASTER_KEY replaces (SPREZZ_MASTER_KEY_PREVIOUS), in the
+// same format. A wrapped data encryption key that the master key does not open is tried with it, so nodes that run the
+// new key and nodes that run the old one can share a database while the keys are wrapped again. An empty value means
+// there is no previous key.
+func WithPreviousMasterKey(value string) Option {
+	return func(s *JWTSigner) error {
+		previous, err := masterkey.ParsePrevious(value, s.masterKey)
+		if err != nil {
+			return err
+		}
+		s.previousMasterKey = previous
+		return nil
+	}
+}
+
+func NewJWTSigner(storage Storage, cl port.Clock, httpClient *http.Client, masterKey string, adminDomain string, appEnv string, opts ...Option) (*JWTSigner, error) {
 	// The master key is a 32-byte AES-256 key that names its encoding with a prefix (hex: or base64:). The same check
 	// runs when the configuration is loaded, so a bad key is refused before anything else starts.
 	decodedBytes, err := masterkey.Parse(masterKey)
@@ -95,7 +118,7 @@ func NewJWTSigner(storage Storage, cl port.Clock, httpClient *http.Client, maste
 		return nil, errors.New("crypto_init: admin_tenant_domain must be explicitly provided")
 	}
 
-	return &JWTSigner{
+	signer := &JWTSigner{
 		hashSlots:      make(chan struct{}, DefaultHashConcurrency()),
 		hashWait:       DefaultHashWait,
 		keyrings:       make(map[string]*tenantKeyring),
@@ -106,7 +129,13 @@ func NewJWTSigner(storage Storage, cl port.Clock, httpClient *http.Client, maste
 		masterKey:      decodedBytes,
 		adminDomain:    adminDomain,
 		appEnv:         appEnv,
-	}, nil
+	}
+	for _, opt := range opts {
+		if err := opt(signer); err != nil {
+			return nil, err
+		}
+	}
+	return signer, nil
 }
 
 // --- Cryptographic Envelope Utilities ---
@@ -151,9 +180,33 @@ func (s *JWTSigner) encryptDEK(plainDEK []byte) ([]byte, []byte, error) {
 	return s.encrypt(plainDEK, s.masterKey)
 }
 
+// unwrapDEK opens a wrapped data encryption key with the master key and, when that fails and there is a previous key,
+// with the previous one. AES-GCM authenticates, so a wrong key is always refused and never gives a wrong answer. It says
+// whether the previous key was the one that opened it, which is what a key still to be wrapped again looks like.
+func (s *JWTSigner) unwrapDEK(encDEK, nonce []byte) (key []byte, wrappedWithPrevious bool, err error) {
+	key, err = s.decrypt(encDEK, s.masterKey, nonce)
+	if err == nil {
+		return key, false, nil
+	}
+	if s.previousMasterKey == nil {
+		return nil, false, err
+	}
+	if key, prevErr := s.decrypt(encDEK, s.previousMasterKey, nonce); prevErr == nil {
+		return key, true, nil
+	}
+	return nil, false, err
+}
+
+// decryptDEK is unwrapDEK for the signer's own use. It says once, per process, that a key was opened with the previous
+// master key: the rekey command has to run, and then SPREZZ_MASTER_KEY_PREVIOUS has to go.
 func (s *JWTSigner) decryptDEK(encDEK, nonce []byte) ([]byte, error) {
-	// Reuses our optimized raw decryption logic using the configured masterKey
-	return s.decrypt(encDEK, s.masterKey, nonce)
+	key, previous, err := s.unwrapDEK(encDEK, nonce)
+	if previous {
+		s.previousWarned.Do(func() {
+			slog.Warn("a data encryption key was opened with SPREZZ_MASTER_KEY_PREVIOUS: run the rekey command to wrap every key with SPREZZ_MASTER_KEY, then remove SPREZZ_MASTER_KEY_PREVIOUS")
+		})
+	}
+	return key, err
 }
 
 // signingMethod returns the JWT signing method of an algorithm. An algorithm without one is an error: falling back to
@@ -958,25 +1011,37 @@ func (s *JWTSigner) stageTenantKeys(ctx context.Context, tenantID uuid.UUID, act
 	if err != nil {
 		return false, fmt.Errorf("resolve tenant: %w", err)
 	}
-	rawDEK, err := s.tenantDEK(ctx, tenantID)
+	dek, err := s.tenantDEK(ctx, tenantID)
 	if err != nil {
 		return false, err
 	}
-	fresh, err := s.generateKeySet(tenantModel.Domain, rawDEK)
+	records, err := s.stagedKeys(tenantModel.Domain, dek, activatesAt)
 	if err != nil {
 		return false, err
 	}
-	for i := range fresh.records {
-		fresh.records[i].IsActiveSigning = false
-		fresh.records[i].ActivatesAt = activatesAt
-	}
-	if err := s.storage.StageSigningKeys(ctx, tenantID, fresh.records); err != nil {
-		if errors.Is(err, port.ErrSigningKeyConflict) {
+	if err := s.storage.StageSigningKeys(ctx, tenantID, records); err != nil {
+		// Another node staged first, or the DEK was replaced after it was read, so the keys just made are sealed with a key
+		// that is gone and storage refused them. The tenant is still due: the next run makes them again.
+		if errors.Is(err, port.ErrSigningKeyConflict) || errors.Is(err, port.ErrDEKChanged) {
 			return false, nil
 		}
 		return false, err
 	}
 	return true, nil
+}
+
+// stagedKeys creates the next key of every supported algorithm for a tenant, as the records of staged keys: published,
+// not signing, and signing from activatesAt.
+func (s *JWTSigner) stagedKeys(issuer string, dek tenantKey, activatesAt time.Time) ([]model.SigningKey, error) {
+	fresh, err := s.generateKeySet(issuer, dek)
+	if err != nil {
+		return nil, err
+	}
+	for i := range fresh.records {
+		fresh.records[i].IsActiveSigning = false
+		fresh.records[i].ActivatesAt = activatesAt
+	}
+	return fresh.records, nil
 }
 
 // refreshKeyrings brings the keyring of every tenant this node has loaded in line with storage: a staged key that became
@@ -998,7 +1063,18 @@ func (s *JWTSigner) refreshKeyrings(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// refreshKeyring brings the keyring of one tenant in line with storage. The data encryption key and the keys are read
+// one after the other, so a replacement of the DEK in between shows as keys that the DEK in hand cannot open: reading
+// both again, once, is what makes the replacement invisible.
 func (s *JWTSigner) refreshKeyring(ctx context.Context, domain string) error {
+	err := s.refreshKeyringOnce(ctx, domain)
+	if errors.Is(err, errDecryptKey) {
+		err = s.refreshKeyringOnce(ctx, domain)
+	}
+	return err
+}
+
+func (s *JWTSigner) refreshKeyringOnce(ctx context.Context, domain string) error {
 	tenantModel, err := s.storage.ResolveTenantByDomain(ctx, domain)
 	if err != nil {
 		return fmt.Errorf("refresh keys: resolve tenant %s: %w", domain, err)
@@ -1014,11 +1090,11 @@ func (s *JWTSigner) refreshKeyring(ctx context.Context, domain string) error {
 	if s.keyringMatches(domain, active, verification) {
 		return nil
 	}
-	rawDEK, err := s.tenantDEK(ctx, tenantModel.ID)
+	dek, err := s.tenantDEK(ctx, tenantModel.ID)
 	if err != nil {
 		return err
 	}
-	built, publics, err := s.assembleKeyring(rawDEK, active, verification)
+	built, publics, err := s.assembleKeyring(dek.key, active, verification)
 	if err != nil {
 		return fmt.Errorf("refresh keys of %s: %w", domain, err)
 	}
@@ -1083,17 +1159,29 @@ func (s *JWTSigner) keyringMatches(domain string, active, verification []model.S
 	return true
 }
 
+// tenantKey is the unwrapped data encryption key (DEK) of a tenant with the nonce of the wrapped key it came from. The
+// nonce names that wrapped key: it is new every time the key is wrapped, and the keys sealed with the DEK carry it
+// (model.SigningKey.SealedUnder), so that storage refuses keys sealed with a DEK that was replaced in the meantime.
+type tenantKey struct {
+	key   []byte
+	nonce []byte
+}
+
+// errDecryptKey is returned when the private key of a stored signing key cannot be opened with the DEK in hand. When the
+// DEK was replaced between reading it and reading the keys, reading both again helps.
+var errDecryptKey = errors.New("decrypt private key")
+
 // tenantDEK returns the unwrapped data encryption key of a tenant, which must exist already.
-func (s *JWTSigner) tenantDEK(ctx context.Context, tenantID uuid.UUID) ([]byte, error) {
+func (s *JWTSigner) tenantDEK(ctx context.Context, tenantID uuid.UUID) (tenantKey, error) {
 	encDEK, nonceDEK, err := s.storage.GetTenantDEK(ctx, tenantID)
 	if err != nil {
-		return nil, fmt.Errorf("get tenant DEK: %w", err)
+		return tenantKey{}, fmt.Errorf("get tenant DEK: %w", err)
 	}
 	rawDEK, err := s.decryptDEK(encDEK, nonceDEK)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt tenant DEK: %w", err)
+		return tenantKey{}, fmt.Errorf("decrypt tenant DEK: %w", err)
 	}
-	return rawDEK, nil
+	return tenantKey{key: rawDEK, nonce: nonceDEK}, nil
 }
 
 // generatedKey is one freshly generated key pair with everything needed to store it and to put it in the keyring.
@@ -1121,14 +1209,14 @@ func (k keySet) jwks() []map[string]any {
 }
 
 // generateKeySet creates the signing keys of a tenant, one per supported algorithm: the key IDs are derived from the
-// issuer and the clock, the private keys are wrapped with the tenant's DEK and the public parts are built as JWKs. It
+// issuer and the clock, the private keys are sealed with the tenant's DEK and the public parts are built as JWKs. It
 // is what both a tenant's first keys and every rotation use.
-func (s *JWTSigner) generateKeySet(issuer string, rawDEK []byte) (keySet, error) {
-	return s.generateKeysFor(issuer, model.SupportedSignatureAlgorithms(), rawDEK)
+func (s *JWTSigner) generateKeySet(issuer string, dek tenantKey) (keySet, error) {
+	return s.generateKeysFor(issuer, model.SupportedSignatureAlgorithms(), dek)
 }
 
 // generateKeysFor creates a key of each of the given algorithms, sealed with the tenant's DEK.
-func (s *JWTSigner) generateKeysFor(issuer string, algs []model.SignatureAlgorithm, rawDEK []byte) (keySet, error) {
+func (s *JWTSigner) generateKeysFor(issuer string, algs []model.SignatureAlgorithm, dek tenantKey) (keySet, error) {
 	suffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
 	var set keySet
 	for _, alg := range algs {
@@ -1136,7 +1224,7 @@ func (s *JWTSigner) generateKeysFor(issuer string, algs []model.SignatureAlgorit
 		if err != nil {
 			return keySet{}, err
 		}
-		record, err := s.sealKey(key, rawDEK)
+		record, err := s.sealKey(key, dek)
 		if err != nil {
 			return keySet{}, err
 		}
@@ -1188,18 +1276,18 @@ func (s *JWTSigner) newKid(issuer string, alg model.SignatureAlgorithm, suffix s
 
 // sealKey wraps the private key with the tenant DEK and returns the record the storage port stores. Encryption errors
 // are returned: storing a key that was not wrapped would lose it.
-func (s *JWTSigner) sealKey(k generatedKey, rawDEK []byte) (model.SigningKey, error) {
+func (s *JWTSigner) sealKey(k generatedKey, dek tenantKey) (model.SigningKey, error) {
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(k.private)
 	if err != nil {
 		return model.SigningKey{}, fmt.Errorf("marshal the %s private key: %w", k.alg, err)
 	}
-	ciphertext, nonce, err := s.encrypt(pkcs8, rawDEK)
+	ciphertext, nonce, err := s.encrypt(pkcs8, dek.key)
 	if err != nil {
 		return model.SigningKey{}, fmt.Errorf("encrypt the %s private key: %w", k.alg, err)
 	}
 	return model.SigningKey{
 		Kid: k.kid, Algorithm: string(k.alg), PublicJWK: k.jwk, IsActiveSigning: true, CreatedAt: s.clock.Now(),
-		RawEncryptedPrivateKey: ciphertext, CryptoNonce: nonce,
+		RawEncryptedPrivateKey: ciphertext, CryptoNonce: nonce, SealedUnder: dek.nonce,
 	}, nil
 }
 
@@ -1281,7 +1369,18 @@ func (s *JWTSigner) buildOKPJWK(kid string, publicKey ed25519.PublicKey) map[str
 	}
 }
 
+// getOrCreateKeyring returns the keyring of a tenant, from memory or from storage, and creates the keys of a tenant
+// that has none. When the data encryption key is replaced while it runs, by the rekey command, it reads the key again
+// and starts over, once.
 func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issuer string) (*tenantKeyring, error) {
+	keyring, err := s.loadOrCreateKeyring(ctx, tenant, issuer)
+	if errors.Is(err, port.ErrDEKChanged) || errors.Is(err, errDecryptKey) {
+		return s.loadOrCreateKeyring(ctx, tenant, issuer)
+	}
+	return keyring, err
+}
+
+func (s *JWTSigner) loadOrCreateKeyring(ctx context.Context, tenant string, issuer string) (*tenantKeyring, error) {
 	// 1. Read Lock: Fast check if this node already has the keys warm in memory
 	s.mu.RLock()
 	keyring, ok := s.keyrings[tenant]
@@ -1297,7 +1396,7 @@ func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issue
 	}
 
 	// Resolve or seed the shared data encryption key (DEK) inside the DB cluster
-	rawDEK, err := s.resolveOrCreateDEK(ctx, tenantModel)
+	dek, err := s.resolveOrCreateDEK(ctx, tenantModel)
 	if err != nil {
 		return nil, err
 	}
@@ -1310,19 +1409,19 @@ func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issue
 
 	// CLUSTER GUARD: If keys exist in DB, load them natively instead of generating new ones on the fly!
 	if len(activeKeys) > 0 {
-		activeKeys, err = s.completeKeys(ctx, issuer, tenantModel, rawDEK, activeKeys)
+		activeKeys, err = s.completeKeys(ctx, issuer, tenantModel, dek, activeKeys)
 		if err != nil {
 			return nil, err
 		}
-		return s.loadKeyringFromDB(ctx, tenant, tenantModel, rawDEK, activeKeys)
+		return s.loadKeyringFromDB(ctx, tenant, tenantModel, dek.key, activeKeys)
 	}
 
 	// 4. Fallback Bootstrap: Only execute generation if the DB cluster is completely fresh (Zero keys exist)
-	keyring, err = s.bootstrapKeyring(ctx, tenant, issuer, tenantModel, rawDEK)
+	keyring, err = s.bootstrapKeyring(ctx, tenant, issuer, tenantModel, dek)
 	if errors.Is(err, port.ErrSigningKeyConflict) {
 		// Another node created the keys of this tenant between our check and our insert: its keys are the ones in storage
 		// now, so use them and drop ours.
-		return s.loadStoredKeyring(ctx, tenant, tenantModel, rawDEK)
+		return s.loadStoredKeyring(ctx, tenant, tenantModel, dek.key)
 	}
 	return keyring, err
 }
@@ -1331,12 +1430,12 @@ func (s *JWTSigner) getOrCreateKeyring(ctx context.Context, tenant string, issue
 // has no key of it, and a profile that asks for it would fail at signing until the next rotation. The missing keys are
 // created when the keyring loads, and stored all together or not at all. When another node stored a key of the
 // algorithm first, storage refuses ours and the keys in storage are the ones to use.
-func (s *JWTSigner) completeKeys(ctx context.Context, issuer string, tenantModel *model.Tenant, rawDEK []byte, active []model.SigningKey) ([]model.SigningKey, error) {
+func (s *JWTSigner) completeKeys(ctx context.Context, issuer string, tenantModel *model.Tenant, dek tenantKey, active []model.SigningKey) ([]model.SigningKey, error) {
 	missing := missingAlgorithms(active)
 	if len(missing) == 0 {
 		return active, nil
 	}
-	fresh, err := s.generateKeysFor(issuer, missing, rawDEK)
+	fresh, err := s.generateKeysFor(issuer, missing, dek)
 	if err != nil {
 		return nil, fmt.Errorf("crypto: could not create the missing %v signing keys: %w", missing, err)
 	}
@@ -1377,31 +1476,35 @@ func (s *JWTSigner) loadStoredKeyring(ctx context.Context, tenant string, tenant
 	return s.loadKeyringFromDB(ctx, tenant, tenantModel, rawDEK, activeKeys)
 }
 
-func (s *JWTSigner) resolveOrCreateDEK(ctx context.Context, tenantModel *model.Tenant) ([]byte, error) {
+func (s *JWTSigner) resolveOrCreateDEK(ctx context.Context, tenantModel *model.Tenant) (tenantKey, error) {
 	encDEK, nonceDEK, err := s.storage.GetTenantDEK(ctx, tenantModel.ID)
 	if err == nil && len(encDEK) > 0 {
-		return s.decryptDEK(encDEK, nonceDEK)
+		rawDEK, err := s.decryptDEK(encDEK, nonceDEK)
+		if err != nil {
+			return tenantKey{}, err
+		}
+		return tenantKey{key: rawDEK, nonce: nonceDEK}, nil
 	}
 
 	rawDEK := make([]byte, 32)
 	if _, err := rand.Read(rawDEK); err != nil {
-		return nil, fmt.Errorf("generate random DEK: %w", err)
+		return tenantKey{}, fmt.Errorf("generate random DEK: %w", err)
 	}
 	encryptedDEK, nonce, err := s.encryptDEK(rawDEK)
 	if err != nil {
-		return nil, fmt.Errorf("encrypt tenant DEK: %w", err)
+		return tenantKey{}, fmt.Errorf("encrypt tenant DEK: %w", err)
 	}
 	if err := s.storage.InsertTenantDEK(ctx, tenantModel.ID, encryptedDEK, nonce); err != nil {
 		if errors.Is(err, port.ErrTenantDEKExists) {
 			// Another node stored a key first. The signing keys in storage are wrapped with that one, not ours.
 			return s.tenantDEK(ctx, tenantModel.ID)
 		}
-		return nil, fmt.Errorf("insert tenant DEK: %w", err)
+		return tenantKey{}, fmt.Errorf("insert tenant DEK: %w", err)
 	}
-	return rawDEK, nil
+	return tenantKey{key: rawDEK, nonce: nonce}, nil
 }
 
-func (s *JWTSigner) bootstrapKeyring(ctx context.Context, tenant, issuer string, tenantModel *model.Tenant, rawDEK []byte) (*tenantKeyring, error) {
+func (s *JWTSigner) bootstrapKeyring(ctx context.Context, tenant, issuer string, tenantModel *model.Tenant, dek tenantKey) (*tenantKeyring, error) {
 	// 1. FAST MEMORY CHECK: Check if another thread already bootstrapped this tenant
 	s.mu.RLock()
 	existing, exists := s.keyrings[tenant]
@@ -1411,7 +1514,7 @@ func (s *JWTSigner) bootstrapKeyring(ctx context.Context, tenant, issuer string,
 	}
 
 	// 2. UNLOCKED CRYPTO OPERATIONS: Generate keys without blocking other application threads
-	fresh, err := s.generateKeySet(issuer, rawDEK)
+	fresh, err := s.generateKeySet(issuer, dek)
 	if err != nil {
 		return nil, fmt.Errorf("generate tenant keys: %w", err)
 	}
@@ -1503,7 +1606,7 @@ func (s *JWTSigner) assembleKeyring(rawDEK []byte, active, verification []model.
 func (s *JWTSigner) unsealKey(k model.SigningKey, rawDEK []byte) (any, error) {
 	decrypted, err := s.decrypt(k.RawEncryptedPrivateKey, rawDEK, k.CryptoNonce)
 	if err != nil {
-		return nil, fmt.Errorf("decrypt private key %s: %w", k.Kid, err)
+		return nil, fmt.Errorf("%w %s: %w", errDecryptKey, k.Kid, err)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(decrypted)
 	if err != nil {

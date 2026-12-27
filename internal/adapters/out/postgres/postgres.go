@@ -1,10 +1,12 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +34,7 @@ var (
 	_ port.ReadinessChecker = (*PostgresStorage)(nil)
 )
 var _ port.CryptoStorage = (*PostgresStorage)(nil)
+var _ port.KeyRekeyStorage = (*PostgresStorage)(nil)
 var _ port.AdminStorage = (*PostgresStorage)(nil)
 
 // Ready reports whether the database answers. The pool is asked for a connection and pings it, so a database that is down,
@@ -1144,6 +1147,9 @@ func insertSigningKeys(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid.U
 
 // insertSigningKeysAs writes every key, as signing keys or as staged ones, through the given (transactional) queries.
 func insertSigningKeysAs(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid.UUID, keys []model.SigningKey, signing bool) error {
+	if err := requireSealedUnderCurrent(ctx, q, tenantUUID, keys); err != nil {
+		return err
+	}
 	for _, key := range keys {
 		jwk, err := json.Marshal(key.PublicJWK)
 		if err != nil {
@@ -1166,6 +1172,146 @@ func insertSigningKeysAs(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid
 		}
 	}
 	return nil
+}
+
+// requireSealedUnderCurrent refuses keys that were sealed with a data encryption key that is not the tenant's anymore
+// (port.ErrDEKChanged). It takes a shared lock on the tenant row, which lasts until the transaction ends: a replacement of
+// the DEK has to wait for these keys to be stored, and then finds them among the keys it encrypts again. A key that names
+// no DEK is not checked.
+func requireSealedUnderCurrent(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	if !slices.ContainsFunc(keys, func(k model.SigningKey) bool { return len(k.SealedUnder) > 0 }) {
+		return nil
+	}
+	current, err := q.LockTenantDEKNonceForShare(ctx, toPGUUID(tenantUUID))
+	if err != nil {
+		return fmt.Errorf("storage: failed to read the data encryption key of the tenant: %w", err)
+	}
+	for _, k := range keys {
+		if len(k.SealedUnder) > 0 && !bytes.Equal(k.SealedUnder, current) {
+			return port.ErrDEKChanged
+		}
+	}
+	return nil
+}
+
+// GetSigningKeysForRekey returns every key row of the tenant with its encrypted private key.
+func (s *PostgresStorage) GetSigningKeysForRekey(ctx context.Context, tenantUUID uuid.UUID) ([]model.SigningKey, error) {
+	rows, err := s.queries.ListSigningKeysForRekey(ctx, toPGUUID(tenantUUID))
+	if err != nil {
+		return nil, fmt.Errorf("storage: failed to list the signing keys of the tenant: %w", err)
+	}
+	keys := make([]model.SigningKey, 0, len(rows))
+	for _, row := range rows {
+		keys = append(keys, model.SigningKey{
+			Kid: row.Kid, Algorithm: row.Algorithm, RawEncryptedPrivateKey: row.EncryptedPrivateKey, CryptoNonce: row.Nonce,
+		})
+	}
+	return keys, nil
+}
+
+// RewrapTenantDEK stores a DEK wrapped with another master key, while the stored one is still the one wrapped with
+// expectedNonce. The DEK is the same, so no signing key is touched.
+func (s *PostgresStorage) RewrapTenantDEK(ctx context.Context, tenantUUID uuid.UUID, expectedNonce, encryptedDEK, nonce []byte) error {
+	rows, err := s.queries.ReplaceTenantDEK(ctx, sqlcdb.ReplaceTenantDEKParams{
+		TenantUuid: toPGUUID(tenantUUID), ExpectedNonce: expectedNonce, EncryptedDek: encryptedDEK, DekNonce: nonce,
+	})
+	if err != nil {
+		return fmt.Errorf("storage: failed to store the wrapped data encryption key: %w", err)
+	}
+	if rows == 0 {
+		return port.ErrDEKChanged
+	}
+	return nil
+}
+
+// ReplaceTenantDEK stores a new wrapped DEK and every signing key of the tenant encrypted with it, in one transaction.
+// The update of the tenant row comes first and holds the row, so a node that stores keys at the same time either did so
+// before (its keys are among the ones read below, and the call is refused because they are not among the resealed ones)
+// or finds the DEK replaced and is refused itself.
+func (s *PostgresStorage) ReplaceTenantDEK(ctx context.Context, tenantUUID uuid.UUID, expectedNonce, encryptedDEK, nonce []byte, resealed []model.SigningKey) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: failed to begin the data encryption key transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.queries.WithTx(tx)
+
+	rows, err := q.ReplaceTenantDEK(ctx, sqlcdb.ReplaceTenantDEKParams{
+		TenantUuid: toPGUUID(tenantUUID), ExpectedNonce: expectedNonce, EncryptedDek: encryptedDEK, DekNonce: nonce,
+	})
+	if err != nil {
+		return fmt.Errorf("storage: failed to store the wrapped data encryption key: %w", err)
+	}
+	if rows == 0 {
+		return port.ErrDEKChanged
+	}
+	if err := resealSigningKeys(ctx, q, tenantUUID, resealed); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("storage: failed to commit the data encryption key replacement: %w", err)
+	}
+	return nil
+}
+
+// resealSigningKeys stores the encrypted private keys of resealed, which must be exactly the keys the tenant has.
+func resealSigningKeys(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid.UUID, resealed []model.SigningKey) error {
+	stored, err := q.ListSigningKeysForRekey(ctx, toPGUUID(tenantUUID))
+	if err != nil {
+		return fmt.Errorf("storage: failed to list the signing keys of the tenant: %w", err)
+	}
+	if len(stored) != len(resealed) {
+		return port.ErrDEKChanged
+	}
+	inStorage := make(map[string]struct{}, len(stored))
+	for _, row := range stored {
+		inStorage[row.Kid] = struct{}{}
+	}
+	for _, key := range resealed {
+		if _, ok := inStorage[key.Kid]; !ok {
+			return port.ErrDEKChanged
+		}
+		updated, err := q.ResealSigningKey(ctx, sqlcdb.ResealSigningKeyParams{
+			TenantUuid: toPGUUID(tenantUUID), Kid: key.Kid, EncryptedPrivateKey: key.RawEncryptedPrivateKey, Nonce: key.CryptoNonce,
+		})
+		if err != nil {
+			return fmt.Errorf("storage: failed to store the signing key %s: %w", key.Kid, err)
+		}
+		if updated != 1 {
+			return port.ErrDEKChanged
+		}
+	}
+	return nil
+}
+
+// ReplaceStagedSigningKeys discards the staged keys of the tenant and stages keys in their place, all or none.
+func (s *PostgresStorage) ReplaceStagedSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("storage: failed to begin the key staging transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.queries.WithTx(tx)
+
+	if _, err := q.DeleteStagedSigningKeys(ctx, toPGUUID(tenantUUID)); err != nil {
+		return fmt.Errorf("storage: failed to discard the staged signing keys: %w", err)
+	}
+	if err := insertSigningKeysAs(ctx, q, tenantUUID, keys, false); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return mapSigningKeyConflict(err)
+	}
+	return nil
+}
+
+// RetireDemotedSigningKeys stops every demoted key of the tenant from verifying.
+func (s *PostgresStorage) RetireDemotedSigningKeys(ctx context.Context, tenantUUID uuid.UUID) (int64, error) {
+	retired, err := s.queries.RetireDemotedSigningKeysOfTenant(ctx, toPGUUID(tenantUUID))
+	if err != nil {
+		return 0, fmt.Errorf("storage: failed to retire the demoted signing keys: %w", err)
+	}
+	return retired, nil
 }
 
 // timePtr is nil for a zero time, which the database stores as NULL.
