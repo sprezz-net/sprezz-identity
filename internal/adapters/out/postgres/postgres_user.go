@@ -589,11 +589,13 @@ func (s *PostgresStorage) GetUserIdentities(ctx context.Context, userProfileID u
 }
 
 func (s *PostgresStorage) DecoupleIdentity(ctx context.Context, userProfileID uuid.UUID, identityProviderID uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `
-		DELETE FROM user_identities
-		WHERE user_profile_id = $1::uuid AND identity_provider_id = $2::uuid
-	`, toPGUUID(userProfileID), toPGUUID(identityProviderID))
-	return err
+	if err := s.queries.DecoupleUserIdentity(ctx, sqlcdb.DecoupleUserIdentityParams{
+		UserProfileID:      toPGUUID(userProfileID),
+		IdentityProviderID: toPGUUID(identityProviderID),
+	}); err != nil {
+		return fmt.Errorf("decouple identity: %w", err)
+	}
+	return nil
 }
 
 // UpdatePasswordLockoutState writes password lockout metrics to postgres.

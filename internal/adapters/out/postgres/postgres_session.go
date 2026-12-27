@@ -414,30 +414,24 @@ func (s *PostgresStorage) ConsumeDPoPProof(ctx context.Context, jti string, expi
 	return rows == 1, nil
 }
 
-// RevokeProviderGrants deletes the authorization codes and the refresh tokens a user got through one identity provider,
-// in one transaction: either both are gone or neither is.
+// RevokeProviderGrants deletes the authorization codes and the refresh tokens a user got through one identity provider:
+// both or neither. Called inside InTransaction it takes part in that transaction, so what the caller did before it is undone
+// with it; called alone it makes its own.
 func (s *PostgresStorage) RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("revoke provider grants: failed to initiate database transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	txQueries := s.queries.WithTx(tx)
-
-	if err := txQueries.RevokeAuthSessionsOfProvider(ctx, sqlcdb.RevokeAuthSessionsOfProviderParams{
-		TenantUuid: toPGUUID(tenantID), Subject: subject, IdentityProviderID: toPGUUID(providerID),
-	}); err != nil {
-		return fmt.Errorf("revoke provider grants: failed to clear the authorization codes: %w", err)
-	}
-	if err := txQueries.RevokeRefreshTokensOfProvider(ctx, sqlcdb.RevokeRefreshTokensOfProviderParams{
-		TenantUuid: toPGUUID(tenantID), Subject: subject, IdentityProviderID: toPGUUID(providerID),
-	}); err != nil {
-		return fmt.Errorf("revoke provider grants: failed to clear the refresh tokens: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("revoke provider grants: failed to commit: %w", err)
-	}
-	return nil
+	return s.InTransaction(ctx, func(repo port.Storage) error {
+		queries := repo.(*PostgresStorage).queries
+		if err := queries.RevokeAuthSessionsOfProvider(ctx, sqlcdb.RevokeAuthSessionsOfProviderParams{
+			TenantUuid: toPGUUID(tenantID), Subject: subject, IdentityProviderID: toPGUUID(providerID),
+		}); err != nil {
+			return fmt.Errorf("revoke provider grants: failed to clear the authorization codes: %w", err)
+		}
+		if err := queries.RevokeRefreshTokensOfProvider(ctx, sqlcdb.RevokeRefreshTokensOfProviderParams{
+			TenantUuid: toPGUUID(tenantID), Subject: subject, IdentityProviderID: toPGUUID(providerID),
+		}); err != nil {
+			return fmt.Errorf("revoke provider grants: failed to clear the refresh tokens: %w", err)
+		}
+		return nil
+	})
 }
 
 // PurgeTenantSessionsAndTokens performs a cascading atomic wipe of all active user tokens and sessions for a tenant.

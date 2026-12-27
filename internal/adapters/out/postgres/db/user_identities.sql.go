@@ -11,6 +11,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const decoupleUserIdentity = `-- name: DecoupleUserIdentity :exec
+DELETE FROM user_identities
+WHERE user_profile_id = $1::uuid
+  AND identity_provider_id = $2::uuid
+`
+
+type DecoupleUserIdentityParams struct {
+	UserProfileID      pgtype.UUID `json:"user_profile_id"`
+	IdentityProviderID pgtype.UUID `json:"identity_provider_id"`
+}
+
+// Removes the link between a user profile and one identity provider.
+func (q *Queries) DecoupleUserIdentity(ctx context.Context, arg DecoupleUserIdentityParams) error {
+	_, err := q.db.Exec(ctx, decoupleUserIdentity, arg.UserProfileID, arg.IdentityProviderID)
+	return err
+}
+
 const getUserIdentitiesByProfileID = `-- name: GetUserIdentitiesByProfileID :many
 WITH tenant AS (
     SELECT id

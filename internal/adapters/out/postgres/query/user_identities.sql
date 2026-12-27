@@ -128,3 +128,9 @@ WHERE i.partition_id = @partition_id::bigint
   AND i.identity_provider_id = @identity_provider_id::uuid
   AND (LOWER(up.preferred_username) = LOWER(@identifier::varchar) OR LOWER(up.email) = LOWER(@identifier::varchar))
 LIMIT 1;
+
+-- name: DecoupleUserIdentity :exec
+-- Removes the link between a user profile and one identity provider.
+DELETE FROM user_identities
+WHERE user_profile_id = @user_profile_id::uuid
+  AND identity_provider_id = @identity_provider_id::uuid;
