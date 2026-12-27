@@ -41,6 +41,9 @@ type Storage struct {
 	signingKeys         map[uuid.UUID][]model.SigningKey
 	outboundHandshakes  map[string]model.OutboundHandshakeSession
 	appEnv              string
+
+	// inTx is true for the copy of the store that a transaction works on: a transaction started on it is the same one.
+	inTx bool
 }
 
 func NewStorage(appEnv string) *Storage {

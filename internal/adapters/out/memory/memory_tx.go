@@ -3,162 +3,138 @@ package memory
 import (
 	"context"
 	"fmt"
-	"time"
+	"reflect"
+	"slices"
 
-	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
-
-	"github.com/google/uuid"
 )
 
-// InTransaction simulates transactional boundary safety isolation states for the mock memory ecosystem.
+// InTransaction runs fn on a copy of the store and applies what fn changed when it returns without an error; an error, or
+// a panic, throws the copy away. It behaves as the Postgres adapter does:
+//
+//   - what the transaction writes is invisible to everybody else until it commits, and a rollback leaves no trace, not even
+//     of a row that was changed in place;
+//   - a commit applies only what the transaction changed, so the rows other callers wrote in the meantime are kept;
+//   - a transaction started inside a transaction is the same transaction: the inner call neither commits nor rolls back by
+//     itself, the outer one decides.
+//
+// Two transactions that change the same key do not exclude each other: the later commit wins, as it does in Postgres at
+// the default isolation level when nothing locks the row.
 func (s *Storage) InTransaction(ctx context.Context, fn func(txRepo port.Storage) error) error {
-	// 1. Thread Concurrency Guard: Enforce a master mutual exclusion lock over the base data store maps
+	if s.inTx {
+		return fn(s)
+	}
+
 	s.mu.Lock()
-
-	// Create an isolated transaction workspace clone by copy-mapping active state pointer references
-	txStorage := &Storage{
-		appEnv:              s.appEnv,
-		tenants:             make(map[string]*model.Tenant, len(s.tenants)),
-		applications:        make(map[uuid.UUID]*model.Application, len(s.applications)),
-		profiles:            make(map[uuid.UUID]*model.ApplicationProfile, len(s.profiles)),
-		groups:              make(map[uuid.UUID]*model.ApplicationGroup, len(s.groups)),
-		profileNames:        make(map[string]uuid.UUID, len(s.profileNames)),
-		groupNames:          make(map[string]uuid.UUID, len(s.groupNames)),
-		sessions:            make(map[string]model.AuthorizationCodeSession, len(s.sessions)),
-		providers:           make(map[string]map[uuid.UUID]model.IdentityProvider, len(s.providers)),
-		userProfiles:        make(map[string]*model.UserProfile, len(s.userProfiles)),
-		passwordCredentials: make(map[string]*model.PasswordCredential, len(s.passwordCredentials)),
-		identities:          make(map[string]*model.UserIdentity, len(s.identities)),
-		interactionSessions: make(map[uuid.UUID]model.InteractionSession, len(s.interactionSessions)),
-		revokedTokens:       make(map[string]time.Time, len(s.revokedTokens)),
-		parSessions:         make(map[string]model.PushedAuthorizationRequest, len(s.parSessions)),
-		dpopProofs:          make(map[string]time.Time, len(s.dpopProofs)),
-		refreshTokens:       make(map[string]model.RefreshToken, len(s.refreshTokens)),
-		ssoSessions:         make(map[string]model.SSOSession, len(s.ssoSessions)),
-		federatedSessions:   make(map[string]model.FederatedSession, len(s.federatedSessions)),
-		partitions:          make(map[string]map[int64]model.Partition, len(s.partitions)),
-		deks:                make(map[uuid.UUID][]byte, len(s.deks)),
-		nonces:              make(map[uuid.UUID][]byte, len(s.nonces)),
-		signingKeys:         make(map[uuid.UUID][]model.SigningKey, len(s.signingKeys)),
-		outboundHandshakes:  make(map[string]model.OutboundHandshakeSession, len(s.outboundHandshakes)),
-	}
-
-	// 2. Clone active data states to establish an isolated volatile staging sandbox
-	for k, v := range s.tenants {
-		txStorage.tenants[k] = v
-	}
-	for k, v := range s.applications {
-		txStorage.applications[k] = v
-	}
-	for k, v := range s.profiles {
-		txStorage.profiles[k] = v
-	}
-	for k, v := range s.groups {
-		txStorage.groups[k] = v
-	}
-	for k, v := range s.profileNames {
-		txStorage.profileNames[k] = v
-	}
-	for k, v := range s.groupNames {
-		txStorage.groupNames[k] = v
-	}
-	for k, v := range s.sessions {
-		txStorage.sessions[k] = v
-	}
-	for k, v := range s.userProfiles {
-		txStorage.userProfiles[k] = v
-	}
-	for k, v := range s.passwordCredentials {
-		txStorage.passwordCredentials[k] = v
-	}
-	for k, v := range s.identities {
-		txStorage.identities[k] = v
-	}
-	for k, v := range s.interactionSessions {
-		txStorage.interactionSessions[k] = v
-	}
-	for k, v := range s.revokedTokens {
-		txStorage.revokedTokens[k] = v
-	}
-	for k, v := range s.parSessions {
-		txStorage.parSessions[k] = v
-	}
-	for k, v := range s.dpopProofs {
-		txStorage.dpopProofs[k] = v
-	}
-	for k, v := range s.refreshTokens {
-		txStorage.refreshTokens[k] = v
-	}
-	for k, v := range s.ssoSessions {
-		txStorage.ssoSessions[k] = v
-	}
-	for k, v := range s.federatedSessions {
-		txStorage.federatedSessions[k] = v
-	}
-	for k, v := range s.deks {
-		txStorage.deks[k] = v
-	}
-	for k, v := range s.nonces {
-		txStorage.nonces[k] = v
-	}
-	for k, v := range s.signingKeys {
-		txStorage.signingKeys[k] = v
-	}
-	for k, v := range s.outboundHandshakes {
-		txStorage.outboundHandshakes[k] = v
-	}
-	for k, v := range s.providers {
-		txStorage.providers[k] = make(map[uuid.UUID]model.IdentityProvider, len(v))
-		for subK, subV := range v {
-			txStorage.providers[k][subK] = subV
-		}
-	}
-	for k, v := range s.partitions {
-		txStorage.partitions[k] = make(map[int64]model.Partition, len(v))
-		for subK, subV := range v {
-			txStorage.partitions[k][subK] = subV
-		}
-	}
-
-	// Release the parent structure lock temporarily to enable concurrent execution loops inside the function closure
+	snapshot, tx := s.clone(), s.clone()
 	s.mu.Unlock()
+	tx.inTx = true
 
-	// 3. Fire the execution callback pass containing your token delivery handshake channel
-	err := fn(txStorage)
-	if err != nil {
-		// ROLLBACK EFFECT: An error is thrown back up the stack.
-		// We instantly discard the isolated txStorage workspace maps with zero parent mutations.
+	if err := fn(tx); err != nil {
 		return fmt.Errorf("memory_transaction_rollback_enforced: %w", err)
 	}
 
-	// 4. COMMIT PHASE: Delivery pipeline confirmed success. Re-acquire the master structure lock to persist staged changes
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	s.tenants = txStorage.tenants
-	s.applications = txStorage.applications
-	s.profiles = txStorage.profiles
-	s.groups = txStorage.groups
-	s.profileNames = txStorage.profileNames
-	s.groupNames = txStorage.groupNames
-	s.sessions = txStorage.sessions
-	s.providers = txStorage.providers
-	s.userProfiles = txStorage.userProfiles
-	s.passwordCredentials = txStorage.passwordCredentials
-	s.identities = txStorage.identities
-	s.interactionSessions = txStorage.interactionSessions
-	s.revokedTokens = txStorage.revokedTokens
-	s.parSessions = txStorage.parSessions
-	s.dpopProofs = txStorage.dpopProofs
-	s.refreshTokens = txStorage.refreshTokens
-	s.ssoSessions = txStorage.ssoSessions
-	s.federatedSessions = txStorage.federatedSessions
-	s.partitions = txStorage.partitions
-	s.deks = txStorage.deks
-	s.nonces = txStorage.nonces
-	s.signingKeys = txStorage.signingKeys
-	s.outboundHandshakes = txStorage.outboundHandshakes
-
+	s.merge(snapshot, tx)
 	return nil
+}
+
+// clone returns a copy of the data of the store that shares nothing a write could change. The caller holds the lock. Every
+// map of the store is listed here and in merge: a map that is left out would be shared between a transaction and the store.
+func (s *Storage) clone() *Storage {
+	return &Storage{
+		appEnv:              s.appEnv,
+		tenants:             cloneMap(s.tenants, copyOf),
+		applications:        cloneMap(s.applications, copyOf),
+		profiles:            cloneMap(s.profiles, copyOf),
+		groups:              cloneMap(s.groups, copyOf),
+		profileNames:        cloneMap(s.profileNames, same),
+		groupNames:          cloneMap(s.groupNames, same),
+		sessions:            cloneMap(s.sessions, same),
+		providers:           cloneMap(s.providers, cloneMapOf),
+		userProfiles:        cloneMap(s.userProfiles, copyOf),
+		passwordCredentials: cloneMap(s.passwordCredentials, copyOf),
+		identities:          cloneMap(s.identities, copyOf),
+		interactionSessions: cloneMap(s.interactionSessions, same),
+		revokedTokens:       cloneMap(s.revokedTokens, same),
+		parSessions:         cloneMap(s.parSessions, same),
+		dpopProofs:          cloneMap(s.dpopProofs, same),
+		refreshTokens:       cloneMap(s.refreshTokens, same),
+		ssoSessions:         cloneMap(s.ssoSessions, same),
+		federatedSessions:   cloneMap(s.federatedSessions, same),
+		partitions:          cloneMap(s.partitions, cloneMapOf),
+		deks:                cloneMap(s.deks, slices.Clone),
+		nonces:              cloneMap(s.nonces, slices.Clone),
+		signingKeys:         cloneMap(s.signingKeys, slices.Clone),
+		outboundHandshakes:  cloneMap(s.outboundHandshakes, same),
+	}
+}
+
+// merge applies to s what the transaction tx changed since snapshot, the copy it started from: every key it added or
+// changed is written and every key it removed is removed, and the keys it did not touch are left as they are now.
+func (s *Storage) merge(snapshot, tx *Storage) {
+	mergeMap(s.tenants, snapshot.tenants, tx.tenants)
+	mergeMap(s.applications, snapshot.applications, tx.applications)
+	mergeMap(s.profiles, snapshot.profiles, tx.profiles)
+	mergeMap(s.groups, snapshot.groups, tx.groups)
+	mergeMap(s.profileNames, snapshot.profileNames, tx.profileNames)
+	mergeMap(s.groupNames, snapshot.groupNames, tx.groupNames)
+	mergeMap(s.sessions, snapshot.sessions, tx.sessions)
+	mergeMap(s.providers, snapshot.providers, tx.providers)
+	mergeMap(s.userProfiles, snapshot.userProfiles, tx.userProfiles)
+	mergeMap(s.passwordCredentials, snapshot.passwordCredentials, tx.passwordCredentials)
+	mergeMap(s.identities, snapshot.identities, tx.identities)
+	mergeMap(s.interactionSessions, snapshot.interactionSessions, tx.interactionSessions)
+	mergeMap(s.revokedTokens, snapshot.revokedTokens, tx.revokedTokens)
+	mergeMap(s.parSessions, snapshot.parSessions, tx.parSessions)
+	mergeMap(s.dpopProofs, snapshot.dpopProofs, tx.dpopProofs)
+	mergeMap(s.refreshTokens, snapshot.refreshTokens, tx.refreshTokens)
+	mergeMap(s.ssoSessions, snapshot.ssoSessions, tx.ssoSessions)
+	mergeMap(s.federatedSessions, snapshot.federatedSessions, tx.federatedSessions)
+	mergeMap(s.partitions, snapshot.partitions, tx.partitions)
+	mergeMap(s.deks, snapshot.deks, tx.deks)
+	mergeMap(s.nonces, snapshot.nonces, tx.nonces)
+	mergeMap(s.signingKeys, snapshot.signingKeys, tx.signingKeys)
+	mergeMap(s.outboundHandshakes, snapshot.outboundHandshakes, tx.outboundHandshakes)
+}
+
+// cloneMap copies a map, and each value with copyValue: a value that is a pointer, a slice or a map has to be copied,
+// or a write through the copy would change the original.
+func cloneMap[K comparable, V any](m map[K]V, copyValue func(V) V) map[K]V {
+	out := make(map[K]V, len(m))
+	for k, v := range m {
+		out[k] = copyValue(v)
+	}
+	return out
+}
+
+// same is the copy of a value that holds no pointer a write could reach.
+func same[V any](v V) V { return v }
+
+// copyOf copies what a pointer points at.
+func copyOf[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+// cloneMapOf copies a map whose values need no copy of their own.
+func cloneMapOf[K comparable, V any](m map[K]V) map[K]V { return cloneMap(m, same[V]) }
+
+// mergeMap applies to parent the changes tx made to snapshot, key by key: a value that is not what the snapshot held is
+// written, and a key that is gone is deleted.
+func mergeMap[K comparable, V any](parent, snapshot, tx map[K]V) {
+	for k, v := range tx {
+		if before, existed := snapshot[k]; !existed || !reflect.DeepEqual(before, v) {
+			parent[k] = v
+		}
+	}
+	for k := range snapshot {
+		if _, kept := tx[k]; !kept {
+			delete(parent, k)
+		}
+	}
 }
