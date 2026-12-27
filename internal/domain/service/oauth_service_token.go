@@ -1,0 +1,666 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"log/slog"
+	"slices"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
+
+	"github.com/google/uuid"
+)
+
+// mintTokensFromSession converts an authorized authentication context into a signed stateless JWT pair [5.7].
+func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.Tenant, cmd mintTokensCommand) (*model.TokenSetResponse, error) {
+	// 1. Fetch the target application metadata profile to compute accurate lifetimes
+	app := cmd.Application
+	profile := cmd.ApplicationProfile
+	group := cmd.ApplicationGroup
+
+	if app == nil || profile == nil || group == nil {
+		ap, pr, gr, err := s.storage.GetApplicationByClientID(ctx, tenant.ID, cmd.ClientID)
+		if err != nil {
+			return nil, fmt.Errorf("oauth_service: target client application unresolvable: %w", err)
+		}
+		app = ap
+		profile = pr
+		group = gr
+	}
+
+	// Ironclad Safety Gate: Deny token rotation if any single entity node is administratively suspended [5.7]
+	if app == nil || !app.IsEnabled {
+		return nil, fmt.Errorf("%w: target application is disabled", port.ErrInvalidGrant)
+	}
+	if group == nil || !group.IsEnabled {
+		return nil, fmt.Errorf("%w: target application group is disabled", port.ErrInvalidGrant)
+	}
+	if profile == nil || !profile.IsEnabled {
+		return nil, fmt.Errorf("%w: target application profile is disabled", port.ErrInvalidGrant)
+	}
+
+	now := s.clock.Now()
+	accessTokenExpiration := now.Add(profile.AccessTokenLifetime)
+	idTokenExpiration := now.Add(profile.IDTokenLifetime)
+	refreshTokenExpiration := now.Add(profile.RefreshTokenLifetime)
+
+	// Compile target audiences dynamically if not explicitly overridden [5.7]
+	targetAudiences := cmd.OverrideAudiences
+	if len(targetAudiences) == 0 {
+		targetAudiences = []string{cmd.ClientID}
+		if len(group.AllowedAudiences) > 0 {
+			for _, aud := range group.AllowedAudiences {
+				if aud != cmd.ClientID {
+					targetAudiences = append(targetAudiences, aud)
+				}
+			}
+		}
+	}
+
+	// 2. Assemble Token Claims utilizing the flattened embedded BaseTokenClaims layout format
+
+	if cmd.IsMachineToMachine {
+		// No human actor is involved
+		cmd.ACR = ""
+		cmd.AMR = nil
+		cmd.PartitionAlias = ""
+	}
+
+	accessTokenClaims := model.TokenClaims{
+		BaseTokenClaims: model.BaseTokenClaims{
+			Issuer:                tenant.GetBaseURI(),
+			Subject:               cmd.Subject,
+			ExpiresAt:             accessTokenExpiration.Unix(),
+			IssuedAt:              now.Unix(),
+			TokenID:               uuid.New().String(),
+			TenantID:              tenant.ID,
+			ClientID:              cmd.ClientID,
+			SessionID:             cmd.SessionID,
+			IdentityProviderID:    cmd.IdentityProviderID,
+			IdentityProviderAlias: cmd.IdentityProviderAlias,
+			ACR:                   cmd.ACR,
+			AMR:                   cmd.AMR,
+			Confirmation:          cmd.Confirmation,
+		},
+		Audiences:      targetAudiences,
+		PartitionAlias: cmd.PartitionAlias,
+		Scopes:         cmd.Scopes,
+	}
+
+	// 3. Cryptographically sign the target access token via the driving ports layer
+	signedAccessToken, err := s.crypto.SignAccessToken(ctx, accessTokenClaims, profile.SigningAlgorithm)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_service: access token signature sequence failed: %w", err)
+	}
+
+	var signedIDToken string
+	var refreshTokenID string
+
+	if !cmd.IsMachineToMachine {
+		// ------------------------------------------------------------------------
+		// OIDC ID TOKEN GENERATION PIPELINE (OIDCTokenClaims) [5.7]
+		// ------------------------------------------------------------------------
+		isOpenIDRequested := false
+		for _, sc := range cmd.Scopes {
+			if sc == "openid" {
+				isOpenIDRequested = true
+				break
+			}
+		}
+
+		if isOpenIDRequested {
+			parsedSubUUID, err := uuid.Parse(cmd.Subject)
+			if err == nil {
+				// Pull user details securely scoping via the stateless alias partition filter
+				userProfile, _ := s.storage.GetUserProfileByIDAndPartitionAlias(ctx, tenant.ID, cmd.PartitionAlias, parsedSubUUID)
+
+				idTokenClaims := model.OIDCTokenClaims{
+					BaseTokenClaims: model.BaseTokenClaims{
+						Issuer:                tenant.GetBaseURI(),
+						Subject:               cmd.Subject,
+						ExpiresAt:             idTokenExpiration.Unix(),
+						IssuedAt:              now.Unix(),
+						TokenID:               uuid.New().String(),
+						TenantID:              tenant.ID,
+						ClientID:              cmd.ClientID,
+						SessionID:             cmd.SessionID,
+						IdentityProviderID:    cmd.IdentityProviderID,
+						IdentityProviderAlias: cmd.IdentityProviderAlias,
+						ACR:                   cmd.ACR,
+						AMR:                   cmd.AMR,
+						Confirmation:          cmd.Confirmation,
+					},
+					Audience: cmd.ClientID, // OIDC tokens are always bound to the clientID as audience
+					AuthTime: now.Unix(),   // Binds local baseline token completion anchor
+				}
+
+				if userProfile != nil {
+					idTokenClaims.Name = userProfile.Name
+					idTokenClaims.GivenName = userProfile.FirstName
+					idTokenClaims.FamilyName = userProfile.LastName
+					idTokenClaims.PreferredUsername = userProfile.PreferredUsername
+					idTokenClaims.Email = userProfile.Email
+					idTokenClaims.EmailVerified = userProfile.EmailVerified
+				}
+
+				signedIDToken, err = s.crypto.SignIDToken(ctx, idTokenClaims, cmd.Scopes, profile.SigningAlgorithm)
+				if err != nil {
+					return nil, fmt.Errorf("oauth_service: failed to sign oidc id_token payload: %w", err)
+				}
+			}
+		}
+
+		// 4. Structure and persist the Single-Use Refresh Token track to the database registry
+		rtBuffer := make([]byte, 32)
+		if _, err := rand.Read(rtBuffer); err != nil {
+			return nil, fmt.Errorf("oauth_service: random bytes generation failure: %w", err)
+		}
+		refreshTokenID = base64.RawURLEncoding.EncodeToString(rtBuffer)
+
+		tokenFamilyID := cmd.ExistingTokenFamilyID
+		if tokenFamilyID == "" {
+			familyBuffer := make([]byte, 32)
+			if _, err := rand.Read(familyBuffer); err == nil {
+				tokenFamilyID = base64.RawURLEncoding.EncodeToString(familyBuffer)
+			}
+		}
+
+		dbRefreshToken := model.RefreshToken{
+			TokenID:               refreshTokenID,
+			TenantID:              tenant.ID,
+			ClientID:              cmd.ClientID,
+			Subject:               cmd.Subject,
+			Scopes:                cmd.Scopes,
+			TokenFamilyID:         tokenFamilyID,
+			IsUsed:                false,
+			ExpiresAt:             refreshTokenExpiration,
+			CreatedAt:             now,
+			IdentityProviderID:    cmd.IdentityProviderID,
+			IdentityProviderAlias: cmd.IdentityProviderAlias,
+			SessionID:             cmd.SessionID,
+			// What the next access token is built from, since the refresh request brings nothing but this token.
+			PartitionAlias:  cmd.PartitionAlias,
+			ACR:             cmd.ACR,
+			AMR:             cmd.AMR,
+			Audiences:       targetAudiences,
+			ConfirmationJKT: confirmationJKT(cmd.Confirmation),
+		}
+
+		if err := s.storage.SaveRefreshToken(ctx, dbRefreshToken); err != nil {
+			return nil, fmt.Errorf("oauth_service: failed to log token lineage tracking state: %w", err)
+		}
+	}
+
+	return &model.TokenSetResponse{
+		AccessToken:  signedAccessToken,
+		IDToken:      signedIDToken,
+		RefreshToken: refreshTokenID,
+		TokenType:    tokenSchemeOf(cmd.Confirmation),
+		ExpiresIn:    int64(profile.AccessTokenLifetime.Seconds()),
+	}, nil
+}
+
+// ExchangeCodeForTokens executes Use Case 3.1: Authorization Code Exchange with PKCE validation & PID injection
+func (s *OAuthService) ExchangeCodeForTokens(
+	ctx context.Context,
+	cmd port.ExchangeCodeForTokensCommand,
+) (*model.TokenSetResponse, error) {
+	// A deactivated tenant issues nothing, and the check runs before the code is consumed so nothing changes.
+	tenantOfRequest, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+
+	// A proof that is wrong is refused before the code is consumed, so the client can try again with a right one.
+	confirmation, err := s.confirmationFromProof(ctx, tenantOfRequest, cmd.DPoPProof)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.clock.Now()
+
+	// 1. Destructive Read: Atomically fetch and consume the authorization session to prevent replay vectors
+	authSession, err := s.storage.GetAndConsumeAuthSession(ctx, cmd.TenantID, cmd.Code)
+	if err != nil {
+		return nil, fmt.Errorf("%w: code is invalid, used, or mismatched: %w", port.ErrInvalidGrant, err)
+	}
+
+	// 2. Temporal Guardrail: Assert code validity window (standard maximum 5-minute ceiling)
+	if now.After(authSession.ExpiresAt) {
+		return nil, fmt.Errorf("%w: authorization code has expired", port.ErrInvalidGrant)
+	}
+
+	// 3. Structural Boundary Verification: Validate client matching context rules
+	if authSession.ClientID != cmd.ClientID {
+		return nil, fmt.Errorf("%w: client identity context mismatch", port.ErrInvalidGrant)
+	}
+
+	// 4. Cryptographic Validation Layer: Enforce High-Entropy PKCE S256 Verifier verification
+	if err := s.checkPKCEVerifier(ctx, cmd, authSession); err != nil {
+		return nil, err
+	}
+
+	// 5. Dual-Track Namespace Translation: Resolve raw database PartitionID to stateless wire-level Alias
+	partition, err := s.storage.GetPartitionByID(ctx, cmd.TenantID, authSession.PartitionID)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_service: internal partition context unresolved: %w", err)
+	}
+
+	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_service: multi-tenant structural boundaries unavailable: %w", err)
+	}
+
+	// 6. Session to client tracking [Section 7.2]
+	// Dynamically register that this client application is actively participating inside this SSO session loop
+	if authSession.SessionID != "" {
+		if err := s.storage.RecordClientSessionLink(ctx, cmd.TenantID, authSession.SessionID, cmd.ClientID, now); err != nil {
+			return nil, fmt.Errorf("oauth_service: failed to log client session association: %w", err)
+		}
+	}
+
+	// 7. Ensure returning interactive browser handshakes accurately increment the counter
+	// on the exact data shard index corresponding to the active login context partition.
+	parsedSubjectUUID, err := uuid.Parse(authSession.Subject)
+	if err == nil && authSession.IdentityProviderID != uuid.Nil {
+		if authSession.IdentityProviderType != model.UsernamePasswordIDPType {
+			errTrack := s.storage.TrackUserLogin(
+				ctx,
+				cmd.TenantID,
+				authSession.PartitionID,
+				parsedSubjectUUID,
+				authSession.IdentityProviderID,
+				authSession.Subject,
+				now,
+			)
+			if errTrack != nil {
+				slog.Error("ExchangeCodeForTokens: failed to increment login metrics", "err", errTrack)
+			}
+		}
+	}
+
+	// 8. Invoke our consolidated token emission routine using the type-safe command structure [1.14]
+	// Sourced flatly out of your temporary database storage row object, carrying forward both ACR and AMR footprints.
+	return s.mintTokensFromSession(ctx, tenant, mintTokensCommand{
+		PartitionAlias:        partition.AliasName,
+		ClientID:              cmd.ClientID,
+		Subject:               authSession.Subject,
+		SessionID:             authSession.SessionID,
+		Scopes:                authSession.Scopes,
+		IdentityProviderID:    authSession.IdentityProviderID,
+		IdentityProviderAlias: authSession.IdentityProviderAlias,
+		ACR:                   authSession.ACRValues, // Pre-calculated system string injected natively
+		AMR:                   authSession.AMRValues, // Verified authenticators list array injected natively
+		Confirmation:          confirmation,          // The key of the DPoP proof, when the client sent one
+		ExistingTokenFamilyID: "",                    // Triggers fresh tree lineage family generation
+		OverrideAudiences:     nil,                   // Triggers database application group compilation [5.7]
+		Application:           cmd.Application,
+		ApplicationProfile:    cmd.ApplicationProfile,
+		ApplicationGroup:      cmd.ApplicationGroup,
+	})
+}
+
+// RotateRefreshToken executes Use Case 3.2: single-use refresh token rotation [5.7].
+//
+// A refresh token is an opaque random string that names a row in storage, and that row holds everything the next tokens
+// are built from. The request brings nothing else: not the old access token (it has usually expired, that is why the
+// client refreshes) and no cookie. Presenting a token that was used already means two parties hold it, so the whole
+// family is revoked and the browser session it came from is ended.
+func (s *OAuthService) RotateRefreshToken(
+	ctx context.Context,
+	cmd port.RotateRefreshTokenCommand,
+) (*model.TokenSetResponse, error) {
+	// A deactivated tenant rotates nothing; the token stays unused and the family intact.
+	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+
+	tokenRecord, err := s.storage.GetRefreshToken(ctx, cmd.RefreshToken)
+	if err != nil {
+		return nil, fmt.Errorf("%w: refresh token is unrecognized or invalid: %w", port.ErrInvalidGrant, err)
+	}
+	if err := s.checkRefreshTokenBinding(tokenRecord, cmd); err != nil {
+		return nil, err
+	}
+
+	// Presenting a used token is the signal of a stolen one: end the family and the session behind it.
+	if tokenRecord.IsUsed {
+		return nil, s.revokeCompromisedFamily(ctx, tokenRecord)
+	}
+	if err := s.refuseUnusableClient(cmd); err != nil {
+		return nil, err
+	}
+
+	// A token bound to a key is refreshed only with a proof of that key, and the check precedes the use of the token: a
+	// request with the wrong key leaves the token as it was.
+	confirmation, err := s.refreshConfirmation(ctx, tenant, cmd.DPoPProof, tokenRecord.ConfirmationJKT)
+	if err != nil {
+		return nil, err
+	}
+
+	// Of two requests with the same token at the same moment exactly one gets to use it; the other is a replay.
+	claimed, err := s.storage.MarkRefreshTokenUsed(ctx, cmd.RefreshToken)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_service: token status invalidation pass failed: %w", err)
+	}
+	if !claimed {
+		return nil, s.revokeCompromisedFamily(ctx, tokenRecord)
+	}
+
+	// The child tokens carry what the first ones did, read from the record: the audiences the user authorised stay, even
+	// when the group has changed since.
+	return s.mintTokensFromSession(ctx, tenant, mintTokensCommand{
+		PartitionAlias:        tokenRecord.PartitionAlias,
+		ClientID:              cmd.ClientID,
+		Subject:               tokenRecord.Subject,
+		SessionID:             tokenRecord.SessionID,
+		Scopes:                tokenRecord.Scopes,
+		IdentityProviderID:    tokenRecord.IdentityProviderID,
+		IdentityProviderAlias: tokenRecord.IdentityProviderAlias,
+		ACR:                   tokenRecord.ACR,
+		AMR:                   tokenRecord.AMR,
+		Confirmation:          confirmation,
+		ExistingTokenFamilyID: tokenRecord.TokenFamilyID, // the lineage the breach detection follows
+		OverrideAudiences:     tokenRecord.Audiences,
+		Application:           cmd.Application,
+		ApplicationProfile:    cmd.ApplicationProfile,
+		ApplicationGroup:      cmd.ApplicationGroup,
+	})
+}
+
+// checkRefreshTokenBinding refuses a token that belongs to another tenant or client, that has expired, or that was stored
+// before the record held what new tokens are built from.
+func (s *OAuthService) checkRefreshTokenBinding(tokenRecord *model.RefreshToken, cmd port.RotateRefreshTokenCommand) error {
+	if tokenRecord.TenantID != cmd.TenantID || tokenRecord.ClientID != cmd.ClientID {
+		return fmt.Errorf("%w: refresh token context boundary violation", port.ErrInvalidGrant)
+	}
+	if s.clock.Now().After(tokenRecord.ExpiresAt) {
+		return fmt.Errorf("%w: refresh token has expired", port.ErrInvalidGrant)
+	}
+	if !tokenRecord.Complete() {
+		return fmt.Errorf("%w: refresh token predates the claims it needs, sign in again", port.ErrInvalidGrant)
+	}
+	return nil
+}
+
+// refuseUnusableClient refuses the grant when the client, its group or its profile has been switched off since the token
+// was issued, or when the profile no longer allows refreshing.
+func (s *OAuthService) refuseUnusableClient(cmd port.RotateRefreshTokenCommand) error {
+	if cmd.Application == nil || !cmd.Application.IsEnabled || cmd.ApplicationGroup == nil || !cmd.ApplicationGroup.IsEnabled ||
+		cmd.ApplicationProfile == nil || !cmd.ApplicationProfile.IsEnabled {
+		return fmt.Errorf("%w: the client is disabled", port.ErrInvalidGrant)
+	}
+	if !slices.Contains(cmd.ApplicationProfile.GrantTypes, model.GrantTypeRefreshToken) {
+		return fmt.Errorf("%w: the client may not use the refresh token grant", port.ErrInvalidGrant)
+	}
+	return nil
+}
+
+// revokeCompromisedFamily ends what a replayed refresh token belonged to: every token of its family, and the browser
+// session, so the party that holds the stolen token and the one that holds the real one both have to sign in again. It
+// returns the error the request is answered with.
+func (s *OAuthService) revokeCompromisedFamily(ctx context.Context, tokenRecord *model.RefreshToken) error {
+	if err := s.storage.RevokeRefreshTokenFamily(ctx, tokenRecord.TokenFamilyID); err != nil {
+		slog.Error("RotateRefreshToken: failed to revoke a compromised token family", "family", tokenRecord.TokenFamilyID, "err", err)
+	}
+	if sessionID, err := uuid.Parse(tokenRecord.SessionID); err == nil {
+		if err := s.ssoUseCase.RevokeSession(ctx, tokenRecord.TenantID, sessionID); err != nil {
+			slog.Error("RotateRefreshToken: failed to end the session of a compromised token family", "session_id", tokenRecord.SessionID, "err", err)
+		}
+	}
+	return fmt.Errorf("%w: structural compromise detected - token family revoked", port.ErrInvalidGrant)
+}
+
+// confirmationJKT is the thumbprint of the key a token is bound to; an unbound token has none.
+func confirmationJKT(c *model.Confirmation) string {
+	if c == nil {
+		return ""
+	}
+	return c.JKT
+}
+
+// ExchangeExternalToken executes an RFC 8693 compliant Token Exchange workflow,
+// translating external provider assertions into native stateless system token sets [5.7].
+func (s *OAuthService) ExchangeExternalToken(
+	ctx context.Context,
+	tenantID uuid.UUID,
+	clientID string,
+	subjectToken string,
+	subjectTokenType model.TokenType,
+) (*model.TokenSetResponse, error) {
+	slog.Debug("ExchangeExternalToken: starting token exchange", "tenant_id", tenantID, "client_id", clientID, "subject_token_type", subjectTokenType)
+
+	if _, err := ensureTenantActive(ctx, s.storage, tenantID); err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+
+	// 1. Enforce strict RFC 8693 standard incoming subject token profile constraints [5.7]
+	if subjectTokenType != model.TokenTypeIDToken {
+		slog.Error("ExchangeExternalToken: unsupported subject token type profile", "type", subjectTokenType)
+		return nil, fmt.Errorf("%s: unsupported subject token type profile", port.ErrInvalidGrant)
+	}
+
+	// 2. Extract routing parameters unverified securely via our decoupled port helper
+	rawIssuer, rawEmail, err := s.crypto.ExtractUnverifiedMetadata(subjectToken)
+	if err != nil {
+		slog.Error("ExchangeExternalToken: metadata extraction failed", "err", err)
+		return nil, fmt.Errorf("%s: metadata extraction failed: %w", port.ErrInvalidGrant, err)
+	}
+
+	slog.Debug("ExchangeExternalToken: unverified token claims extracted", "iss", rawIssuer, "email", rawEmail)
+	if rawIssuer == "" {
+		slog.Error("ExchangeExternalToken: token is missing mandatory issuer identity assertions")
+		return nil, fmt.Errorf("%s: token is missing mandatory issuer identity assertions", port.ErrInvalidGrant)
+	}
+
+	// 3. Resolve and verify the specific Identity Provider by its explicit issuer string
+	activeProvider, err := s.matchIdentityProvider(ctx, tenantID, rawIssuer, rawEmail)
+	if err != nil {
+		slog.Error("ExchangeExternalToken: external token issuer unrecognized or unmapped", "iss", rawIssuer, "err", err)
+		return nil, fmt.Errorf("%s: external token issuer is unrecognized or unmapped for this tenant: %w", port.ErrInvalidGrant, err)
+	}
+
+	slog.Debug("ExchangeExternalToken: matched identity provider", "id", activeProvider.ID, "alias", activeProvider.Alias, "partition_id", activeProvider.PartitionID)
+
+	if !activeProvider.Enabled {
+		return nil, fmt.Errorf("%s: resolved federated identity provider is administratively deactivated", port.ErrInvalidGrant)
+	}
+
+	// 4. Highly optimized unified delegation pass out to our decoupled crypto port perimeter!
+	externalClaims, err := s.crypto.ParseAndVerifyExternalToken(ctx, subjectToken, activeProvider.Config.JwksURI, activeProvider.Issuer)
+	if err != nil {
+		return nil, fmt.Errorf("%s: cryptographic token signature verification failed: %w", port.ErrInvalidGrant, err)
+	}
+
+	// 5. Reference the pure domain values directly from our extracted claims data struct container
+	slog.Debug("ExchangeExternalToken: cryptographic signature verified successfully", "sub", externalClaims.Subject, "email", externalClaims.Email, "email_verified", externalClaims.EmailVerified)
+	if externalClaims.Subject == "" || externalClaims.Email == "" {
+		slog.Error("ExchangeExternalToken: external identity assertions missing mandatory subject or email mapping credentials")
+		return nil, fmt.Errorf("%s: external identity assertions missing mandatory credentials", port.ErrInvalidGrant)
+	}
+
+	// 6. Fetch client metadata profiles to enforce lifecycle security gates and gather whitelists [5.7]
+	app, profile, group, err := s.storage.GetApplicationByClientID(ctx, tenantID, clientID)
+	if err != nil {
+		slog.Error("ExchangeExternalToken: target client application unresolvable", "client_id", clientID, "err", err)
+		return nil, fmt.Errorf("oauth_service: target client application unresolvable: %w", err)
+	}
+
+	if app == nil || !app.IsEnabled || group == nil || !group.IsEnabled || profile == nil || !profile.IsEnabled {
+		slog.Error("ExchangeExternalToken: target application architecture context is deactivated", "client_id", clientID)
+		return nil, fmt.Errorf("%s: target application architecture context is deactivated", port.ErrInvalidGrant)
+	}
+
+	// 7. Enforce that the application group is strictly bound to this Identity Provider [5.7]
+	idpPermitted := false
+	slog.Debug("ExchangeExternalToken: verifying group allowed IDPs", "group_id", group.ID, "group_name", group.GroupName, "allowed_ids", group.AllowedIDPIDs, "provider_id", activeProvider.ID)
+	for _, allowedIDP := range group.AllowedIDPIDs {
+		if allowedIDP == activeProvider.ID {
+			idpPermitted = true
+			break
+		}
+	}
+	if !idpPermitted {
+		slog.Error("ExchangeExternalToken: identity provider is not authorized for use with this application client group", "group_allowed", group.AllowedIDPIDs, "provider_id", activeProvider.ID)
+		return nil, fmt.Errorf("%w: identity provider is not authorized for use with this application client group", port.ErrInvalidGrant)
+	}
+
+	// 8. Namespace Translation: Resolve partition tracking models to pass string aliases forward to tokens [5.7]
+	partition, err := s.storage.GetPartitionByID(ctx, tenantID, activeProvider.PartitionID)
+	if err != nil {
+		slog.Error("ExchangeExternalToken: failed to resolve partition tracking metadata", "partition_id", activeProvider.PartitionID, "err", err)
+		return nil, fmt.Errorf("oauth_service: failed to resolve partition tracking metadata: %w", err)
+	}
+
+	// 9. Search local records strictly within the matched provider's specific PartitionID [5.7]
+	userProfile, err := s.findUserProfile(ctx, tenantID, activeProvider, externalClaims.Subject, externalClaims.Email, externalClaims.EmailVerified)
+	if err != nil {
+		return nil, fmt.Errorf("%s: profile correlation or linkage registration rejected: %w", port.ErrInvalidGrant, err)
+	}
+
+	// 10. Increment the login counter on the coupled identity.
+	now := s.clock.Now()
+	err = s.storage.TrackUserLogin(ctx, tenantID, userProfile.PartitionID, userProfile.ID, activeProvider.ID, externalClaims.Subject, now)
+	if err != nil {
+		slog.Error("ExchangeExternalToken: failed to execute unified federated login tracking", "err", err)
+	}
+
+	// 11. Session to client tracking [Section 5.7]
+	// Generate fresh session lineage anchors for token exchange branches
+	sessionID := uuid.NewString()
+	// Dynamically register that this federated identity entrance binds the app to single sign-out rules
+	if err := s.storage.RecordClientSessionLink(ctx, tenantID, sessionID, clientID, now); err != nil {
+		return nil, fmt.Errorf("oauth_service: failed to log client session association during exchange: %w", err)
+	}
+
+	tenant, err := ensureTenantActive(ctx, s.storage, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("oauth_service: failed to resolve tenant boundaries: %w", err)
+	}
+
+	// 12. Calculate target scopes dynamically out of your group configurations
+	// instead of passing a hardcoded static string array.
+	targetScopes := group.DefaultScopes
+	if len(targetScopes) == 0 {
+		// Standard OIDC fallback boundary if no custom defaults are configured on the group
+		targetScopes = []string{"openid", "profile", "email"}
+	}
+
+	// Dynamic Tenant Intersection Pass: Ensure the final scopes list strictly respects
+	// the parent tenant predefined capability ceiling boundaries.
+	if len(tenant.Config.PredefinedScopes) > 0 {
+		var filteredScopes []string
+		for _, requestedScope := range targetScopes {
+			for _, predefinedScope := range tenant.Config.PredefinedScopes {
+				if requestedScope == predefinedScope {
+					filteredScopes = append(filteredScopes, requestedScope)
+					break
+				}
+			}
+		}
+		// If the intersection calculation filters down cleanly, promote the sandboxed array
+		if len(filteredScopes) > 0 {
+			targetScopes = filteredScopes
+		}
+	}
+
+	return s.mintTokensFromSession(ctx, tenant, mintTokensCommand{
+		PartitionAlias:        partition.AliasName,
+		ClientID:              clientID,
+		Subject:               userProfile.ID.String(),
+		SessionID:             sessionID,
+		Scopes:                targetScopes,
+		IdentityProviderID:    activeProvider.ID,
+		IdentityProviderAlias: activeProvider.Alias,
+		ACR:                   externalClaims.ACR,
+		AMR:                   externalClaims.AMR,
+		Confirmation:          nil,
+		ExistingTokenFamilyID: "",
+		OverrideAudiences:     group.AllowedAudiences,
+		Application:           app,
+		ApplicationProfile:    profile,
+		ApplicationGroup:      group,
+	})
+}
+
+// ExchangeClientCredentials executes machine-to-machine OAuth2 token issuance loops securely.
+func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.ExchangeClientCredentialsCommand) (*model.TokenSetResponse, error) {
+	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+	confirmation, err := s.confirmationFromProof(ctx, tenant, cmd.DPoPProof)
+	if err != nil {
+		return nil, err
+	}
+
+	// 1. Fetch client metadata context structures from storage to verify the grant capability ceiling
+	profile := cmd.ApplicationProfile
+	group := cmd.ApplicationGroup
+	if profile == nil || group == nil {
+		_, pr, gr, err := s.storage.GetApplicationByClientID(ctx, cmd.TenantID, cmd.ClientID)
+		if err != nil {
+			return nil, fmt.Errorf("oauth_service: client credentials target client unresolvable: %w", err)
+		}
+		profile = pr
+		group = gr
+	}
+
+	// 2. Enforce that client credentials grant is explicitly whitelisted for this application profile
+	grantAllowed := false
+	for _, gt := range profile.GrantTypes {
+		if gt == model.GrantTypeClientCredentials {
+			grantAllowed = true
+			break
+		}
+	}
+	if !grantAllowed {
+		return nil, fmt.Errorf("%w: client_credentials grant type not allowed for this client profile", port.ErrInvalidGrant)
+	}
+
+	// 4. Calculate target backend scopes configured on the group
+	targetScopes := group.DefaultScopes
+
+	// Dynamic Tenant Intersection Pass for M2M tokens.
+	// Prevents accidental or malicious scope inflation outside of permitted tenant boundaries.
+	if len(tenant.Config.PredefinedScopes) > 0 {
+		var filteredScopes []string
+		for _, requestedScope := range targetScopes {
+			for _, predefinedScope := range tenant.Config.PredefinedScopes {
+				if requestedScope == predefinedScope {
+					filteredScopes = append(filteredScopes, requestedScope)
+					break
+				}
+			}
+		}
+		if len(filteredScopes) > 0 {
+			targetScopes = filteredScopes
+		} else {
+			// Security Fallback: If no configured scopes intersect with the tenant whitelist,
+			// strip scopes entirely to prevent unauthorized system resource access.
+			targetScopes = []string{}
+		}
+	}
+
+	// 5. DELEGATE: Mint native machine tokens with completely zeroed out/nil IdP parameters and empty PartitionAlias.
+	// This forces the minting routine to omit the 'pid' claim while providing the authoritative 'tid' claim.
+	return s.mintTokensFromSession(ctx, tenant, mintTokensCommand{
+		PartitionAlias:        "", // No human actor involved
+		ClientID:              cmd.ClientID,
+		Subject:               cmd.ClientID,     // For machine tokens, the subject is the ClientID itself (RFC 6749)
+		SessionID:             uuid.NewString(), // Allocate a fresh tracking anchor for the backend lineage
+		Scopes:                targetScopes,     // Securely tracking the tenant-filtered scopes list
+		IdentityProviderID:    uuid.Nil,         // No IDP involved
+		IdentityProviderAlias: "",
+		ACR:                   "",  // ACR does not apply for M2M tokens
+		AMR:                   nil, // AMR does not apply for M2M tokens
+		Confirmation:          confirmation,
+		ExistingTokenFamilyID: "",
+		OverrideAudiences:     group.AllowedAudiences, // Inherit microservice resource audience footprints statelessly
+		IsMachineToMachine:    true,                   // Suppresses generation of Refresh and ID Tokens completely
+	})
+}

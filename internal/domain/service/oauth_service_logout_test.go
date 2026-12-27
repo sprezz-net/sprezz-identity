@@ -367,3 +367,309 @@ func TestLogoutConfirmation_WithNoSessionThereIsNothingToAskAbout(t *testing.T) 
 	assert.False(t, res.ConfirmationRequired, "nobody is signed in: the browser is only sent on, as before")
 	assert.Equal(t, shopURI, res.PostLogoutRedirectURI)
 }
+
+func TestOAuthService_ProcessLogoutRequest_UnwhitelistedRedirectFallback(t *testing.T) {
+	ctrl := minimock.NewController(t)
+
+	storage := portmock.NewStorageMock(ctrl)
+	adminStorage := portmock.NewAdminStorageMock(ctrl)
+	crypto := portmock.NewCryptoMock(ctrl)
+	ssoUseCase := portmock.NewSSOSessionUseCaseMock(ctrl)
+	now := time.Now()
+	clock := portmock.NewMockClock(now)
+
+	// Initialize standard internal dependency validation layer
+	idpService := NewIdentityProviderService(storage, adminStorage, crypto, clock, nil)
+	validator := NewOAuthValidatorService(idpService)
+
+	svc := NewOAuthService(storage, nil, nil, nil, clock, ssoUseCase, validator)
+
+	tenantUUID := uuid.New()
+	tenant := &model.Tenant{
+		ID:     tenantUUID,
+		Domain: "my-tenant.com",
+		Scheme: "https",
+		Config: model.TenantConfig{
+			RedirectWhitelist:  []string{"https://my-tenant.com/admin"},
+			DefaultRedirectURI: "https://my-tenant.com/admin",
+		},
+		IsActive: true,
+	}
+
+	// 1. SETUP EXPLICIT MOCK EXPECTATIONS
+	storage.ResolveTenantByUUIDMock.Expect(minimock.AnyContext, tenantUUID).Return(tenant, nil)
+
+	// Mock the destructive database session revocation step cleanly
+	active := testSession(tenantUUID, 33)
+	ssoUseCase.RevokeSessionMock.Expect(minimock.AnyContext, tenantUUID, active.ID).Return(nil)
+
+	// Mock the front-channel application lookup loop to return zero bound clients
+	storage.GetApplicationsLogoutContextBySessionMock.Expect(minimock.AnyContext, tenantUUID, active.ID.String()).Return([]model.Application{}, nil)
+
+	// Mock dynamic single sign-out cookie clearance parameters
+	ssoUseCase.BuildSessionCookieMock.Expect(minimock.AnyContext, port.CookieIntentCommand{
+		TenantID:       tenantUUID,
+		PartitionID:    33,
+		LifecycleStage: "clear",
+		RequestHost:    "my-tenant.com",
+	}).Return(&port.CookieIntentResponse{
+		CookieName:  "spz_session_default",
+		CookieValue: "",
+		MaxAge:      -1,
+	}, nil)
+
+	// 2. Build malicious payload parameters context
+	cmd := port.LogoutRequestCommand{
+		TenantID:              tenantUUID,
+		ActiveSession:         active,
+		Confirmed:             true,                                  // the End-User said yes: this test is about the redirect and the fan-out
+		PostLogoutRedirectURI: "https://malicious-attacker-site.com", // Dangerous unwhitelisted destination!
+		RequestHost:           "my-tenant.com",
+	}
+
+	// 3. Execute execution across the driving service core
+	res, err := svc.ProcessLogoutRequest(context.Background(), cmd)
+	if err != nil {
+		t.Fatalf("unexpected error during logout processing: %v", err)
+	}
+
+	// 4. VERIFY SECURITY BOUNDARIES:
+	// The service must catch the unwhitelisted destination and fallback cleanly to the login wall path.
+	expectedFallback := tenant.Config.DefaultRedirectURI
+	if res.PostLogoutRedirectURI != expectedFallback {
+		t.Errorf("SECURITY FAULT: expected fallback redirect destination path '%s', but system leaked to: '%s'", expectedFallback, res.PostLogoutRedirectURI)
+	}
+}
+
+func TestOAuthService_ProcessLogoutRequest_JITFrontChannelValidation_DropsMaliciousURI(t *testing.T) {
+	ctrl := minimock.NewController(t)
+
+	storage := portmock.NewStorageMock(ctrl)
+	adminStorage := portmock.NewAdminStorageMock(ctrl)
+	crypto := portmock.NewCryptoMock(ctrl)
+	ssoUseCase := portmock.NewSSOSessionUseCaseMock(ctrl)
+	now := time.Now()
+	clock := portmock.NewMockClock(now)
+
+	idpService := NewIdentityProviderService(storage, adminStorage, crypto, clock, nil)
+	validator := NewOAuthValidatorService(idpService)
+
+	svc := NewOAuthService(storage, nil, nil, nil, clock, ssoUseCase, validator)
+
+	tenantUUID := uuid.New()
+	tenant := &model.Tenant{
+		ID:     tenantUUID,
+		Domain: "my-tenant.com",
+		Scheme: "https",
+		Config: model.TenantConfig{
+			// The tenant whitelist ONLY permits internal domain callbacks
+			RedirectWhitelist:  []string{"https://my-tenant.com"},
+			DefaultRedirectURI: "https://my-tenant.com",
+		},
+		IsActive: true,
+	}
+
+	// Mock an application session link where an attacker has injected a malicious iframe hook
+	activeApps := []model.Application{
+		{
+			ID:                    uuid.New(),
+			ClientID:              "compromised-client",
+			IsEnabled:             true,
+			FrontChannelLogoutURI: "https://malicious-attacker-site.com", // Dangerous unwhitelisted destination!
+		},
+	}
+
+	storage.ResolveTenantByUUIDMock.Expect(minimock.AnyContext, tenantUUID).Return(tenant, nil)
+	active := testSession(tenantUUID, 33)
+	ssoUseCase.RevokeSessionMock.Expect(minimock.AnyContext, tenantUUID, active.ID).Return(nil)
+	storage.GetApplicationsLogoutContextBySessionMock.Expect(minimock.AnyContext, tenantUUID, active.ID.String()).Return(activeApps, nil)
+
+	ssoUseCase.BuildSessionCookieMock.Set(func(ctx context.Context, cmd port.CookieIntentCommand) (*port.CookieIntentResponse, error) {
+		return &port.CookieIntentResponse{CookieName: "spz_session_default", MaxAge: -1}, nil
+	})
+
+	cmd := port.LogoutRequestCommand{
+		TenantID:              tenantUUID,
+		ActiveSession:         active,
+		Confirmed:             true, // the End-User said yes: this test is about the redirect and the fan-out
+		PostLogoutRedirectURI: "https://my-tenant.com",
+		RequestHost:           "my-tenant.com",
+	}
+
+	res, err := svc.ProcessLogoutRequest(context.Background(), cmd)
+	if err != nil {
+		t.Fatalf("unexpected logout processing failure: %v", err)
+	}
+
+	// VERIFY FRONT-CHANNEL SECURITY BOUNDARY:
+	// The malicious unwhitelisted URI must be caught and completely stripped from the front-channel output slice.
+	if len(res.FrontChannelLogoutURIs) != 0 {
+		t.Errorf("SECURITY FAULT: Expected 0 front-channel iframe URIs due to JIT whitelist validation failure, but system leaked: %v", res.FrontChannelLogoutURIs)
+	}
+}
+
+func TestOAuthService_ProcessLogoutRequest_JITBackChannelValidation_DropsMaliciousURI(t *testing.T) {
+	ctrl := minimock.NewController(t)
+
+	storage := portmock.NewStorageMock(ctrl)
+	adminStorage := portmock.NewAdminStorageMock(ctrl)
+	crypto := portmock.NewCryptoMock(ctrl)
+	ssoUseCase := portmock.NewSSOSessionUseCaseMock(ctrl)
+	now := time.Now()
+	clock := portmock.NewMockClock(now)
+
+	idpService := NewIdentityProviderService(storage, adminStorage, crypto, clock, nil)
+	validator := NewOAuthValidatorService(idpService)
+
+	svc := NewOAuthService(storage, crypto, nil, nil, clock, ssoUseCase, validator)
+
+	tenantUUID := uuid.New()
+	tenant := &model.Tenant{
+		ID:     tenantUUID,
+		Domain: "my-tenant.com",
+		Scheme: "https",
+		Config: model.TenantConfig{
+			RedirectWhitelist:  []string{"https://my-tenant.com"},
+			DefaultRedirectURI: "https://my-tenant.com",
+		},
+		IsActive: true,
+	}
+
+	// Mock an application link carrying a malicious backchannel destination hook
+	activeApps := []model.Application{
+		{
+			ID:                   uuid.New(),
+			ClientID:             "compromised-client",
+			IsEnabled:            true,
+			BackChannelLogoutURI: "https://malicious-attacker-site.com", // Dangerous unwhitelisted destination!
+			SigningAlgorithm:     model.AlgRS256,
+		},
+	}
+
+	storage.ResolveTenantByUUIDMock.Expect(minimock.AnyContext, tenantUUID).Return(tenant, nil)
+	active := testSession(tenantUUID, 33)
+	ssoUseCase.RevokeSessionMock.Expect(minimock.AnyContext, tenantUUID, active.ID).Return(nil)
+	storage.GetApplicationsLogoutContextBySessionMock.Expect(minimock.AnyContext, tenantUUID, active.ID.String()).Return(activeApps, nil)
+
+	ssoUseCase.BuildSessionCookieMock.Set(func(ctx context.Context, cmd port.CookieIntentCommand) (*port.CookieIntentResponse, error) {
+		return &port.CookieIntentResponse{CookieName: "spz_session_default", MaxAge: -1}, nil
+	})
+
+	// CRITICAL MINIMOCK ASSERTION GATE:
+	// Because validation happens early inside ProcessLogoutRequest, the engine must drop the operation
+	// before calling the signer. Thus, SignLogoutToken must NEVER be invoked for an untrusted URI.
+	// Minimock assertion explicitly enforcing that SignLogoutToken
+	// must NEVER be invoked for an untrusted, unwhitelisted destination.
+	crypto.SignLogoutTokenMock.Set(func(ctx context.Context, claims model.LogoutTokenClaims, alg model.SignatureAlgorithm) (string, error) {
+		t.Fatalf("SECURITY FAULT: System attempted to cryptographically sign an OIDC logout token for an un-whitelisted endpoint!")
+		return "", nil
+	})
+	crypto.SignLogoutTokenMock.Optional()
+
+	cmd := port.LogoutRequestCommand{
+		TenantID:              tenantUUID,
+		ActiveSession:         active,
+		Confirmed:             true, // the End-User said yes: this test is about the redirect and the fan-out
+		PostLogoutRedirectURI: "https://my-tenant.com",
+		RequestHost:           "my-tenant.com",
+	}
+
+	_, err := svc.ProcessLogoutRequest(context.Background(), cmd)
+	if err != nil {
+		t.Fatalf("unexpected logout processing failure: %v", err)
+	}
+}
+
+// logoutFixture is the end-session endpoint of a tenant whose console signed in through it.
+type logoutFixture struct {
+	svc      *OAuthService
+	storage  *portmock.StorageMock
+	sso      *portmock.SSOSessionUseCaseMock
+	crypto   *portmock.CryptoMock
+	tenantID uuid.UUID
+}
+
+func newLogoutFixture(t *testing.T) *logoutFixture {
+	t.Helper()
+	ctrl := minimock.NewController(t)
+	storage := portmock.NewStorageMock(ctrl)
+	sso := portmock.NewSSOSessionUseCaseMock(ctrl)
+	crypto := portmock.NewCryptoMock(ctrl)
+	clock := portmock.NewMockClock(time.Now())
+	idpService := NewIdentityProviderService(storage, portmock.NewAdminStorageMock(ctrl), crypto, clock, nil)
+	f := &logoutFixture{
+		svc:      NewOAuthService(storage, crypto, nil, nil, clock, sso, NewOAuthValidatorService(idpService)),
+		storage:  storage,
+		sso:      sso,
+		crypto:   crypto,
+		tenantID: uuid.New(),
+	}
+	storage.ResolveTenantByUUIDMock.Return(&model.Tenant{
+		ID: f.tenantID, Domain: "idp.example.com", Scheme: "https", IsActive: true,
+		Config: model.TenantConfig{RedirectWhitelist: []string{"https://console.example.com/admin"}, DefaultRedirectURI: "https://idp.example.com"},
+	}, nil)
+	storage.GetApplicationsLogoutContextBySessionMock.Optional().Return([]model.Application{}, nil)
+	sso.BuildSessionCookieMock.Optional().Return(&port.CookieIntentResponse{CookieName: "spz_session_default", MaxAge: -1}, nil)
+	return f
+}
+
+// The end-session endpoint is called by a browser that carries the ID token the console was given, long after it was
+// issued. The session to end is the one named by the token's sid, whatever cookie the request carries.
+func TestOAuthService_ProcessLogoutRequest_AnExpiredIDTokenHintEndsTheSessionItNames(t *testing.T) {
+	f := newLogoutFixture(t)
+	f.registerClient("console", "https://console.example.com/admin")
+	sessionID := uuid.New()
+	f.crypto.VerifyLogoutHintMock.Expect("expired-but-genuine").Return(map[string]any{"sid": sessionID.String(), "sub": uuid.NewString(), "aud": "console"}, nil)
+	f.sso.RevokeSessionMock.Expect(minimock.AnyContext, f.tenantID, sessionID).Return(nil)
+
+	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
+		TenantID: f.tenantID, IDTokenHint: "expired-but-genuine", PostLogoutRedirectURI: "https://console.example.com/admin", Confirmed: true,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://console.example.com/admin", res.PostLogoutRedirectURI, "the browser goes back to the console")
+}
+
+func TestOAuthService_ProcessLogoutRequest_AForgedHintEndsNothing(t *testing.T) {
+	f := newLogoutFixture(t) // strict sso mock: no session may be revoked
+	f.crypto.VerifyLogoutHintMock.Return(nil, errors.New("signature invalid"))
+
+	_, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
+		TenantID: f.tenantID, IDTokenHint: "forged", PostLogoutRedirectURI: "https://console.example.com/admin",
+	})
+
+	require.NoError(t, err, "signing out of nothing is not an error, the browser is just sent on")
+}
+
+func TestOAuthService_ProcessLogoutRequest_AHintWithoutASessionIDEndsNothing(t *testing.T) {
+	f := newLogoutFixture(t)
+	f.crypto.VerifyLogoutHintMock.Return(map[string]any{"sub": uuid.NewString()}, nil)
+
+	_, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{TenantID: f.tenantID, IDTokenHint: "no-sid"})
+
+	require.NoError(t, err)
+}
+
+func TestOAuthService_ProcessLogoutRequest_APostLogoutURIThatIsNotListedIsReplacedByTheDefault(t *testing.T) {
+	f := newLogoutFixture(t)
+	f.crypto.VerifyLogoutHintMock.Return(map[string]any{"sid": uuid.NewString(), "sub": uuid.NewString()}, nil)
+	f.sso.RevokeSessionMock.Return(nil)
+
+	res, err := f.svc.ProcessLogoutRequest(context.Background(), port.LogoutRequestCommand{
+		TenantID: f.tenantID, IDTokenHint: "hint", PostLogoutRedirectURI: "https://evil.example.org/phish", Confirmed: true,
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, "https://idp.example.com", res.PostLogoutRedirectURI, "an open redirect through the logout endpoint is refused")
+}
+
+// registerClient makes a client known to the tenant, in a group that registers the given post-logout URIs.
+func (f *logoutFixture) registerClient(clientID string, postLogoutURIs ...string) {
+	f.storage.GetApplicationByClientIDMock.Optional().Set(func(_ context.Context, _ uuid.UUID, id string) (*model.Application, *model.ApplicationProfile, *model.ApplicationGroup, error) {
+		if id != clientID {
+			return nil, nil, nil, port.ErrApplicationNotFound
+		}
+		return &model.Application{ClientID: id, IsEnabled: true}, &model.ApplicationProfile{IsEnabled: true},
+			&model.ApplicationGroup{IsEnabled: true, PostLogoutRedirectURIs: postLogoutURIs}, nil
+	})
+}
