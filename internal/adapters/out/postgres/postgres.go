@@ -1892,8 +1892,6 @@ func toDomainFederatedSession(row sqlcdb.FederatedSession, tenantUUID uuid.UUID)
 	}
 }
 
-/* OLD code */
-
 func scanTenantRow(row pgx.Row) (model.Tenant, error) {
 	var tenantUUID pgtype.UUID
 	var name string
@@ -2477,59 +2475,6 @@ func (s *PostgresStorage) SavePasswordCredential(ctx context.Context, credential
 		return fmt.Errorf("insert/update password credential: %w", err)
 	}
 	return nil
-}
-
-//nolint:unused
-func scanIdentityProviderRow(row pgx.Row, tenantID uuid.UUID) (model.IdentityProvider, error) {
-	var providerID pgtype.UUID
-	var idpType string
-	var enabled bool
-	var alias string
-	var configJSON []byte
-	var name string
-	var partitionID int64
-	var createdAt pgtype.Timestamptz
-	var updatedAt pgtype.Timestamptz
-
-	if err := row.Scan(&providerID, &idpType, &enabled, &alias, &configJSON, &name, &partitionID, &createdAt, &updatedAt); err != nil {
-		return model.IdentityProvider{}, fmt.Errorf("scan identity provider: %w", err)
-	}
-
-	providerUUID, err := pgUUIDToUUID(providerID)
-	if err != nil {
-		return model.IdentityProvider{}, fmt.Errorf("parse provider UUID: %w", err)
-	}
-
-	parsedCreatedAt, err := pgTimestamptzToTime(createdAt)
-	if err != nil {
-		return model.IdentityProvider{}, fmt.Errorf("parse created_at: %w", err)
-	}
-
-	parsedUpdatedAt, err := pgTimestamptzToTime(updatedAt)
-	if err != nil {
-		return model.IdentityProvider{}, fmt.Errorf("parse updated_at: %w", err)
-	}
-
-	providerCfg := model.IdentityProviderConfig{}
-	if len(configJSON) > 0 {
-		if err := json.Unmarshal(configJSON, &providerCfg); err != nil {
-			return model.IdentityProvider{}, fmt.Errorf("unmarshal provider config: %w", err)
-		}
-	}
-
-	return model.IdentityProvider{
-		ID:          providerUUID,
-		TenantID:    tenantID,
-		IDPType:     idpType,
-		Enabled:     enabled,
-		Alias:       alias,
-		Name:        name,
-		PartitionID: partitionID,
-		Issuer:      "", // TODO Placeholder for issuer, adjust as needed
-		Config:      providerCfg,
-		CreatedAt:   parsedCreatedAt,
-		UpdatedAt:   parsedUpdatedAt,
-	}, nil
 }
 
 // GetUserProfileByPreferredUsername queries user rows cleanly using the optimized single-index username track.
@@ -3544,53 +3489,6 @@ func (s *PostgresStorage) GetIdentityProviderUsage(ctx context.Context, tenantID
 		usage = append(usage, entry)
 	}
 	return usage, nil
-}
-
-//nolint:unused
-func scanUserProfileRow(row pgx.Row, tenantID uuid.UUID) (model.UserProfile, error) {
-	var id pgtype.UUID
-	var preferredUsername string
-	var name string
-	var firstName string // New mapping slot
-	var lastName string  // New mapping slot
-	var email string
-	var emailVerified bool
-	var partitionID int64
-	var createdAt, updatedAt pgtype.Timestamptz
-
-	// Added explicit columns to match structural mutations
-	if err := row.Scan(&id, &preferredUsername, &name, &firstName, &lastName, &email, &emailVerified, &partitionID, &createdAt, &updatedAt); err != nil {
-		return model.UserProfile{}, err
-	}
-
-	parsedID, err := pgUUIDToUUID(id)
-	if err != nil {
-		return model.UserProfile{}, err
-	}
-
-	parsedCreatedAt, err := pgTimestamptzToTime(createdAt)
-	if err != nil {
-		return model.UserProfile{}, err
-	}
-
-	parsedUpdatedAt, err := pgTimestamptzToTime(updatedAt)
-	if err != nil {
-		return model.UserProfile{}, err
-	}
-
-	return model.UserProfile{
-		ID:                parsedID,
-		TenantID:          tenantID,
-		PreferredUsername: preferredUsername,
-		Name:              name,
-		FirstName:         firstName,
-		LastName:          lastName,
-		Email:             email,
-		EmailVerified:     emailVerified,
-		PartitionID:       partitionID,
-		CreatedAt:         parsedCreatedAt,
-		UpdatedAt:         parsedUpdatedAt,
-	}, nil
 }
 
 // GetUserProfilesByTenant extracts profiles matching a specified partition context arranged in alphabetical sorting sequence.

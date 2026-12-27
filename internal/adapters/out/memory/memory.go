@@ -1128,8 +1128,6 @@ func (s *Storage) DeleteApplication(ctx context.Context, tenantUUID uuid.UUID, c
 	return nil
 }
 
-/* OLD code */
-
 func (s *Storage) GetAndConsumeOutboundHandshake(ctx context.Context, tenantID uuid.UUID, incomingState string, sessionIDs []uuid.UUID) (*model.OutboundHandshakeSession, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
