@@ -141,66 +141,6 @@ func (q *Queries) GetUserIdentityByIdentifier(ctx context.Context, arg GetUserId
 	return i, err
 }
 
-const getUserIdentityByProfileIDAndProviderID = `-- name: GetUserIdentityByProfileIDAndProviderID :one
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = $1::uuid
-    LIMIT 1
-)
-SELECT
-    i.id,
-    i.user_profile_id,
-    i.identity_provider_id,
-    i.external_identity_id,
-    i.login_count,
-    i.last_login_at,
-    i.coupled_at
-FROM user_identities i, tenant
-WHERE i.tenant_id = tenant.id
-  AND i.partition_id = $2::bigint
-  AND i.user_profile_id = $3::uuid
-  AND i.identity_provider_id = $4::uuid
-LIMIT 1
-`
-
-type GetUserIdentityByProfileIDAndProviderIDParams struct {
-	TenantUuid         pgtype.UUID `json:"tenant_uuid"`
-	PartitionID        int64       `json:"partition_id"`
-	UserProfileID      pgtype.UUID `json:"user_profile_id"`
-	IdentityProviderID pgtype.UUID `json:"identity_provider_id"`
-}
-
-type GetUserIdentityByProfileIDAndProviderIDRow struct {
-	ID                 pgtype.UUID        `json:"id"`
-	UserProfileID      pgtype.UUID        `json:"user_profile_id"`
-	IdentityProviderID pgtype.UUID        `json:"identity_provider_id"`
-	ExternalIdentityID string             `json:"external_identity_id"`
-	LoginCount         int32              `json:"login_count"`
-	LastLoginAt        pgtype.Timestamptz `json:"last_login_at"`
-	CoupledAt          pgtype.Timestamptz `json:"coupled_at"`
-}
-
-func (q *Queries) GetUserIdentityByProfileIDAndProviderID(ctx context.Context, arg GetUserIdentityByProfileIDAndProviderIDParams) (GetUserIdentityByProfileIDAndProviderIDRow, error) {
-	row := q.db.QueryRow(ctx, getUserIdentityByProfileIDAndProviderID,
-		arg.TenantUuid,
-		arg.PartitionID,
-		arg.UserProfileID,
-		arg.IdentityProviderID,
-	)
-	var i GetUserIdentityByProfileIDAndProviderIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.UserProfileID,
-		&i.IdentityProviderID,
-		&i.ExternalIdentityID,
-		&i.LoginCount,
-		&i.LastLoginAt,
-		&i.CoupledAt,
-	)
-	return i, err
-}
-
 const getUserIdentityByProviderAndExternalID = `-- name: GetUserIdentityByProviderAndExternalID :one
 WITH tenant AS (
     SELECT id

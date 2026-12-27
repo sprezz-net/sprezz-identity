@@ -195,19 +195,6 @@ func (s *Storage) ResetPasswordCounters(ctx context.Context, tenantID uuid.UUID,
 	return nil
 }
 
-func (s *Storage) GetIdentityByProfileAndProvider(ctx context.Context, userProfileID uuid.UUID, providerID uuid.UUID) (*model.UserIdentity, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	key := fmt.Sprintf("%s|%s", userProfileID.String(), providerID.String())
-	identity, ok := s.identities[key]
-	if !ok {
-		return nil, fmt.Errorf("identity for user %s provider %s: %w", userProfileID, providerID, port.ErrIdentityNotFound)
-	}
-	clone := *identity
-	return &clone, nil
-}
-
 func (s *Storage) GetUserIdentitiesByProfileID(ctx context.Context, tenantUUID uuid.UUID, partitionID int64, profileID uuid.UUID) ([]model.UserIdentity, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

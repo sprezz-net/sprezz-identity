@@ -55,28 +55,6 @@ INNER JOIN tenant t ON t.id = i.tenant_id
 WHERE i.partition_id = @partition_id::bigint
   AND i.user_profile_id = @user_profile_id::uuid;
 
--- name: GetUserIdentityByProfileIDAndProviderID :one
-WITH tenant AS (
-    SELECT id
-    FROM tenants
-    WHERE tenant_uuid = @tenant_uuid::uuid
-    LIMIT 1
-)
-SELECT
-    i.id,
-    i.user_profile_id,
-    i.identity_provider_id,
-    i.external_identity_id,
-    i.login_count,
-    i.last_login_at,
-    i.coupled_at
-FROM user_identities i, tenant
-WHERE i.tenant_id = tenant.id
-  AND i.partition_id = @partition_id::bigint
-  AND i.user_profile_id = @user_profile_id::uuid
-  AND i.identity_provider_id = @identity_provider_id::uuid
-LIMIT 1;
-
 -- name: GetUserIdentityByProviderAndExternalID :one
 WITH tenant AS (
     SELECT id

@@ -356,29 +356,6 @@ func (s *PostgresStorage) GetUserIdentitiesByProfileID(ctx context.Context, tena
 	return domainIdentities, nil
 }
 
-func (s *PostgresStorage) GetIdentityByProfileAndProvider(ctx context.Context, userProfileID uuid.UUID, providerID uuid.UUID) (*model.UserIdentity, error) {
-	row, err := s.queries.GetUserIdentityByProfileIDAndProviderID(ctx, sqlcdb.GetUserIdentityByProfileIDAndProviderIDParams{
-		UserProfileID:      toPGUUID(userProfileID),
-		IdentityProviderID: toPGUUID(providerID),
-	})
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("identity not found: %w", port.ErrIdentityNotFound)
-		}
-		return nil, fmt.Errorf("get identity: %w", err)
-	}
-
-	return &model.UserIdentity{
-		ID:                 uuid.UUID(row.ID.Bytes),
-		UserProfileID:      userProfileID,
-		IdentityProviderID: providerID,
-		ExternalIdentityID: row.ExternalIdentityID,
-		LoginCount:         int(row.LoginCount),
-		LastLoginAt:        pgTimestamptzToTimePtr(row.LastLoginAt),
-		CoupledAt:          row.CoupledAt.Time,
-	}, nil
-}
-
 // GetUserIdentityByProviderAndExternalID handles lookup routing requests for incoming federated validation assertions.
 func (s *PostgresStorage) GetUserIdentityByProviderAndExternalID(ctx context.Context, tenantID uuid.UUID, partitionID int64, providerID uuid.UUID, externalID string) (*model.UserIdentity, error) {
 	row, err := s.queries.GetUserIdentityByProviderAndExternalID(ctx, sqlcdb.GetUserIdentityByProviderAndExternalIDParams{

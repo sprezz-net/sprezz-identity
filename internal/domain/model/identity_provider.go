@@ -122,11 +122,6 @@ func (p *PasswordCredential) IsBlocked(now time.Time) bool {
 	return now.Before(*p.BlockedUntil)
 }
 
-type LoginResult struct {
-	UserProfile *UserProfile
-	Identity    *UserIdentity
-}
-
 func (c IdentityProviderConfig) MarshalJSON() ([]byte, error) {
 	type Alias IdentityProviderConfig
 	return json.Marshal(&struct {

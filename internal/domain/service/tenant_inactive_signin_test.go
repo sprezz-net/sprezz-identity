@@ -26,10 +26,6 @@ func inactiveSignInCases() []inactiveCase {
 			_, err := e.idp.VerifyPassword(ctx, e.tenantID, uuid.New(), "p")
 			return err
 		}},
-		{"username and password sign-in", func(ctx context.Context, e *inactiveEnv) error {
-			_, err := e.idp.AuthenticateUsernamePassword(ctx, e.tenantID, inactivePartition, "u", "p")
-			return err
-		}},
 		{"password change by provider service", func(ctx context.Context, e *inactiveEnv) error {
 			return e.idp.ChangePassword(ctx, e.tenantID, uuid.New(), "old", "new")
 		}},
