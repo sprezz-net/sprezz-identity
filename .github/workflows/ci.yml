@@ -95,6 +95,12 @@ jobs:
             exit 1
           fi
 
+      # The tests ran once already, under the race detector, which is what make all checks. This run measures what they reach:
+      # every package's tests against all of the code, Postgres included (the URL is set for the whole job), and fails under
+      # COVERAGE_MIN in the Makefile. The floor is a ratchet: it goes up when the coverage does, and not down to let a change through.
+      - name: Coverage is at least the floor
+        run: make cover-check
+
   image:
     name: Build the image
     runs-on: ubuntu-latest
