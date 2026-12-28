@@ -24,7 +24,6 @@ type Storage interface {
 	GetAndConsumeAuthSession(ctx context.Context, tenantID uuid.UUID, code string) (*model.AuthorizationCodeSession, error)
 	ResolveTenantByDomain(ctx context.Context, domain string) (*model.Tenant, error)
 	ResolveTenantByUUID(ctx context.Context, tenantID uuid.UUID) (*model.Tenant, error)
-	GetIdentityProviderByType(ctx context.Context, tenantID uuid.UUID, idpType string) (*model.IdentityProvider, error)
 
 	GetEnabledIdentityProviders(ctx context.Context, tenantID uuid.UUID) ([]model.IdentityProvider, error)
 	GetIdentityProviders(ctx context.Context, tenantID uuid.UUID) ([]model.IdentityProvider, error)

@@ -28,6 +28,7 @@ type userWorld struct {
 func newUserWorld(t *testing.T) userWorld {
 	t.Helper()
 	w := userWorld{s: NewStorage("production"), tenant: uuid.New(), otherTenant: uuid.New(), local: uuid.New(), sso: uuid.New()}
+	require.NoError(t, w.s.CreateTenant(context.Background(), model.Tenant{ID: w.tenant, Domain: w.tenant.String() + ".example.com", IsActive: true}))
 	part, err := w.s.CreatePartition(context.Background(), w.tenant, "Main", "main")
 	require.NoError(t, err)
 	w.partition, w.alias = part.ID, part.AliasName

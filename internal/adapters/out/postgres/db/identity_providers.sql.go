@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createIdentityProvider = `-- name: CreateIdentityProvider :exec
+const createIdentityProvider = `-- name: CreateIdentityProvider :execrows
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -64,9 +64,10 @@ type CreateIdentityProviderParams struct {
 	IsSystem    bool        `json:"is_system"`
 }
 
-// CreateIdentityProvider inserts a new identity provider or updates an existing one on conflict.
-func (q *Queries) CreateIdentityProvider(ctx context.Context, arg CreateIdentityProviderParams) error {
-	_, err := q.db.Exec(ctx, createIdentityProvider,
+// CreateIdentityProvider inserts a new identity provider or updates an existing one on conflict. It reports the rows it
+// wrote: none when the tenant does not exist.
+func (q *Queries) CreateIdentityProvider(ctx context.Context, arg CreateIdentityProviderParams) (int64, error) {
+	result, err := q.db.Exec(ctx, createIdentityProvider,
 		arg.TenantUuid,
 		arg.ID,
 		arg.IdpType,
@@ -78,7 +79,10 @@ func (q *Queries) CreateIdentityProvider(ctx context.Context, arg CreateIdentity
 		arg.Issuer,
 		arg.IsSystem,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const getEnabledIdentityProviders = `-- name: GetEnabledIdentityProviders :many
@@ -379,7 +383,7 @@ SELECT
     updated_at
 FROM identity_providers
 WHERE tenant_id = (SELECT id FROM tenant)
-ORDER BY created_at DESC
+ORDER BY created_at DESC, alias_name ASC
 `
 
 type GetIdentityProvidersRow struct {
@@ -455,6 +459,7 @@ FROM identity_providers ip
 INNER JOIN tenant t ON t.id = ip.tenant_id
 WHERE ip.partition_id = $2::bigint
   AND ip.idp_type = $3::varchar
+ORDER BY ip.alias_name ASC
 `
 
 type GetIdentityProvidersByTypeAndPartitionParams struct {
@@ -536,6 +541,7 @@ SELECT
 FROM identity_providers
 WHERE tenant_id = (SELECT id FROM tenant)
   AND id = ANY($2::uuid[])
+ORDER BY alias_name ASC
 `
 
 type GetIdentityProvidersByUUIDsParams struct {
@@ -611,6 +617,7 @@ SELECT
                 'enabled', idp.enabled,
                 'partition_id', idp.partition_id
             )
+            ORDER BY idp.alias_name
         ) FILTER (WHERE idp.id IS NOT NULL),
         '[]'::json
     )::json AS providers_json

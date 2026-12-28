@@ -3,9 +3,7 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
-	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -44,119 +42,6 @@ func (s *IdentityProviderService) GetIdentityProviders(ctx context.Context, tena
 
 func (s *IdentityProviderService) GetPartitionsWithProviders(ctx context.Context, tenantID uuid.UUID) ([]model.PartitionWithProviders, error) {
 	return s.storage.GetPartitionsWithProviders(ctx, tenantID)
-}
-
-func (s *IdentityProviderService) resolveUserPartitionProvider(ctx context.Context, tenantID uuid.UUID, profile *model.UserProfile) (*model.IdentityProvider, error) {
-	providers, err := s.storage.GetIdentityProviders(ctx, tenantID)
-	if err != nil {
-		return nil, fmt.Errorf("get identity providers: %w", err)
-	}
-	for _, p := range providers {
-		if p.IDPType == model.UsernamePasswordIDPType && p.PartitionID == profile.PartitionID {
-			return &p, nil
-		}
-	}
-	return nil, errors.New("username-password provider not found for user partition")
-}
-
-func (s *IdentityProviderService) VerifyPassword(ctx context.Context, tenantID uuid.UUID, userID uuid.UUID, password string) (bool, error) {
-	if _, err := ensureTenantActive(ctx, s.storage, tenantID); err != nil {
-		return false, err
-	}
-
-	profile, err := s.storage.GetUserProfileByID(ctx, tenantID, 0, userID)
-	if err != nil {
-		return false, fmt.Errorf("get user profile: %w", err)
-	}
-
-	// Incorporate user profile level blocked override
-	allowed, loginErr := profile.IsLoginAllowed()
-	if !allowed || loginErr != nil {
-		return false, loginErr
-	}
-
-	provider, err := s.resolveUserPartitionProvider(ctx, tenantID, profile)
-	if err != nil {
-		return false, err
-	}
-
-	now := s.clock.Now()
-	passwordCred, err := s.storage.GetPasswordCredentialByProfileID(ctx, tenantID, provider.PartitionID, userID, provider.ID)
-	if err != nil {
-		return false, fmt.Errorf("get password credential: %w", err)
-	}
-
-	// Check if blocked
-	if passwordCred.IsBlocked(now) {
-		return false, nil
-	}
-
-	// Option 2 (Fixed Window): reset if block has elapsed
-	if passwordCred.BlockedUntil != nil && now.After(*passwordCred.BlockedUntil) {
-		_ = s.storage.ResetPasswordCounters(ctx, tenantID, provider.PartitionID, userID, provider.ID)
-		passwordCred.FailedVerificationCount = 0
-		passwordCred.BlockedUntil = nil
-	}
-
-	correct, err := s.crypto.CompareCredential(passwordCred.Argon2Hash, password)
-	if err != nil {
-		// Including port.ErrBusy: no verdict was reached, so no failed attempt is recorded.
-		return false, fmt.Errorf("crypto: verification exception: %w", err)
-	}
-
-	// Update lockout counters on password record
-	if correct {
-		if passwordCred.FailedVerificationCount > 0 {
-			_ = s.storage.ResetPasswordCounters(ctx, tenantID, provider.PartitionID, userID, provider.ID)
-		}
-	} else {
-		nextFailedCount := passwordCred.FailedVerificationCount + 1
-		var blockedUntil *time.Time
-		if nextFailedCount >= provider.Config.MaxFailedVerificationCount {
-			cooldownDuration := time.Duration(provider.Config.PasswordBlockedTime) * time.Second
-			exp := now.Add(cooldownDuration)
-			blockedUntil = &exp
-		}
-		_ = s.storage.UpdatePasswordLockoutState(ctx, tenantID, provider.PartitionID, userID, provider.ID, nextFailedCount, &now, blockedUntil)
-	}
-
-	return correct, nil
-}
-
-func (s *IdentityProviderService) ChangePassword(ctx context.Context, tenantID uuid.UUID, userID uuid.UUID, currentPassword string, newPassword string) error {
-	if _, err := ensureTenantActive(ctx, s.storage, tenantID); err != nil {
-		return err
-	}
-
-	provider, err := s.storage.GetIdentityProviderByType(ctx, tenantID, model.UsernamePasswordIDPType)
-	if err != nil {
-		return fmt.Errorf("username-password provider not found: %w", err)
-	}
-
-	valid, err := s.VerifyPassword(ctx, tenantID, userID, currentPassword)
-	if err != nil {
-		return err
-	}
-	if !valid {
-		return errors.New("invalid username or password")
-	}
-
-	passwordRecord, err := s.storage.GetPasswordCredentialByProfileID(ctx, tenantID, provider.PartitionID, userID, provider.ID)
-	if err != nil {
-		return fmt.Errorf("lookup password credential: %w", err)
-	}
-
-	newHash, err := s.crypto.HashCredential(newPassword)
-	if err != nil {
-		return fmt.Errorf("failed to hash new password: %w", err)
-	}
-
-	passwordRecord.Argon2Hash = newHash
-	if err := s.storage.SavePasswordCredential(ctx, *passwordRecord); err != nil {
-		return fmt.Errorf("failed to save password credential: %w", err)
-	}
-
-	return nil
 }
 
 func (s *IdentityProviderService) DiscoverOIDC(ctx context.Context, endpoint string) (*model.OIDCDiscoveryMetadata, error) {

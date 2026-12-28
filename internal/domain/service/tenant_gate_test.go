@@ -188,13 +188,6 @@ func inactiveSignInCases() []inactiveCase {
 			_, err := e.local.GetInteractionSession(ctx, e.tenantID, uuid.NewString())
 			return err
 		}},
-		{"password check", func(ctx context.Context, e *inactiveEnv) error {
-			_, err := e.idp.VerifyPassword(ctx, e.tenantID, uuid.New(), "p")
-			return err
-		}},
-		{"password change by provider service", func(ctx context.Context, e *inactiveEnv) error {
-			return e.idp.ChangePassword(ctx, e.tenantID, uuid.New(), "old", "new")
-		}},
 		{"self-service registration", func(ctx context.Context, e *inactiveEnv) error {
 			_, err := e.reg.RegisterUser(ctx, port.RegisterUserCommand{TenantID: e.tenantID, ProviderID: uuid.New()})
 			return err

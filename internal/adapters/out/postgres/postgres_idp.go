@@ -22,7 +22,7 @@ func (s *PostgresStorage) CreateIdentityProvider(ctx context.Context, tenantID u
 		return fmt.Errorf("marshal provider config: %w", err)
 	}
 
-	err = s.queries.CreateIdentityProvider(ctx, sqlcdb.CreateIdentityProviderParams{
+	rows, err := s.queries.CreateIdentityProvider(ctx, sqlcdb.CreateIdentityProviderParams{
 		ID:          toPGUUID(provider.ID),
 		IdpType:     provider.IDPType,
 		Enabled:     provider.Enabled,
@@ -40,7 +40,14 @@ func (s *PostgresStorage) CreateIdentityProvider(ctx context.Context, tenantID u
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "uq_identity_providers_tenant_alias" {
 			return fmt.Errorf("create identity provider: %w", port.ErrAliasAlreadyExists)
 		}
+		// A partition of another tenant is refused by the composite key (migration 00041).
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return fmt.Errorf("create identity provider: %w", port.ErrPartitionNotFound)
+		}
 		return fmt.Errorf("create identity provider: %w", err)
+	}
+	if rows == 0 {
+		return fmt.Errorf("create identity provider: %w", port.ErrTenantNotFound)
 	}
 	return nil
 }
@@ -421,18 +428,4 @@ func (s *PostgresStorage) GetIdentityProviderUsage(ctx context.Context, tenantID
 		usage = append(usage, entry)
 	}
 	return usage, nil
-}
-
-// GetIdentityProviderByType resolves an identity provider by its type under a tenant.
-func (s *PostgresStorage) GetIdentityProviderByType(ctx context.Context, tenantID uuid.UUID, idpType string) (*model.IdentityProvider, error) {
-	providers, err := s.GetIdentityProviders(ctx, tenantID)
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range providers {
-		if p.IDPType == idpType {
-			return &p, nil
-		}
-	}
-	return nil, fmt.Errorf("identity provider type %s not found: %w", idpType, port.ErrIdentityProviderNotFound)
 }

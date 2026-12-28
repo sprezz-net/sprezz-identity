@@ -21,7 +21,7 @@ SELECT
     updated_at
 FROM identity_providers
 WHERE tenant_id = (SELECT id FROM tenant)
-ORDER BY created_at DESC;
+ORDER BY created_at DESC, alias_name ASC;
 
 -- name: GetIdentityProvidersByUUIDs :many
 -- GetIdentityProvidersByUUIDs executes a high-performance slice filter matching explicit allowed IDP primary keys.
@@ -46,7 +46,8 @@ SELECT
     updated_at
 FROM identity_providers
 WHERE tenant_id = (SELECT id FROM tenant)
-  AND id = ANY(@idp_uuids::uuid[]);
+  AND id = ANY(@idp_uuids::uuid[])
+ORDER BY alias_name ASC;
 
 -- name: GetPartitionsWithProviders :many
 WITH tenant AS (
@@ -67,6 +68,7 @@ SELECT
                 'enabled', idp.enabled,
                 'partition_id', idp.partition_id
             )
+            ORDER BY idp.alias_name
         ) FILTER (WHERE idp.id IS NOT NULL),
         '[]'::json
     )::json AS providers_json
@@ -101,7 +103,8 @@ SELECT
 FROM identity_providers ip
 INNER JOIN tenant t ON t.id = ip.tenant_id
 WHERE ip.partition_id = @partition_id::bigint
-  AND ip.idp_type = @idp_type::varchar;
+  AND ip.idp_type = @idp_type::varchar
+ORDER BY ip.alias_name ASC;
 
 -- name: GetIdentityProviderByAlias :one
 -- GetIdentityProviderByAlias pulls a singular active trust configuration path matching a text identifier string.
@@ -181,8 +184,9 @@ WHERE tenant_id = (SELECT id FROM tenant)
   AND enabled = TRUE
 ORDER BY alias_name ASC;
 
--- name: CreateIdentityProvider :exec
--- CreateIdentityProvider inserts a new identity provider or updates an existing one on conflict.
+-- name: CreateIdentityProvider :execrows
+-- CreateIdentityProvider inserts a new identity provider or updates an existing one on conflict. It reports the rows it
+-- wrote: none when the tenant does not exist.
 WITH tenant AS (
     SELECT id
     FROM tenants

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"testing"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -174,6 +175,234 @@ func TestIntegration_GetIdentityProviderByAlias(t *testing.T) {
 	assert.Equal(t, other.ssoIDP, other2.ID, "each tenant resolves its own provider")
 }
 
+// The providers of a tenant are what the sign-in pages offer and what a group allows. memory_idp_alias_test.go asks the same
+// of the memory adapter, which stands in for this one in the service tests.
+
+// idpWorld is two tenants, the first with a second partition, so that nothing can cross over unseen.
+type idpWorld struct {
+	s      *PostgresStorage
+	a, b   seededTenant
+	partA2 int64
+}
+
+func newIdpWorld(t *testing.T) idpWorld {
+	t.Helper()
+	s := newIntegrationStorage(t)
+	w := idpWorld{s: s, a: seedTenant(t, s, "a.idp.example.com", false), b: seedTenant(t, s, "b.idp.example.com", false)}
+	second, err := s.CreatePartition(context.Background(), w.a.id, "Second", "second")
+	require.NoError(t, err)
+	w.partA2 = second.ID
+	return w
+}
+
+func (w idpWorld) provider(tn seededTenant, alias, idpType string, partition int64) model.IdentityProvider {
+	return model.IdentityProvider{ID: uuid.New(), TenantID: tn.id, Alias: alias, Name: alias, IDPType: idpType, PartitionID: partition, Enabled: true}
+}
+
+func (w idpWorld) save(t *testing.T, tn seededTenant, p model.IdentityProvider) model.IdentityProvider {
+	t.Helper()
+	require.NoError(t, w.s.CreateIdentityProvider(context.Background(), tn.id, p))
+	return p
+}
+
+func idpAliases(providers []model.IdentityProvider) []string {
+	out := make([]string, 0, len(providers))
+	for _, p := range providers {
+		out = append(out, p.Alias)
+	}
+	return out
+}
+
+func TestIntegration_AProviderKeepsEveryFieldAndASaveOfTheSameKeyIsAnUpdate(t *testing.T) {
+	w := newIdpWorld(t)
+	ctx := context.Background()
+	in := w.provider(w.a, "corp2", model.OpenIDConnectIDPType, w.a.partition)
+	in.Name, in.Issuer, in.IsSystem = "Corporate", "https://issuer.example", false
+	in.Config = model.IdentityProviderConfig{ClientID: "c1", DiscoveryEndpoint: "https://issuer.example/.well-known/openid-configuration", Scopes: []string{"openid", "email"}, PkceEnabled: true, AAL: 2}
+	w.save(t, w.a, in)
+
+	got, err := w.s.GetIdentityProviderByUUID(ctx, w.a.id, in.ID)
+	require.NoError(t, err)
+	assert.Equal(t, in.Name, got.Name)
+	assert.Equal(t, in.Issuer, got.Issuer, "the issuer is stored as given")
+	assert.Equal(t, w.a.id, got.TenantID)
+	assert.Equal(t, in.Config.ClientID, got.Config.ClientID)
+	assert.Equal(t, in.Config.DiscoveryEndpoint, got.Config.DiscoveryEndpoint)
+	assert.Equal(t, in.Config.Scopes, got.Config.Scopes)
+	assert.True(t, got.Config.PkceEnabled)
+	assert.Equal(t, 2, got.Config.AAL)
+	assert.False(t, got.CreatedAt.IsZero())
+
+	t.Run("a new id for the same key updates the old row and keeps its id and creation time", func(t *testing.T) {
+		stamp := got.UpdatedAt
+		time.Sleep(1100 * time.Millisecond)
+		replacement := w.provider(w.a, "corp2", model.OpenIDConnectIDPType, w.a.partition)
+		replacement.Name, replacement.Enabled = "Second", false
+		w.save(t, w.a, replacement)
+
+		byAlias, err := w.s.GetIdentityProviderByAlias(ctx, w.a.id, "corp2")
+		require.NoError(t, err)
+		assert.Equal(t, in.ID, byAlias.ID, "the old id stays")
+		assert.Equal(t, "Second", byAlias.Name)
+		assert.False(t, byAlias.Enabled)
+		assert.True(t, byAlias.CreatedAt.Equal(got.CreatedAt))
+		assert.True(t, byAlias.UpdatedAt.After(stamp), "the update is dated")
+	})
+
+	t.Run("an id that is taken is refused, whatever the alias", func(t *testing.T) {
+		clash := w.provider(w.a, "another-alias", model.OpenIDConnectIDPType, w.a.partition)
+		clash.ID = in.ID
+		require.Error(t, w.s.CreateIdentityProvider(ctx, w.a.id, clash))
+	})
+
+	t.Run("the system flag is a one-way ratchet", func(t *testing.T) {
+		flagged := w.provider(w.a, "corp2", model.OpenIDConnectIDPType, w.a.partition)
+		flagged.IsSystem = true
+		w.save(t, w.a, flagged)
+		w.save(t, w.a, w.provider(w.a, "corp2", model.OpenIDConnectIDPType, w.a.partition))
+		after, _ := w.s.GetIdentityProviderByAlias(ctx, w.a.id, "corp2")
+		assert.True(t, after.IsSystem)
+	})
+}
+
+// A provider belongs to a tenant that exists and to a partition of that tenant. The key that said so used to be only
+// partition_id -> partitions(id), so a provider of one tenant could be put in the partition of another and then showed up in
+// that tenant's sign-in choices (migration 00041).
+func TestIntegration_ATenantThatDoesNotExistOrAPartitionOfAnotherTenantIsRefused(t *testing.T) {
+	w := newIdpWorld(t)
+	ctx := context.Background()
+	ghost := uuid.New()
+
+	require.ErrorIs(t, w.s.CreateIdentityProvider(ctx, ghost, w.provider(w.a, "g", model.OpenIDConnectIDPType, w.a.partition)), port.ErrTenantNotFound,
+		"a tenant that does not exist is an error, not a silent no-op")
+	require.ErrorIs(t, w.s.CreateIdentityProvider(ctx, w.a.id, w.provider(w.a, "p", model.OpenIDConnectIDPType, 999_999)), port.ErrPartitionNotFound, "a partition that does not exist")
+	require.ErrorIs(t, w.s.CreateIdentityProvider(ctx, w.a.id, w.provider(w.a, "cross", model.OpenIDConnectIDPType, w.b.partition)), port.ErrPartitionNotFound, "the partition of another tenant")
+
+	pw, err := w.s.GetPartitionsWithProviders(ctx, w.b.id)
+	require.NoError(t, err)
+	for _, p := range pw {
+		assert.Equal(t, []string{"corp", "username-password"}, idpAliases(p.Providers), "B's partition offers only B's own providers")
+	}
+}
+
+// What a caller is handed is ordered and scoped to its tenant.
+func TestIntegration_ProviderListsAreScopedToTheTenantAndOrderedByAlias(t *testing.T) {
+	w := newIdpWorld(t)
+	ctx := context.Background()
+	for _, a := range []string{"zz", "aa", "mm"} {
+		w.save(t, w.a, w.provider(w.a, a, model.OpenIDConnectIDPType, w.a.partition))
+	}
+	off := w.provider(w.a, "off", model.OpenIDConnectIDPType, w.a.partition)
+	off.Enabled = false
+	w.save(t, w.a, off)
+	local2 := w.save(t, w.a, w.provider(w.a, "local2", model.UsernamePasswordIDPType, w.partA2))
+	w.save(t, w.b, w.provider(w.b, "aa", model.OpenIDConnectIDPType, w.b.partition))
+
+	enabled, err := w.s.GetEnabledIdentityProviders(ctx, w.a.id)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aa", "corp", "local2", "mm", "username-password", "zz"}, idpAliases(enabled), "only the enabled ones, by alias")
+
+	all, err := w.s.GetIdentityProviders(ctx, w.a.id)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"aa", "corp", "local2", "mm", "off", "username-password", "zz"}, idpAliases(all))
+	for i := 1; i < len(all); i++ {
+		assert.False(t, all[i].CreatedAt.After(all[i-1].CreatedAt), "newest first")
+	}
+
+	none, err := w.s.GetEnabledIdentityProviders(ctx, uuid.New())
+	require.NoError(t, err, "a tenant that does not exist has no providers")
+	assert.Empty(t, none)
+
+	byType, err := w.s.GetIdentityProvidersByTypeAndPartition(ctx, w.a.id, w.a.partition, model.OpenIDConnectIDPType)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"aa", "corp", "mm", "off", "zz"}, idpAliases(byType), "one type in one partition, enabled or not, by alias")
+	wildcard, err := w.s.GetIdentityProvidersByTypeAndPartition(ctx, w.a.id, 0, model.OpenIDConnectIDPType)
+	require.NoError(t, err)
+	assert.Empty(t, wildcard, "partition 0 is not a wildcard: there is no such partition")
+
+	byIDs, err := w.s.GetIdentityProvidersByUUIDs(ctx, w.a.id, []uuid.UUID{local2.ID, uuid.New(), w.a.localIDP})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"local2", "username-password"}, idpAliases(byIDs), "an id that is not a provider of the tenant is left out, the rest by alias")
+	nothing, err := w.s.GetIdentityProvidersByUUIDs(ctx, w.a.id, nil)
+	require.NoError(t, err)
+	assert.Empty(t, nothing)
+
+	_, err = w.s.GetIdentityProviderByUUID(ctx, w.b.id, local2.ID)
+	require.ErrorIs(t, err, port.ErrIdentityProviderNotFound, "the provider of another tenant is not found")
+}
+
+func TestIntegration_PartitionsListTheirEnabledProvidersAsASummary(t *testing.T) {
+	w := newIdpWorld(t)
+	ctx := context.Background()
+	full := w.provider(w.a, "aa-oidc", model.OpenIDConnectIDPType, w.a.partition)
+	full.Name, full.Config = "Corporate", model.IdentityProviderConfig{ClientID: "secret-client"}
+	w.save(t, w.a, full)
+	off := w.provider(w.a, "off", model.OpenIDConnectIDPType, w.a.partition)
+	off.Enabled = false
+	w.save(t, w.a, off)
+
+	pw, err := w.s.GetPartitionsWithProviders(ctx, w.a.id)
+
+	require.NoError(t, err)
+	require.Len(t, pw, 2)
+	assert.Equal(t, "default", pw[0].PartitionName, "by name")
+	assert.Equal(t, "second", pw[1].PartitionName)
+	assert.Empty(t, pw[1].Providers, "a partition without providers is listed with none")
+	assert.Equal(t, []string{"aa-oidc", "corp", "username-password"}, idpAliases(pw[0].Providers), "the disabled provider is not offered")
+	summary := pw[0].Providers[0]
+	assert.Equal(t, full.ID, summary.ID)
+	assert.Equal(t, model.OpenIDConnectIDPType, summary.IDPType)
+	assert.Empty(t, summary.Name, "only the summary: the name and the configuration are not part of it")
+	assert.Empty(t, summary.Config.ClientID)
+}
+
+// A provider with a configuration that cannot be read is reported by the reads that name it, and left out of a list rather
+// than hiding every other provider of the tenant.
+func TestIntegration_AProviderWithAnUnreadableConfigurationIsReportedWhereItIsNamed(t *testing.T) {
+	w := newIdpWorld(t)
+	ctx := context.Background()
+	_, err := w.s.pool.Exec(ctx, `UPDATE identity_providers SET config = '{"ial":"x"}'::jsonb WHERE id = $1`, w.a.ssoIDP)
+	require.NoError(t, err)
+
+	_, err = w.s.GetIdentityProviderByUUID(ctx, w.a.id, w.a.ssoIDP)
+	assert.Error(t, err, "by id")
+	_, err = w.s.GetIdentityProviderByAlias(ctx, w.a.id, "corp")
+	assert.Error(t, err, "by alias")
+	all, err := w.s.GetIdentityProviders(ctx, w.a.id)
+	require.NoError(t, err)
+	assert.Len(t, all, 2, "a list still has every provider")
+	byType, err := w.s.GetIdentityProvidersByTypeAndPartition(ctx, w.a.id, w.a.partition, model.OpenIDConnectIDPType)
+	require.NoError(t, err)
+	assert.Empty(t, byType, "a lookup that feeds the sign-in leaves the provider out")
+}
+
+func TestIntegration_ProviderUsageReportsUsersGroupsAndTheLastSignInOfEveryProvider(t *testing.T) {
+	w := newIdpWorld(t)
+	ctx := context.Background()
+	group := testGroupRow(w.a.id, "staff", false, w.a.ssoIDP)
+	require.NoError(t, w.s.CreateApplicationGroup(ctx, w.a.id, group))
+	user := model.UserProfile{ID: uuid.New(), TenantID: w.a.id, PartitionID: w.a.partition, PreferredUsername: "u", Email: "u@example.com", LifecycleState: model.LifecycleActivated}
+	require.NoError(t, w.s.SaveUserProfile(ctx, w.a.id, w.a.partition, user))
+	last := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
+	require.NoError(t, w.s.UpsertUserIdentity(ctx, w.a.id, w.a.partition, model.UserIdentity{ID: uuid.New(), UserProfileID: user.ID, IdentityProviderID: w.a.localIDP, ExternalIdentityID: "x", LastLoginAt: &last, CoupledAt: time.Now()}))
+
+	usage, err := w.s.GetIdentityProviderUsage(ctx, w.a.id)
+
+	require.NoError(t, err)
+	byID := map[uuid.UUID]model.IdentityProviderUsage{}
+	for _, u := range usage {
+		byID[u.ProviderID] = u
+	}
+	require.Len(t, byID, 2, "every provider of the tenant, used or not")
+	assert.Equal(t, 1, byID[w.a.localIDP].LinkedUsers)
+	require.NotNil(t, byID[w.a.localIDP].LastLoginAt)
+	assert.True(t, last.Equal(*byID[w.a.localIDP].LastLoginAt))
+	assert.Equal(t, []string{"staff"}, byID[w.a.ssoIDP].GroupNames)
+	assert.Equal(t, []uuid.UUID{group.ID}, byID[w.a.ssoIDP].GroupIDs)
+	assert.NotNil(t, byID[w.a.localIDP].GroupNames, "a list, never nil")
+	assert.Nil(t, byID[w.a.ssoIDP].LastLoginAt)
+}
+
 // Migration 00033 refuses to run on data that already breaks the rule, and says which tenant and alias.
 func TestIntegration_Migration00033RefusesExistingDuplicateAliases(t *testing.T) {
 	url := integrationURL(t)
@@ -227,6 +456,63 @@ func TestIntegration_Migration00033AppliesToCleanDataAndRollsBack(t *testing.T) 
 	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 32))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE c.conname = 'uq_identity_providers_tenant_alias' AND n.nspname = current_schema()`).Scan(&constraints))
 	assert.Equal(t, 0, constraints, "the rollback removes the tenant-wide key")
+}
+
+// Migration 00041 makes the partition of a provider a partition of the provider's own tenant. It refuses to run on a
+// provider that is in a partition of another tenant, and says which one; on clean data it keeps every provider and closes
+// the hole, and the rollback restores the single-column key.
+func TestIntegration_Migration00041KeepsAProviderInThePartitionOfItsOwnTenant(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 40))
+
+	for _, domain := range []string{"one.example.com", "two.example.com"} {
+		_, err := pool.Exec(ctx, `INSERT INTO tenants (name, domain_name) VALUES ($1, $1)`, domain)
+		require.NoError(t, err)
+		_, err = pool.Exec(ctx, `INSERT INTO partitions (tenant_id, name, alias_name) SELECT id, 'P', 'p' FROM tenants WHERE domain_name = $1`, domain)
+		require.NoError(t, err)
+	}
+	insertProvider := func(tenantDomain, partitionOfDomain, alias string) error {
+		_, err := pool.Exec(ctx, `
+			INSERT INTO identity_providers (tenant_id, idp_type, alias_name, name, partition_id, config, enabled)
+			SELECT t.id, 'oidc', $3, $3, p.id, '{}'::jsonb, TRUE
+			FROM tenants t, partitions p JOIN tenants pt ON pt.id = p.tenant_id
+			WHERE t.domain_name = $1 AND pt.domain_name = $2`, tenantDomain, partitionOfDomain, alias)
+		return err
+	}
+	require.NoError(t, insertProvider("one.example.com", "one.example.com", "fine"))
+	require.NoError(t, insertProvider("one.example.com", "two.example.com", "stray"), "before 00041 the database allows it")
+
+	err := goose.UpToContext(ctx, db, "migrations", 41)
+	require.Error(t, err, "existing data that breaks the rule stops the migration")
+	assert.Contains(t, err.Error(), "stray")
+	assert.Contains(t, err.Error(), "one.example.com")
+	assert.Contains(t, err.Error(), "move or delete it")
+
+	_, err = pool.Exec(ctx, `DELETE FROM identity_providers WHERE alias_name = 'stray'`)
+	require.NoError(t, err)
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 41))
+
+	var kept int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM identity_providers`).Scan(&kept))
+	assert.Equal(t, 1, kept, "the provider that was fine is still there")
+	assert.Error(t, insertProvider("one.example.com", "two.example.com", "stray-again"), "after: the partition of another tenant is refused")
+	assert.NoError(t, insertProvider("two.example.com", "two.example.com", "own"), "and a partition of its own tenant is accepted")
+
+	_, err = pool.Exec(ctx, `DELETE FROM partitions WHERE tenant_id = (SELECT id FROM tenants WHERE domain_name = 'two.example.com')`)
+	require.NoError(t, err)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM identity_providers`).Scan(&kept))
+	assert.Equal(t, 1, kept, "deleting a partition still deletes the providers in it")
+
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", 40))
+	var keys int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE c.conname = 'fk_identity_providers_partition' AND n.nspname = current_schema()`).Scan(&keys))
+	assert.Equal(t, 1, keys, "the rollback restores the single-column key")
 }
 
 // Migration 00034 turns single logout on for the admin-sso providers that existed before the setting did, and

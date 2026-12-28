@@ -24,13 +24,16 @@ func TestSession_AnAuthorizationCodeIsUsedOnceAndOnlyByItsTenant(t *testing.T) {
 	s := NewStorage("production")
 	ctx := context.Background()
 	tenant, other, provider := uuid.New(), uuid.New(), uuid.New()
-	require.NoError(t, s.CreateIdentityProvider(ctx, tenant, model.IdentityProvider{ID: provider, TenantID: tenant, IDPType: model.OpenIDConnectIDPType, Alias: "corp", Enabled: true, PartitionID: 1}))
+	require.NoError(t, s.CreateTenant(ctx, model.Tenant{ID: tenant, Domain: "codes.example.com", IsActive: true}))
+	partitions, err := s.GetPartitions(ctx, tenant)
+	require.NoError(t, err)
+	require.NoError(t, s.CreateIdentityProvider(ctx, tenant, model.IdentityProvider{ID: provider, TenantID: tenant, IDPType: model.OpenIDConnectIDPType, Alias: "corp", Enabled: true, PartitionID: partitions[0].ID}))
 	save := func(code string) {
 		require.NoError(t, s.SaveAuthSession(ctx, model.AuthorizationCodeSession{Code: code, TenantID: tenant, ClientID: "shop", Subject: "alice", IdentityProviderID: provider}))
 	}
 	save("code-1")
 
-	_, err := s.GetAndConsumeAuthSession(ctx, other, "code-1")
+	_, err = s.GetAndConsumeAuthSession(ctx, other, "code-1")
 	assert.ErrorIs(t, err, port.ErrSessionNotFound, "another tenant cannot use the code")
 	got, err := s.GetAndConsumeAuthSession(ctx, tenant, "code-1")
 	require.NoError(t, err, "and the failed attempt of the other tenant did not spend it")
