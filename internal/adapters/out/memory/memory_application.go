@@ -259,6 +259,7 @@ func (s *Storage) UpdateApplication(ctx context.Context, tenantUUID uuid.UUID, c
 
 	target.ApplicationName = app.ApplicationName
 	target.IsEnabled = app.IsEnabled
+	target.ClientSecretHash = app.ClientSecretHash
 	target.ProfileID = app.ProfileID
 	target.GroupID = app.GroupID
 	target.UpdatedAt = time.Now().UTC() // Simulates database trigger bump

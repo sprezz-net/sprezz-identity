@@ -461,12 +461,13 @@ func (s *PostgresStorage) UpdateApplicationProfile(ctx context.Context, tenantUU
 func (s *PostgresStorage) UpdateApplication(ctx context.Context, tenantUUID uuid.UUID, clientID string, app model.Application) error {
 	// Execute your compiled named-parameter update block safely
 	rows, err := s.queries.UpdateApplication(ctx, sqlcdb.UpdateApplicationParams{
-		TenantUuid:      toPGUUID(tenantUUID), // Enforces structural tenant isolation walls
-		ApplicationName: app.ApplicationName,
-		IsEnabled:       app.IsEnabled,
-		ProfileID:       toPGUUID(app.ProfileID),
-		GroupID:         toPGUUID(app.GroupID),
-		ClientID:        clientID,
+		TenantUuid:       toPGUUID(tenantUUID), // Enforces structural tenant isolation walls
+		ApplicationName:  app.ApplicationName,
+		IsEnabled:        app.IsEnabled,
+		ClientSecretHash: app.ClientSecretHash,
+		ProfileID:        toPGUUID(app.ProfileID),
+		GroupID:          toPGUUID(app.GroupID),
+		ClientID:         clientID,
 	})
 	if err != nil {
 		return fmt.Errorf("storage: failed to update application metadata layout: %w", mapConstraintViolation(err))

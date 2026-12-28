@@ -99,7 +99,8 @@ FROM tenant
 RETURNING id;
 
 -- name: UpdateApplication :execrows
--- UpdateApplication modifies top-level client structural profile definitions.
+-- UpdateApplication modifies top-level client structural profile definitions. The secret hash is written too: this is
+-- how a secret is rotated, so a caller that does not rotate it passes back the hash it read.
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -110,6 +111,7 @@ UPDATE applications a
 SET
     application_name = @application_name,
     is_enabled = @is_enabled,
+    client_secret_hash = @client_secret_hash,
     profile_id = @profile_id::uuid,
     group_id = @group_id::uuid
 FROM tenant

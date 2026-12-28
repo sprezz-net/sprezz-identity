@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestApplicationService_CreateProfile_PublicEnforcement(t *testing.T) {
@@ -210,4 +212,345 @@ func TestApplicationService_UpdateProfile_AConfidentialClientCanSwitchItOnAndOff
 		assert.NoError(t, err)
 		assert.Equal(t, want, saved.RequirePKCE)
 	}
+}
+
+// What the service does when the storage or the hashing fails: every failure is reported, wrapped so that the cause can
+// still be told, and nothing after it is attempted.
+
+var errBoom = errors.New("boom")
+
+type failingApps struct {
+	svc      *service.ApplicationService
+	storage  *portmock.StorageMock
+	admin    *portmock.AdminStorageMock
+	crypto   *portmock.CryptoMock
+	tenantID uuid.UUID
+}
+
+func newFailingApps(t *testing.T) *failingApps {
+	t.Helper()
+	storage, admin, crypto := portmock.NewStorageMock(t), portmock.NewAdminStorageMock(t), portmock.NewCryptoMock(t)
+	return &failingApps{
+		svc:     service.NewApplicationService(storage, admin, portmock.NewMockClock(time.Now()), crypto),
+		storage: storage, admin: admin, crypto: crypto, tenantID: uuid.New(),
+	}
+}
+
+// confidentialApp makes the storage find a confidential application that is not a system one.
+func (f *failingApps) confidentialApp() {
+	f.storage.GetApplicationByClientIDMock.Optional().Return(
+		&model.Application{ClientID: "c"}, &model.ApplicationProfile{TokenEndpointAuthMethod: model.AuthMethodClientSecretPost}, &model.ApplicationGroup{}, nil)
+}
+
+// inTransactionWith runs the transaction body on the given storage, which is what decides if it is an admin storage.
+func (f *failingApps) inTransactionWith(tx port.Storage) {
+	f.storage.InTransactionMock.Optional().Set(func(_ context.Context, fn func(port.Storage) error) error { return fn(tx) })
+}
+
+func (f *failingApps) txOfAdmin() port.Storage {
+	return struct {
+		port.Storage
+		port.AdminStorage
+	}{f.storage, f.admin}
+}
+
+func TestApplicationService_Dashboard_ListsStaticAndDynamicApplicationsWithProfilesAndGroups(t *testing.T) {
+	f := newFailingApps(t)
+	static := []model.ApplicationSummary{{ClientID: "s1"}}
+	dynamic := []model.ApplicationSummary{{ClientID: "d1", IsDynamic: true}}
+	profiles := []model.ApplicationProfile{{ProfileName: "p"}}
+	groups := []model.ApplicationGroup{{GroupName: "g"}}
+	f.admin.GetStaticApplicationsSummaryMock.Return(static, nil)
+	f.admin.GetDynamicApplicationsSummaryMock.Return(dynamic, nil)
+	f.admin.GetApplicationProfilesMock.Return(profiles, nil)
+	f.admin.GetApplicationGroupsMock.Return(groups, nil)
+
+	all, gotProfiles, gotGroups, err := f.svc.GetApplicationDashboard(context.Background(), f.tenantID)
+
+	require.NoError(t, err)
+	assert.Equal(t, []model.ApplicationSummary{{ClientID: "s1"}, {ClientID: "d1", IsDynamic: true}}, all, "static first, then dynamic")
+	assert.Equal(t, profiles, gotProfiles)
+	assert.Equal(t, groups, gotGroups)
+	assert.Len(t, static, 1, "the list of the storage is not appended to")
+}
+
+func TestApplicationService_Dashboard_ReportsWhichReadFailed(t *testing.T) {
+	stages := []struct {
+		name    string
+		fail    func(*failingApps)
+		message string
+	}{
+		{"static", func(f *failingApps) { f.admin.GetStaticApplicationsSummaryMock.Return(nil, errBoom) }, "static applications"},
+		{"dynamic", func(f *failingApps) {
+			f.admin.GetStaticApplicationsSummaryMock.Return(nil, nil)
+			f.admin.GetDynamicApplicationsSummaryMock.Return(nil, errBoom)
+		}, "dynamic applications"},
+		{"profiles", func(f *failingApps) {
+			f.admin.GetStaticApplicationsSummaryMock.Return(nil, nil)
+			f.admin.GetDynamicApplicationsSummaryMock.Return(nil, nil)
+			f.admin.GetApplicationProfilesMock.Return(nil, errBoom)
+		}, "application profiles"},
+		{"groups", func(f *failingApps) {
+			f.admin.GetStaticApplicationsSummaryMock.Return(nil, nil)
+			f.admin.GetDynamicApplicationsSummaryMock.Return(nil, nil)
+			f.admin.GetApplicationProfilesMock.Return(nil, nil)
+			f.admin.GetApplicationGroupsMock.Return(nil, errBoom)
+		}, "application groups"},
+	}
+	for _, tc := range stages {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFailingApps(t)
+			tc.fail(f)
+
+			_, _, _, err := f.svc.GetApplicationDashboard(context.Background(), f.tenantID)
+
+			assert.ErrorIs(t, err, errBoom)
+			assert.ErrorContains(t, err, tc.message)
+		})
+	}
+}
+
+func TestApplicationService_TheReadsPassThroughWhatTheStorageSaysAndFails(t *testing.T) {
+	f := newFailingApps(t)
+	profile, group := &model.ApplicationProfile{ProfileName: "p"}, &model.ApplicationGroup{GroupName: "g"}
+	id := uuid.New()
+	f.admin.GetApplicationProfilesMock.Return([]model.ApplicationProfile{*profile}, nil)
+	f.admin.GetApplicationProfileByIDMock.Return(profile, nil)
+	f.admin.GetApplicationGroupsMock.Return([]model.ApplicationGroup{*group}, nil)
+	f.admin.GetApplicationGroupByIDMock.Return(group, nil)
+	f.storage.GetApplicationByClientIDMock.Return(&model.Application{ClientID: "c"}, profile, group, nil)
+
+	profiles, err := f.svc.GetProfiles(context.Background(), f.tenantID)
+	require.NoError(t, err)
+	gotProfile, err := f.svc.GetProfile(context.Background(), f.tenantID, id)
+	require.NoError(t, err)
+	groups, err := f.svc.GetGroups(context.Background(), f.tenantID)
+	require.NoError(t, err)
+	gotGroup, err := f.svc.GetGroup(context.Background(), f.tenantID, id)
+	require.NoError(t, err)
+	details, err := f.svc.GetApplication(context.Background(), f.tenantID, "c")
+	require.NoError(t, err)
+
+	assert.Equal(t, "p", profiles[0].ProfileName)
+	assert.Same(t, profile, gotProfile)
+	assert.Equal(t, "g", groups[0].GroupName)
+	assert.Same(t, group, gotGroup)
+	assert.Same(t, profile, details.ApplicationProfile)
+	assert.Same(t, group, details.ApplicationGroup)
+	assert.Equal(t, "c", details.Application.ClientID)
+}
+
+func TestApplicationService_TheReadsReportAFailureOfTheStorage(t *testing.T) {
+	f := newFailingApps(t)
+	f.admin.GetApplicationProfilesMock.Return(nil, errBoom)
+	f.admin.GetApplicationProfileByIDMock.Return(nil, errBoom)
+	f.admin.GetApplicationGroupsMock.Return(nil, errBoom)
+	f.admin.GetApplicationGroupByIDMock.Return(nil, errBoom)
+	f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
+
+	_, e1 := f.svc.GetProfiles(context.Background(), f.tenantID)
+	_, e2 := f.svc.GetProfile(context.Background(), f.tenantID, uuid.New())
+	_, e3 := f.svc.GetGroups(context.Background(), f.tenantID)
+	_, e4 := f.svc.GetGroup(context.Background(), f.tenantID, uuid.New())
+	_, e5 := f.svc.GetApplicationDetails(context.Background(), f.tenantID, "c")
+
+	for i, err := range []error{e1, e2, e3, e4, e5} {
+		assert.ErrorIs(t, err, errBoom, "read %d", i+1)
+	}
+}
+
+func TestApplicationService_CreateApplication_ReportsEachStepThatFails(t *testing.T) {
+	confidential := &model.ApplicationProfile{TokenEndpointAuthMethod: model.AuthMethodClientSecretPost}
+	cmd := func(f *failingApps) port.CreateApplicationCommand {
+		return port.CreateApplicationCommand{TenantID: f.tenantID, ClientID: "c", OnDelivery: func(string) error { return nil }}
+	}
+	cases := []struct {
+		name    string
+		arrange func(*failingApps)
+		message string
+	}{
+		{"profile lookup", func(f *failingApps) { f.admin.GetApplicationProfileByIDMock.Return(nil, errBoom) }, "resolving application profile"},
+		{"hashing", func(f *failingApps) {
+			f.admin.GetApplicationProfileByIDMock.Return(confidential, nil)
+			f.crypto.HashCredentialMock.Return("", errBoom)
+		}, "hash secure client secret"},
+		{"saving", func(f *failingApps) {
+			f.admin.GetApplicationProfileByIDMock.Return(confidential, nil)
+			f.crypto.HashCredentialMock.Return("h", nil)
+			f.inTransactionWith(f.txOfAdmin())
+			f.admin.CreateApplicationMock.Return(errBoom)
+		}, "persisting application metadata"},
+		{"a transaction without the admin storage", func(f *failingApps) {
+			f.admin.GetApplicationProfileByIDMock.Return(confidential, nil)
+			f.crypto.HashCredentialMock.Return("h", nil)
+			f.inTransactionWith(f.storage)
+		}, "type assertion failure"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFailingApps(t)
+			tc.arrange(f)
+
+			app, err := f.svc.CreateApplication(context.Background(), cmd(f))
+
+			assert.ErrorContains(t, err, tc.message)
+			assert.Nil(t, app)
+		})
+	}
+}
+
+func TestApplicationService_TheChangesToAnApplicationReportEachStepThatFails(t *testing.T) {
+	bg := context.Background()
+
+	t.Run("update: lookup", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
+		assert.ErrorContains(t, f.svc.UpdateApplication(bg, port.UpdateApplicationCommand{TenantID: f.tenantID, ClientID: "c"}), "locating existing application")
+	})
+	t.Run("update: saving", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.confidentialApp()
+		f.admin.UpdateApplicationMock.Return(errBoom)
+		assert.ErrorContains(t, f.svc.UpdateApplication(bg, port.UpdateApplicationCommand{TenantID: f.tenantID, ClientID: "c"}), "updating application")
+	})
+	t.Run("delete: lookup", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
+		assert.ErrorContains(t, f.svc.DeleteApplication(bg, f.tenantID, "c"), "locating application for removal")
+	})
+	t.Run("delete: removing", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.confidentialApp()
+		f.admin.DeleteApplicationMock.Return(errBoom)
+		assert.ErrorContains(t, f.svc.DeleteApplication(bg, f.tenantID, "c"), "application removal")
+	})
+	t.Run("toggle: lookup", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
+		_, err := f.svc.ToggleApplicationStatus(bg, f.tenantID, "c")
+		assert.ErrorContains(t, err, "application for status toggle")
+	})
+	t.Run("toggle: saving", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.confidentialApp()
+		f.admin.UpdateApplicationMock.Return(errBoom)
+		_, err := f.svc.ToggleApplicationStatus(bg, f.tenantID, "c")
+		assert.ErrorContains(t, err, "persisting application status toggle")
+	})
+}
+
+func TestApplicationService_ResetApplicationSecret_ReportsEachStepThatFails(t *testing.T) {
+	bg := context.Background()
+	reset := func(f *failingApps) error {
+		return f.svc.ResetApplicationSecret(bg, port.ResetApplicationSecretCommand{TenantID: f.tenantID, ClientID: "c", OnDelivery: func(string) error { return nil }})
+	}
+
+	t.Run("hashing", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.confidentialApp()
+		f.crypto.HashCredentialMock.Return("", errBoom)
+		assert.ErrorContains(t, reset(f), "hash generated secret")
+	})
+	t.Run("saving", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.confidentialApp()
+		f.crypto.HashCredentialMock.Return("h", nil)
+		f.inTransactionWith(f.txOfAdmin())
+		f.admin.UpdateApplicationMock.Return(errBoom)
+		assert.ErrorContains(t, reset(f), "persist updated application secret")
+	})
+	t.Run("a transaction without the admin storage", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.confidentialApp()
+		f.crypto.HashCredentialMock.Return("h", nil)
+		f.inTransactionWith(f.storage)
+		assert.ErrorContains(t, reset(f), "type assertion failure")
+	})
+}
+
+func TestApplicationService_TheProfilesAndGroupsReportEachStepThatFails(t *testing.T) {
+	bg := context.Background()
+	validProfile := func(f *failingApps) port.CreateProfileCommand {
+		cmd := pkceProfileCommand(model.AuthMethodClientSecretPost, false)
+		cmd.TenantID = f.tenantID
+		return cmd
+	}
+	validGroup := func(f *failingApps) port.CreateGroupCommand {
+		return port.CreateGroupCommand{
+			TenantID: f.tenantID, GroupName: "g", RedirectURIs: []string{"https://app.example.com/cb"}, AllowedIDPIDs: []uuid.UUID{uuid.New()},
+		}
+	}
+
+	t.Run("create profile: invalid", func(t *testing.T) {
+		f := newFailingApps(t)
+		cmd := validProfile(f)
+		cmd.ProfileName = "  "
+		_, err := f.svc.CreateProfile(bg, cmd)
+		var verr *port.ValidationError
+		require.ErrorAs(t, err, &verr)
+		assert.Contains(t, verr.Fields, "profile_name")
+	})
+	t.Run("create profile: saving", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.admin.CreateApplicationProfileMock.Return(errBoom)
+		p, err := f.svc.CreateProfile(bg, validProfile(f))
+		assert.ErrorIs(t, err, errBoom)
+		assert.Nil(t, p)
+	})
+	t.Run("update profile: lookup", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.admin.GetApplicationProfileByIDMock.Return(nil, errBoom)
+		err := f.svc.UpdateProfile(bg, port.UpdateProfileCommand{TenantID: f.tenantID, ID: uuid.New()})
+		assert.ErrorContains(t, err, "locating existing profile")
+		assert.ErrorIs(t, err, errBoom)
+	})
+	t.Run("create group: saving", func(t *testing.T) {
+		f := newFailingApps(t)
+		cmd := validGroup(f)
+		f.storage.GetIdentityProvidersByUUIDsMock.Return([]model.IdentityProvider{{ID: cmd.AllowedIDPIDs[0], IDPType: model.OpenIDConnectIDPType}}, nil)
+		f.admin.CreateApplicationGroupMock.Return(errBoom)
+		g, err := f.svc.CreateGroup(bg, cmd)
+		assert.ErrorIs(t, err, errBoom)
+		assert.Nil(t, g)
+	})
+	t.Run("update group: saving", func(t *testing.T) {
+		f := newFailingApps(t)
+		idp := uuid.New()
+		f.admin.GetApplicationGroupByIDMock.Return(&model.ApplicationGroup{GroupName: "g"}, nil)
+		f.storage.GetIdentityProvidersByUUIDsMock.Return([]model.IdentityProvider{{ID: idp, IDPType: model.OpenIDConnectIDPType}}, nil)
+		f.admin.UpdateApplicationGroupMock.Return(errBoom)
+		err := f.svc.UpdateGroup(bg, port.UpdateGroupCommand{
+			TenantID: f.tenantID, ID: uuid.New(), GroupName: "g", RedirectURIs: []string{"https://app.example.com/cb"}, AllowedIDPIDs: []uuid.UUID{idp},
+		})
+		assert.ErrorIs(t, err, errBoom)
+	})
+	t.Run("group sign-in methods: lookup", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.storage.GetIdentityProvidersByUUIDsMock.Return(nil, errBoom)
+		_, err := f.svc.CreateGroup(bg, validGroup(f))
+		assert.ErrorContains(t, err, "resolving group identity providers")
+		assert.ErrorIs(t, err, errBoom)
+	})
+	t.Run("delete group: usage check", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.admin.GetApplicationGroupByIDMock.Return(&model.ApplicationGroup{}, nil)
+		f.admin.GetApplicationsByGroupMock.Return(nil, errBoom)
+		err := f.svc.DeleteGroup(bg, f.tenantID, uuid.New())
+		assert.ErrorContains(t, err, "checking group usage")
+		assert.ErrorIs(t, err, errBoom)
+	})
+	t.Run("delete profile: lookup", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.admin.GetApplicationProfileByIDMock.Return(nil, errBoom)
+		err := f.svc.DeleteProfile(bg, f.tenantID, uuid.New())
+		assert.ErrorContains(t, err, "locating profile for removal")
+	})
+	t.Run("delete profile: usage check", func(t *testing.T) {
+		f := newFailingApps(t)
+		f.admin.GetApplicationProfileByIDMock.Return(&model.ApplicationProfile{}, nil)
+		f.admin.GetApplicationsByProfileMock.Return(nil, errBoom)
+		err := f.svc.DeleteProfile(bg, f.tenantID, uuid.New())
+		assert.ErrorContains(t, err, "checking profile usage")
+		assert.ErrorIs(t, err, errBoom)
+	})
 }

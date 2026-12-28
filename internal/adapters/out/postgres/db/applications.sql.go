@@ -996,28 +996,32 @@ UPDATE applications a
 SET
     application_name = $2,
     is_enabled = $3,
-    profile_id = $4::uuid,
-    group_id = $5::uuid
+    client_secret_hash = $4,
+    profile_id = $5::uuid,
+    group_id = $6::uuid
 FROM tenant
-WHERE a.client_id = $6
+WHERE a.client_id = $7
   AND a.tenant_id = tenant.id
 `
 
 type UpdateApplicationParams struct {
-	TenantUuid      pgtype.UUID `json:"tenant_uuid"`
-	ApplicationName string      `json:"application_name"`
-	IsEnabled       bool        `json:"is_enabled"`
-	ProfileID       pgtype.UUID `json:"profile_id"`
-	GroupID         pgtype.UUID `json:"group_id"`
-	ClientID        string      `json:"client_id"`
+	TenantUuid       pgtype.UUID `json:"tenant_uuid"`
+	ApplicationName  string      `json:"application_name"`
+	IsEnabled        bool        `json:"is_enabled"`
+	ClientSecretHash *string     `json:"client_secret_hash"`
+	ProfileID        pgtype.UUID `json:"profile_id"`
+	GroupID          pgtype.UUID `json:"group_id"`
+	ClientID         string      `json:"client_id"`
 }
 
-// UpdateApplication modifies top-level client structural profile definitions.
+// UpdateApplication modifies top-level client structural profile definitions. The secret hash is written too: this is
+// how a secret is rotated, so a caller that does not rotate it passes back the hash it read.
 func (q *Queries) UpdateApplication(ctx context.Context, arg UpdateApplicationParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateApplication,
 		arg.TenantUuid,
 		arg.ApplicationName,
 		arg.IsEnabled,
+		arg.ClientSecretHash,
 		arg.ProfileID,
 		arg.GroupID,
 		arg.ClientID,

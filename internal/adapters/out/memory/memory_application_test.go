@@ -153,6 +153,35 @@ func TestApplication_AnApplicationIsUpdatedOnlyInItsOwnTenantAndOnlyToItsOwnProf
 	assert.ErrorIs(t, w.s.UpdateApplication(ctx, w.a, "shop", bad), port.ErrGroupNotFound)
 }
 
+// Rotating the secret of a client is an update of the application: the hash that is saved replaces the stored one, and an
+// update that passes back the hash it read leaves the secret as it was.
+func TestApplication_AnUpdateReplacesTheSecretHashAndKeepsItWhenPassedBack(t *testing.T) {
+	w := newAppWorld(t)
+	ctx := context.Background()
+	old, rotated := "hash-old", "hash-new"
+	app := w.appA("shop")
+	app.ClientSecretHash = &old
+	require.NoError(t, w.s.CreateApplication(ctx, w.a, app))
+	other := w.appB("shop")
+	other.ClientSecretHash = &old
+	require.NoError(t, w.s.CreateApplication(ctx, w.b, other))
+
+	got, _, _, err := w.s.GetApplicationByClientID(ctx, w.a, "shop")
+	require.NoError(t, err)
+	require.NoError(t, w.s.UpdateApplication(ctx, w.a, "shop", *got), "the hash that was read is passed back")
+	got, _, _, _ = w.s.GetApplicationByClientID(ctx, w.a, "shop")
+	require.NotNil(t, got.ClientSecretHash)
+	assert.Equal(t, old, *got.ClientSecretHash)
+
+	got.ClientSecretHash = &rotated
+	require.NoError(t, w.s.UpdateApplication(ctx, w.a, "shop", *got))
+	got, _, _, _ = w.s.GetApplicationByClientID(ctx, w.a, "shop")
+	require.NotNil(t, got.ClientSecretHash)
+	assert.Equal(t, rotated, *got.ClientSecretHash)
+	untouched, _, _, _ := w.s.GetApplicationByClientID(ctx, w.b, "shop")
+	assert.Equal(t, old, *untouched.ClientSecretHash, "the same client ID in another tenant keeps its secret")
+}
+
 func TestApplication_ADeletedApplicationIsGoneOnlyFromItsTenantAndDeletingAnUnknownOneSaysSo(t *testing.T) {
 	w := newAppWorld(t)
 	ctx := context.Background()
