@@ -63,13 +63,13 @@ func (s *OAuthService) ProcessAuthorizeRequest(ctx context.Context, cmd port.Aut
 		return nil, fmt.Errorf("%w: target application unresolvable: %w", port.ErrInvalidClient, err)
 	}
 	if app == nil || !app.IsEnabled {
-		return nil, fmt.Errorf("%s: target application is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: target application is disabled", port.ErrInvalidClient)
 	}
 	if group == nil || !group.IsEnabled {
-		return nil, fmt.Errorf("%s: target application group is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: target application group is disabled", port.ErrInvalidClient)
 	}
 	if profile == nil || !profile.IsEnabled {
-		return nil, fmt.Errorf("%s: target application profile is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: target application profile is disabled", port.ErrInvalidClient)
 	}
 
 	if err := s.checkPKCERequest(ctx, tenant, app, profile, cmd.CodeChallenge, cmd.ChallengeMethod); err != nil {
@@ -273,13 +273,13 @@ func (s *OAuthService) ProcessPushedAuthorization(ctx context.Context, cmd port.
 		return nil, fmt.Errorf("%w: target application unresolvable: %w", port.ErrInvalidClient, err)
 	}
 	if app == nil || !app.IsEnabled {
-		return nil, fmt.Errorf("%s: target application is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: target application is disabled", port.ErrInvalidClient)
 	}
 	if group == nil || !group.IsEnabled {
-		return nil, fmt.Errorf("%s: target application group is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: target application group is disabled", port.ErrInvalidClient)
 	}
 	if profile == nil || !profile.IsEnabled {
-		return nil, fmt.Errorf("%s: target application profile is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: target application profile is disabled", port.ErrInvalidClient)
 	}
 
 	if err := s.checkPKCERequest(ctx, tenant, app, profile, cmd.CodeChallenge, cmd.ChallengeMethod); err != nil {
@@ -456,79 +456,87 @@ func matchDomainAlias(providers []model.IdentityProvider, email string) *model.I
 	return nil
 }
 
+// fallbackNonPasswordProvider is the last resort of the routing of a foreign token: an enabled provider that is not a
+// directory of passwords. A password directory is never one: it holds no foreign keys and cannot vouch for a token, so when
+// nothing else is left the token has no provider, and is refused before its signature is looked at.
 func fallbackNonPasswordProvider(providers []model.IdentityProvider) *model.IdentityProvider {
 	for i := range providers {
 		if providers[i].IDPType != model.UsernamePasswordIDPType {
 			return &providers[i]
 		}
 	}
-	// Fixed Compilation Bug: Returns a safe pointer reference instead of the root slice object
-	if len(providers) > 0 {
-		return &providers[0]
-	}
 	return nil
 }
 
+// findUserProfile resolves the local user of a federated sign-in, in the order section 5.7 gives: the identity the provider
+// subject is already linked to; a user of the partition with the same verified email; and, when the provider allows it, a user
+// that is created for the occasion. It links nothing: the link is made when the login is counted (TrackUserLogin), which
+// happens after the user has passed the sign-in gate, so a user who may not sign in is never linked.
 func (s *OAuthService) findUserProfile(ctx context.Context, tenantID uuid.UUID, provider *model.IdentityProvider, externalSub, email string, emailVerified bool) (*model.UserProfile, error) {
-	slog.Debug("findUserProfile: starting profile search", "tenant_id", tenantID, "provider_partition_id", provider.PartitionID, "provider_id", provider.ID, "external_sub", externalSub, "email", email, "email_verified", emailVerified)
-
-	// Pass 1: Direct lookup using the unique provider pair linkage: Query row matching provider ID and foreign subject index
-	identity, err := s.storage.GetUserIdentityByProviderAndExternalID(ctx, tenantID, provider.PartitionID, provider.ID, externalSub)
-	if err == nil && identity != nil {
-		slog.Debug("findUserProfile: coupled identity found, resolving user profile", "user_profile_id", identity.UserProfileID)
-		// Load the global parent profile using the verified identity context mapping pointer
-		profile, err := s.storage.GetUserProfileByID(ctx, tenantID, provider.PartitionID, identity.UserProfileID)
-		if err == nil && profile != nil {
-			slog.Debug("findUserProfile: user profile resolved successfully via direct coupling", "user_id", profile.ID)
-			return profile, nil
-		}
-		slog.Warn("findUserProfile: coupled identity exists but failed loading user profile", "err", err)
-	} else {
-		slog.Debug("findUserProfile: direct identity coupling not found, falling back to email", "err", err)
+	if profile := s.linkedProfile(ctx, tenantID, provider, externalSub); profile != nil {
+		return profile, nil
 	}
 
-	// VERIFIED EMAIL AUTOLINK FALLBACK
+	// Neither linking by email nor creating a user may happen on an email the provider did not verify: it would let a
+	// provider that does not check addresses take over the account of whoever owns the address.
 	if !emailVerified {
 		slog.Warn("findUserProfile: email is unverified, blocking autolink and JIT provisioning")
 		return nil, port.ErrExternalEmailNotVerified
 	}
+	if email == "" {
+		return nil, errors.New("user profile not found")
+	}
 
-	if email != "" {
-		// Pass 2: Fall back to checking existing profiles via verified email matching
-		slog.Debug("findUserProfile: looking up profile by email", "partition_id", provider.PartitionID, "email", email)
-		_, err := s.storage.FindProfileByEmail(ctx, tenantID, provider.PartitionID, email)
+	profile, err := s.storage.FindProfileByEmail(ctx, tenantID, provider.PartitionID, email)
+	if err != nil {
+		if !errors.Is(err, port.ErrUserProfileNotFound) {
+			return nil, fmt.Errorf("find user profile by email: %w", err)
+		}
+		if !provider.Config.AutoProvisionUser {
+			slog.Warn("findUserProfile: JIT auto-provisioning is disabled for this provider")
+			return nil, errors.New("user profile not found and auto-provisioning is disabled")
+		}
+		profile, err = s.provisionUserProfile(ctx, tenantID, provider, email)
 		if err != nil {
-			slog.Debug("findUserProfile: profile not found by email", "partition_id", provider.PartitionID, "email", email, "err", err)
-			if provider.Config.AutoProvisionUser {
-				now := s.clock.Now()
-				isEmailVerified := provider.Config.AutoVerifyEmail && emailVerified
-
-				// Create a generic JIT user profile
-				profile := &model.UserProfile{
-					ID:                uuid.New(),
-					TenantID:          tenantID,
-					PartitionID:       provider.PartitionID,
-					Email:             email,
-					EmailVerified:     isEmailVerified,
-					PreferredUsername: email,
-					Name:              email,
-					LifecycleState:    model.LifecycleActivated,
-					CreatedAt:         now,
-					UpdatedAt:         now,
-				}
-
-				slog.Debug("findUserProfile: JIT provisioning user profile", "user_id", profile.ID, "partition_id", provider.PartitionID, "email", email)
-				if errSave := s.storage.SaveUserProfile(ctx, tenantID, provider.PartitionID, *profile); errSave != nil {
-					slog.Error("findUserProfile: failed to JIT provision user profile", "err", errSave)
-					return nil, fmt.Errorf("failed to JIT provision user profile in oauth_service: %w", errSave)
-				}
-			} else {
-				slog.Warn("findUserProfile: JIT auto-provisioning is disabled for this provider")
-				return nil, errors.New("user profile not found and auto-provisioning is disabled")
-			}
+			return nil, err
 		}
 	}
 
-	slog.Warn("findUserProfile: user profile resolution failed entirely")
-	return nil, errors.New("user profile not found")
+	return profile, nil
+}
+
+// linkedProfile is the user an identity of this provider is already linked to, or nil.
+func (s *OAuthService) linkedProfile(ctx context.Context, tenantID uuid.UUID, provider *model.IdentityProvider, externalSub string) *model.UserProfile {
+	identity, err := s.storage.GetUserIdentityByProviderAndExternalID(ctx, tenantID, provider.PartitionID, provider.ID, externalSub)
+	if err != nil || identity == nil {
+		return nil
+	}
+	profile, err := s.storage.GetUserProfileByID(ctx, tenantID, provider.PartitionID, identity.UserProfileID)
+	if err != nil || profile == nil {
+		slog.Warn("findUserProfile: coupled identity exists but failed loading user profile", "err", err)
+		return nil
+	}
+	return profile
+}
+
+// provisionUserProfile creates the user of a first federated sign-in, in the partition of the provider.
+func (s *OAuthService) provisionUserProfile(ctx context.Context, tenantID uuid.UUID, provider *model.IdentityProvider, email string) (*model.UserProfile, error) {
+	now := s.clock.Now()
+	profile := &model.UserProfile{
+		ID:                uuid.New(),
+		TenantID:          tenantID,
+		PartitionID:       provider.PartitionID,
+		Email:             email,
+		EmailVerified:     provider.Config.AutoVerifyEmail,
+		PreferredUsername: email,
+		Name:              email,
+		LifecycleState:    model.LifecycleActivated,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	if err := s.storage.SaveUserProfile(ctx, tenantID, provider.PartitionID, *profile); err != nil {
+		slog.Error("findUserProfile: failed to JIT provision user profile", "err", err)
+		return nil, fmt.Errorf("failed to JIT provision user profile in oauth_service: %w", err)
+	}
+	return profile, nil
 }

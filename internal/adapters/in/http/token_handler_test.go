@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -319,6 +320,39 @@ func TestTokenHandler_HandleTokenRequest_TokenExchange_Success(t *testing.T) {
 	_ = json.NewDecoder(rec.Body).Decode(&resp)
 	if resp.AccessToken != "native-federated-access-token" {
 		t.Errorf("expected successful external identity translation mapping, got: %s", resp.AccessToken)
+	}
+}
+
+// A foreign token that is refused is the client's fault, not the server's: invalid_grant with a 400, as RFC 6749 says, and
+// never a 500 that would look like a fault of this server. A refusal of the client is invalid_client. What the refusal says
+// is the text of the service, which names the reason and not the token.
+func TestTokenHandler_HandleTokenRequest_TokenExchangeRefusalsAreTheClientsAndNotTheServers(t *testing.T) {
+	for name, c := range map[string]struct {
+		err    error
+		status int
+		code   string
+	}{
+		"a token that cannot be trusted": {fmt.Errorf("%w: signature verification failed", port.ErrInvalidGrant), http.StatusBadRequest, "invalid_grant"},
+		"a user who may not sign in":     {fmt.Errorf("%w: the user is not allowed to sign in: %w", port.ErrInvalidGrant, model.ErrAccountBlocked), http.StatusBadRequest, "invalid_grant"},
+		"a client that is switched off":  {fmt.Errorf("%w: target application is disabled", port.ErrInvalidClient), http.StatusUnauthorized, "invalid_client"},
+		"a tenant that is switched off":  {port.ErrTenantInactive, http.StatusForbidden, "access_denied"},
+		"a fault of the server":          {errors.New("the store is down"), http.StatusInternalServerError, "server_error"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctrl := minimock.NewController(t)
+			authMock := portmock.NewAuthUseCaseMock(ctrl)
+			authMock.ExchangeExternalTokenMock.Return(nil, c.err)
+			handler := NewTokenHandler(authMock, nil, nil)
+			form := url.Values{"grant_type": {string(model.GrantTypeTokenExchange)}, "subject_token": {"x"}, "subject_token_type": {string(model.TokenTypeIDToken)}}
+			req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+
+			handler.HandleTokenRequest(rec, req.WithContext(buildMockAuthenticatedContext(uuid.New(), "c", true)))
+
+			assert.Equal(t, c.status, rec.Code)
+			assert.Contains(t, rec.Body.String(), `"error":"`+c.code+`"`)
+		})
 	}
 }
 

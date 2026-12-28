@@ -441,46 +441,46 @@ func (s *OAuthService) ExchangeExternalToken(
 	// 1. Enforce strict RFC 8693 standard incoming subject token profile constraints [5.7]
 	if subjectTokenType != model.TokenTypeIDToken {
 		slog.Error("ExchangeExternalToken: unsupported subject token type profile", "type", subjectTokenType)
-		return nil, fmt.Errorf("%s: unsupported subject token type profile", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: unsupported subject token type profile", port.ErrInvalidGrant)
 	}
 
 	// 2. Extract routing parameters unverified securely via our decoupled port helper
 	rawIssuer, rawEmail, err := s.crypto.ExtractUnverifiedMetadata(subjectToken)
 	if err != nil {
 		slog.Error("ExchangeExternalToken: metadata extraction failed", "err", err)
-		return nil, fmt.Errorf("%s: metadata extraction failed: %w", port.ErrInvalidGrant, err)
+		return nil, fmt.Errorf("%w: metadata extraction failed: %w", port.ErrInvalidGrant, err)
 	}
 
 	slog.Debug("ExchangeExternalToken: unverified token claims extracted", "iss", rawIssuer, "email", rawEmail)
 	if rawIssuer == "" {
 		slog.Error("ExchangeExternalToken: token is missing mandatory issuer identity assertions")
-		return nil, fmt.Errorf("%s: token is missing mandatory issuer identity assertions", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: token is missing mandatory issuer identity assertions", port.ErrInvalidGrant)
 	}
 
 	// 3. Resolve and verify the specific Identity Provider by its explicit issuer string
 	activeProvider, err := s.matchIdentityProvider(ctx, tenantID, rawIssuer, rawEmail)
 	if err != nil {
 		slog.Error("ExchangeExternalToken: external token issuer unrecognized or unmapped", "iss", rawIssuer, "err", err)
-		return nil, fmt.Errorf("%s: external token issuer is unrecognized or unmapped for this tenant: %w", port.ErrInvalidGrant, err)
+		return nil, fmt.Errorf("%w: external token issuer is unrecognized or unmapped for this tenant: %w", port.ErrInvalidGrant, err)
 	}
 
 	slog.Debug("ExchangeExternalToken: matched identity provider", "id", activeProvider.ID, "alias", activeProvider.Alias, "partition_id", activeProvider.PartitionID)
 
 	if !activeProvider.Enabled {
-		return nil, fmt.Errorf("%s: resolved federated identity provider is administratively deactivated", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: resolved federated identity provider is administratively deactivated", port.ErrInvalidGrant)
 	}
 
 	// 4. Highly optimized unified delegation pass out to our decoupled crypto port perimeter!
 	externalClaims, err := s.crypto.ParseAndVerifyExternalToken(ctx, subjectToken, activeProvider.Config.JwksURI, activeProvider.Issuer)
 	if err != nil {
-		return nil, fmt.Errorf("%s: cryptographic token signature verification failed: %w", port.ErrInvalidGrant, err)
+		return nil, fmt.Errorf("%w: cryptographic token signature verification failed: %w", port.ErrInvalidGrant, err)
 	}
 
 	// 5. Reference the pure domain values directly from our extracted claims data struct container
 	slog.Debug("ExchangeExternalToken: cryptographic signature verified successfully", "sub", externalClaims.Subject, "email", externalClaims.Email, "email_verified", externalClaims.EmailVerified)
 	if externalClaims.Subject == "" || externalClaims.Email == "" {
 		slog.Error("ExchangeExternalToken: external identity assertions missing mandatory subject or email mapping credentials")
-		return nil, fmt.Errorf("%s: external identity assertions missing mandatory credentials", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: external identity assertions missing mandatory credentials", port.ErrInvalidGrant)
 	}
 
 	// 6. Fetch client metadata profiles to enforce lifecycle security gates and gather whitelists [5.7]
@@ -492,7 +492,7 @@ func (s *OAuthService) ExchangeExternalToken(
 
 	if app == nil || !app.IsEnabled || group == nil || !group.IsEnabled || profile == nil || !profile.IsEnabled {
 		slog.Error("ExchangeExternalToken: target application architecture context is deactivated", "client_id", clientID)
-		return nil, fmt.Errorf("%s: target application architecture context is deactivated", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: target application architecture context is deactivated", port.ErrInvalidGrant)
 	}
 
 	// 7. Enforce that the application group is strictly bound to this Identity Provider [5.7]
@@ -519,17 +519,24 @@ func (s *OAuthService) ExchangeExternalToken(
 	// 9. Search local records strictly within the matched provider's specific PartitionID [5.7]
 	userProfile, err := s.findUserProfile(ctx, tenantID, activeProvider, externalClaims.Subject, externalClaims.Email, externalClaims.EmailVerified)
 	if err != nil {
-		return nil, fmt.Errorf("%s: profile correlation or linkage registration rejected: %w", port.ErrInvalidGrant, err)
+		return nil, fmt.Errorf("%w: profile correlation or linkage registration rejected: %w", port.ErrInvalidGrant, err)
 	}
 
-	// 10. Increment the login counter on the coupled identity.
+	// 10. A user that may not sign in may not get tokens either, however the provider vouches for them: the same gate as the
+	// password sign-in and the federated callback (a blocked, deactivated or not yet approved account is refused).
+	if allowed, gateErr := userProfile.IsLoginAllowed(); !allowed {
+		slog.Warn("ExchangeExternalToken: the user is not allowed to sign in", "user_id", userProfile.ID, "err", gateErr)
+		return nil, fmt.Errorf("%w: the user is not allowed to sign in: %w", port.ErrInvalidGrant, gateErr)
+	}
+
+	// 11. Count the login on the coupled identity.
 	now := s.clock.Now()
 	err = s.storage.TrackUserLogin(ctx, tenantID, userProfile.PartitionID, userProfile.ID, activeProvider.ID, externalClaims.Subject, now)
 	if err != nil {
 		slog.Error("ExchangeExternalToken: failed to execute unified federated login tracking", "err", err)
 	}
 
-	// 11. Session to client tracking [Section 5.7]
+	// 12. Session to client tracking [Section 5.7]
 	// Generate fresh session lineage anchors for token exchange branches
 	sessionID := uuid.NewString()
 	// Dynamically register that this federated identity entrance binds the app to single sign-out rules
@@ -542,7 +549,7 @@ func (s *OAuthService) ExchangeExternalToken(
 		return nil, fmt.Errorf("oauth_service: failed to resolve tenant boundaries: %w", err)
 	}
 
-	// 12. Calculate target scopes dynamically out of your group configurations
+	// 13. Calculate target scopes dynamically out of your group configurations
 	// instead of passing a hardcoded static string array.
 	targetScopes := group.DefaultScopes
 	if len(targetScopes) == 0 {
