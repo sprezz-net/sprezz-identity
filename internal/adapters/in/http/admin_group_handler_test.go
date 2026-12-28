@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"testing"
@@ -166,4 +167,144 @@ func TestGroupSection_SystemGroupRefusalIsForbidden(t *testing.T) {
 
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "managed by the system")
+}
+
+// A group is made from a name and the sign-in methods it allows, and the admin continues on its page. What is wrong with the
+// form is shown in the form, and nothing is stored.
+func TestGroupCreate_MakesTheGroupAndContinuesOnItsPage(t *testing.T) {
+	f := newPagesFixture(t)
+	sso, def := uuid.New(), uuid.New()
+	newID := uuid.New()
+	var got port.CreateGroupCommand
+	f.apps.CreateGroupMock.Set(func(ctx context.Context, cmd port.CreateGroupCommand) (*model.ApplicationGroup, error) {
+		got = cmd
+		return &model.ApplicationGroup{ID: newID, GroupName: cmd.GroupName}, nil
+	})
+
+	rec := f.do(http.MethodPost, "/admin/applications/groups", url.Values{
+		"group_name": {"  Partners "}, "allowed_idps": {sso.String(), " " + def.String() + " "}, "default_idp_id": {def.String()},
+	}, htmx())
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "/admin/applications/groups/"+newID.String()+"?msg=Group+created.+Add+redirect+URIs+and+scopes+below.", rec.Header().Get("HX-Redirect"))
+	assert.Equal(t, "Partners", got.GroupName, "the name is trimmed")
+	assert.Equal(t, f.tenantID, got.TenantID)
+	assert.Equal(t, []uuid.UUID{sso, def}, got.AllowedIDPIDs)
+	require.NotNil(t, got.DefaultIDPID)
+	assert.Equal(t, def, *got.DefaultIDPID)
+	assert.Equal(t, []string{"openid", "profile", "email"}, got.AllowedScopes, "a new group starts with the basic scopes")
+	assert.Equal(t, []string{"openid"}, got.DefaultScopes)
+
+	t.Run("without a script it is a redirect", func(t *testing.T) {
+		rec := f.do(http.MethodPost, "/admin/applications/groups", url.Values{"group_name": {"Plain"}}, nil)
+		assert.Equal(t, http.StatusSeeOther, rec.Code)
+		assert.Contains(t, rec.Header().Get("Location"), "/admin/applications/groups/"+newID.String())
+	})
+}
+
+func TestGroupCreate_AFormThatIsRefusedShowsWhyAndStoresNothing(t *testing.T) {
+	f := newPagesFixture(t)
+	f.idps.GetPartitionsWithProvidersMock.Optional().Return([]model.PartitionWithProviders{}, nil)
+	f.apps.CreateGroupMock.Optional().Set(func(ctx context.Context, cmd port.CreateGroupCommand) (*model.ApplicationGroup, error) {
+		t.Error("a form that does not validate must not reach the service")
+		return nil, nil
+	})
+
+	t.Run("no name, and values that are not ids", func(t *testing.T) {
+		rec := f.do(http.MethodPost, "/admin/applications/groups", url.Values{
+			"group_name": {"  "}, "allowed_idps": {"not-an-id"}, "default_idp_id": {"nor-this"},
+		}, htmx())
+
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		body := rec.Body.String()
+		assert.Contains(t, body, "a group name is required")
+		assert.Contains(t, body, "one or more selected values are invalid")
+		assert.Contains(t, body, "the selected value is invalid")
+	})
+
+	t.Run("the form cannot be read", func(t *testing.T) {
+		rec := f.do(http.MethodPost, "/admin/applications/groups", nil, map[string]string{"Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true"})
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code, "an empty form is a form without a name")
+	})
+}
+
+func TestGroupCreate_TheServicesVerdictIsShownAgainstTheFieldOrAsAnError(t *testing.T) {
+	f := newPagesFixture(t)
+	f.idps.GetPartitionsWithProvidersMock.Optional().Return([]model.PartitionWithProviders{}, nil)
+
+	t.Run("a field is refused", func(t *testing.T) {
+		verr := port.NewValidationError()
+		verr.Add("group_name", "this name is already used")
+		f.apps.CreateGroupMock.Return(nil, verr)
+
+		rec := f.do(http.MethodPost, "/admin/applications/groups", url.Values{"group_name": {"Taken"}}, htmx())
+
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		assert.Contains(t, rec.Body.String(), "this name is already used")
+		assert.Contains(t, rec.Body.String(), "Taken", "what was typed is kept")
+	})
+
+	t.Run("a failure that names no field", func(t *testing.T) {
+		f.apps.CreateGroupMock.Return(nil, port.ErrAlreadyExists)
+
+		rec := f.do(http.MethodPost, "/admin/applications/groups", url.Values{"group_name": {"Taken"}}, htmx())
+
+		assert.Equal(t, http.StatusConflict, rec.Code)
+	})
+
+	t.Run("the providers of the form cannot be listed", func(t *testing.T) {
+		broken := newPagesFixture(t)
+		broken.idps.GetPartitionsWithProvidersMock.Return(nil, errors.New("store down"))
+		rec := broken.do(http.MethodPost, "/admin/applications/groups", url.Values{"group_name": {""}}, htmx())
+		assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	})
+}
+
+// A group is deleted after its name is typed back, and the service decides whether it may be.
+func TestGroupDelete_NeedsTheTypedNameAndShowsWhyItWasRefused(t *testing.T) {
+	f := newPagesFixture(t)
+	g := testGroup()
+	f.stubGroupPage(g, nil)
+	deleted := 0
+	f.apps.DeleteGroupMock.Optional().Set(func(ctx context.Context, tID uuid.UUID, id uuid.UUID) error {
+		deleted++
+		return nil
+	})
+	path := "/admin/applications/groups/" + g.ID.String()
+
+	t.Run("a wrong name does not reach the service", func(t *testing.T) {
+		rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {"wrong"}}, htmx())
+
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		assert.Contains(t, rec.Body.String(), "Type the group name exactly")
+		assert.Equal(t, 0, deleted)
+	})
+
+	t.Run("the right name deletes it and goes back to the list", func(t *testing.T) {
+		rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {g.GroupName}}, htmx())
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Header().Get("HX-Redirect"), "/admin/applications/groups?msg=")
+		assert.Equal(t, 1, deleted)
+	})
+
+	t.Run("a group that is in use is refused by the service and the reason is shown", func(t *testing.T) {
+		f.apps.DeleteGroupMock.Optional().Set(func(context.Context, uuid.UUID, uuid.UUID) error { return port.ErrInUse })
+		rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {g.GroupName}}, htmx())
+
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		assert.Contains(t, rec.Body.String(), port.ErrInUse.Error())
+	})
+
+	t.Run("a body that cannot be read, and an id that is not an id", func(t *testing.T) {
+		badID := f.do(http.MethodDelete, "/admin/applications/groups/not-an-id", url.Values{"confirmation": {"x"}}, htmx())
+		assert.Equal(t, http.StatusNotFound, badID.Code)
+	})
+
+	t.Run("a group that does not exist is not found", func(t *testing.T) {
+		missing := newPagesFixture(t)
+		missing.apps.GetGroupMock.Return(nil, port.ErrGroupNotFound)
+		rec := missing.do(http.MethodDelete, path, url.Values{"confirmation": {"x"}}, htmx())
+		assert.Equal(t, http.StatusNotFound, rec.Code)
+	})
 }

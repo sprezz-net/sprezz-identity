@@ -3,8 +3,8 @@ package http
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
+	"strings"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -51,7 +51,7 @@ func (h *ProfileHandler) Routes(r chi.Router) {
 func (h *ProfileHandler) HandleViewDashboard(w http.ResponseWriter, r *http.Request) {
 	tenantUUID := TenantIDFromContext(r.Context())
 
-	// 1. Leverage your prioritized scanner loop to resolve the true active identity context
+	// The live session says who is signed in: the administrative partition first, then the default one.
 	subjectID, partitionID, err := h.authenticateSessionUser(r, tenantUUID)
 	if err != nil {
 		http.Redirect(w, r, port.RouteRoot, http.StatusSeeOther)
@@ -64,42 +64,54 @@ func (h *ProfileHandler) HandleViewDashboard(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	dashboardResp, err := h.userProfileUseCase.GetUserProfileDashboard(r.Context(), port.GetUserProfileDashboardCommand{
-		TenantID:      tenantUUID,
-		PartitionID:   partitionID,
-		UserProfileID: parsedUserUUID,
+	// The flash messages come with the redirect that sent the browser here.
+	h.renderDashboard(w, r, dashboardOf{tenantID: tenantUUID, partitionID: partitionID, userID: parsedUserUUID,
+		errorMsg: r.URL.Query().Get("error"), successMsg: r.URL.Query().Get("success")})
+}
+
+// dashboardOf is what the profile dashboard is drawn for: whose it is, and the message to show above it.
+type dashboardOf struct {
+	tenantID    uuid.UUID
+	partitionID int64
+	userID      uuid.UUID
+	errorMsg    string
+	successMsg  string
+	// pushURL puts the dashboard address in the history of the browser, for an answer to a form that was posted from
+	// another page of the profile.
+	pushURL bool
+}
+
+// renderDashboard draws the profile dashboard of a user, with a message above it. It is the answer to the pages that end
+// on the dashboard: the plain visit, a change that went through, and a decoupling that did not.
+func (h *ProfileHandler) renderDashboard(w http.ResponseWriter, r *http.Request, d dashboardOf) {
+	resp, err := h.userProfileUseCase.GetUserProfileDashboard(r.Context(), port.GetUserProfileDashboardCommand{
+		TenantID:      d.tenantID,
+		PartitionID:   d.partitionID,
+		UserProfileID: d.userID,
 	})
 	if err != nil {
 		h.writeWebHTMLError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	// 2. Contextual Sign Out URI Resolution
-	// We check for the presence of the administrative cookie. If found, we change the
-	// logout URI destination target explicitly to prevent multi-tab token persistence bugs.
-	logoutURI := port.RouteWebLogout
-	if _, adminErr := r.Cookie("spz_session_sprezz_admin"); adminErr == nil {
-		logoutURI = port.RouteAdmin + port.RouteAdminLogout
-	}
-
-	// Capture flash notifications cleanly
-	successMsg := r.URL.Query().Get("success")
-	errorMsg := r.URL.Query().Get("error")
-
 	w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
+	if d.pushURL {
+		w.Header().Set(model.HeaderHxPushUrl, port.RouteWebProfile)
+	}
 	w.WriteHeader(http.StatusOK)
+	_ = public.ProfileDashboard(resp.UserProfile, resp.Identities, resp.Providers, resp.HasPasswordIDP, d.errorMsg, d.successMsg, profileLogoutURI(r)).Render(r.Context(), w)
+}
 
-	// 3. Pass the computed logoutURI argument into the template constructor execution
-	component := public.ProfileDashboard(
-		dashboardResp.UserProfile,
-		dashboardResp.Identities,
-		dashboardResp.Providers,
-		dashboardResp.HasPasswordIDP,
-		errorMsg,
-		successMsg,
-		logoutURI,
-	)
-	_ = component.Render(r.Context(), w)
+// profileLogoutURI is where the sign-out link of the profile goes: the sign-out of the console when the browser holds a
+// console session, which ends that session and the one at the identity provider (7.3), and the plain sign-out otherwise.
+// The cookie is named after its partition, and outside the local profile it carries the __Host- prefix.
+func profileLogoutURI(r *http.Request) string {
+	for _, c := range r.Cookies() {
+		if strings.TrimPrefix(c.Name, "__Host-") == sessionCookiePrefix+model.AdminPartitionAliasName {
+			return port.RouteAdmin + port.RouteAdminLogout
+		}
+	}
+	return port.RouteWebLogout
 }
 
 func (h *ProfileHandler) HandleChangePasswordForm(w http.ResponseWriter, r *http.Request) {
@@ -166,35 +178,7 @@ func (h *ProfileHandler) HandleChangePasswordSubmit(w http.ResponseWriter, r *ht
 		return
 	}
 
-	// 1. Fetch updated workspace state details to populate the fresh dashboard layout view safely
-	dashboardResp, err := h.userProfileUseCase.GetUserProfileDashboard(r.Context(), port.GetUserProfileDashboardCommand{
-		TenantID:      tenantUUID,
-		PartitionID:   partitionID,
-		UserProfileID: userProfile.ID,
-	})
-	if err != nil {
-		h.writeWebHTMLError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// 2. Contextual Sign Out URI Resolution
-	// We check for the presence of the administrative cookie. If found, we change the
-	// logout URI destination target explicitly to prevent multi-tab token persistence bugs.
-	logoutURI := port.RouteWebLogout
-	if _, adminErr := r.Cookie("spz_session_sprezz_admin"); adminErr == nil {
-		logoutURI = port.RouteAdmin + port.RouteAdminLogout
-	}
-
-	w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
-
-	// 2. Instruct HTMX to push the target dashboard URL straight into browser history
-	w.Header().Set(model.HeaderHxPushUrl, port.RouteWebProfile)
-	w.WriteHeader(http.StatusOK)
-
-	// 3. Stream the full refreshed dashboard, explicitly passing the text string down down-funnel
-	successConfirmation := "Password credentials successfully updated."
-	component := public.ProfileDashboard(dashboardResp.UserProfile, dashboardResp.Identities, dashboardResp.Providers, dashboardResp.HasPasswordIDP, "", successConfirmation, logoutURI)
-	_ = component.Render(r.Context(), w)
+	h.renderDashboard(w, r, dashboardOf{tenantID: tenantUUID, partitionID: partitionID, userID: userProfile.ID, successMsg: "Password credentials successfully updated.", pushURL: true})
 }
 
 func (h *ProfileHandler) HandleChangeEmailForm(w http.ResponseWriter, r *http.Request) {
@@ -251,42 +235,7 @@ func (h *ProfileHandler) HandleChangeEmailSubmit(w http.ResponseWriter, r *http.
 		return
 	}
 
-	// 1. Fetch updated workspace state details to populate the fresh dashboard layout view safely
-	dashboardResp, err := h.userProfileUseCase.GetUserProfileDashboard(r.Context(), port.GetUserProfileDashboardCommand{
-		TenantID:      tenantUUID,
-		PartitionID:   partitionID,
-		UserProfileID: userProfile.ID,
-	})
-	if err != nil {
-		h.writeWebHTMLError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// 2. Contextual Sign Out URI Resolution
-	// We check for the presence of the administrative cookie. If found, we change the
-	// logout URI destination target explicitly to prevent multi-tab token persistence bugs.
-	logoutURI := port.RouteWebLogout
-	if _, adminErr := r.Cookie("spz_session_sprezz_admin"); adminErr == nil {
-		logoutURI = port.RouteAdmin + port.RouteAdminLogout
-	}
-
-	w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
-
-	// 2. Instruct HTMX to push the target dashboard URL straight into browser history
-	w.Header().Set(model.HeaderHxPushUrl, port.RouteWebProfile)
-	w.WriteHeader(http.StatusOK)
-
-	// 3. Stream the full refreshed dashboard, explicitly passing the text string down down-funnel
-	successConfirmation := "Email address successfully updated."
-	component := public.ProfileDashboard(
-		dashboardResp.UserProfile,
-		dashboardResp.Identities,
-		dashboardResp.Providers,
-		dashboardResp.HasPasswordIDP,
-		"",
-		successConfirmation,
-		logoutURI)
-	_ = component.Render(r.Context(), w)
+	h.renderDashboard(w, r, dashboardOf{tenantID: tenantUUID, partitionID: partitionID, userID: userProfile.ID, successMsg: "Email address successfully updated.", pushURL: true})
 }
 
 func (h *ProfileHandler) HandleChangeNameForm(w http.ResponseWriter, r *http.Request) {
@@ -334,42 +283,7 @@ func (h *ProfileHandler) HandleChangeNameSubmit(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	// 1. Fetch updated workspace state details to populate the fresh dashboard layout view safely
-	dashboardResp, err := h.userProfileUseCase.GetUserProfileDashboard(r.Context(), port.GetUserProfileDashboardCommand{
-		TenantID:      tenantUUID,
-		PartitionID:   partitionID,
-		UserProfileID: userProfile.ID,
-	})
-	if err != nil {
-		h.writeWebHTMLError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	// 2. Contextual Sign Out URI Resolution
-	// We check for the presence of the administrative cookie. If found, we change the
-	// logout URI destination target explicitly to prevent multi-tab token persistence bugs.
-	logoutURI := port.RouteWebLogout
-	if _, adminErr := r.Cookie("spz_session_sprezz_admin"); adminErr == nil {
-		logoutURI = port.RouteAdmin + port.RouteAdminLogout
-	}
-
-	w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
-
-	// 3. Instruct HTMX to push the target dashboard URL straight into browser history
-	w.Header().Set(model.HeaderHxPushUrl, port.RouteWebProfile)
-	w.WriteHeader(http.StatusOK)
-
-	// 4. Stream the full refreshed dashboard, explicitly passing the text string down down-funnel
-	successConfirmation := "Display name successfully updated."
-	component := public.ProfileDashboard(
-		dashboardResp.UserProfile,
-		dashboardResp.Identities,
-		dashboardResp.Providers,
-		dashboardResp.HasPasswordIDP,
-		"",
-		successConfirmation,
-		logoutURI)
-	_ = component.Render(r.Context(), w)
+	h.renderDashboard(w, r, dashboardOf{tenantID: tenantUUID, partitionID: partitionID, userID: userProfile.ID, successMsg: "Display name successfully updated.", pushURL: true})
 }
 
 func (h *ProfileHandler) HandleDecoupleIdentitySubmit(w http.ResponseWriter, r *http.Request) {
@@ -381,27 +295,26 @@ func (h *ProfileHandler) HandleDecoupleIdentitySubmit(w http.ResponseWriter, r *
 		return
 	}
 
-	idpIDStr := chi.URLParam(r, "idpID")
-	targetProviderUUID, err := uuid.Parse(idpIDStr)
+	// A refusal is shown on the dashboard, above the identities, as the other changes of the profile show theirs. An
+	// inline script would not run: htmx is configured not to run scripts and the content security policy has none.
+	failed := dashboardOf{tenantID: tenantUUID, partitionID: partitionID, userID: userProfile.ID}
+
+	targetProviderUUID, err := uuid.Parse(chi.URLParam(r, "idpID"))
 	if err != nil {
-		w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`<script>alert("Invalid identity provider identifier constraint");</script>`))
+		failed.errorMsg = "Invalid identity provider identifier"
+		h.renderDashboard(w, r, failed)
 		return
 	}
 
-	cmd := port.DecoupleIdentityCommand{
+	err = h.userProfileUseCase.DecoupleUserIdentity(r.Context(), port.DecoupleIdentityCommand{
 		TenantID:           tenantUUID,
 		PartitionID:        partitionID,
 		UserProfileID:      userProfile.ID,
 		IdentityProviderID: targetProviderUUID,
-	}
-
-	err = h.userProfileUseCase.DecoupleUserIdentity(r.Context(), cmd)
+	})
 	if err != nil {
-		w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
-		w.WriteHeader(http.StatusOK)
-		_, _ = fmt.Fprintf(w, `<script>alert("%s");</script>`, err.Error())
+		failed.errorMsg = err.Error()
+		h.renderDashboard(w, r, failed)
 		return
 	}
 
