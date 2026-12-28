@@ -37,17 +37,17 @@ type dependencies struct {
 	crypto                  port.Crypto
 	sysClock                port.Clock
 	tenantUseCase           port.TenantUseCase
-	oauthService            port.AuthUseCase
-	federatedLoginService   port.FederatedLoginUseCase
+	authUseCase             port.AuthUseCase
+	federatedLoginUseCase   port.FederatedLoginUseCase
 	adminLogonUseCase       port.AdminLogonUseCase
-	ssoService              port.SSOSessionUseCase
+	ssoSessionUseCase       port.SSOSessionUseCase
 	userProfileUseCase      port.UserProfileUseCase
 	userRegistrationUseCase port.UserRegistrationUseCase
 	localAuthUseCase        port.LocalAuthUseCase
 	adminApplicationUseCase port.AdminApplicationUseCase
 	adminUserUseCase        port.AdminUserUseCase
 	adminTenantUseCase      port.AdminTenantUseCase
-	idpService              port.IdentityProviderUseCase
+	identityProviderUseCase port.IdentityProviderUseCase
 }
 
 func main() {
@@ -73,16 +73,16 @@ func main() {
 	// 2. DECLARATIVE WIRING: Build central HttpAdapter using fully prepared dependencies
 	handler := httpadapter.NewHttpAdapter(
 		deps.tenantUseCase,
-		deps.oauthService,
-		deps.federatedLoginService,
+		deps.authUseCase,
+		deps.federatedLoginUseCase,
 		deps.adminLogonUseCase,
-		deps.ssoService,
+		deps.ssoSessionUseCase,
 		deps.userProfileUseCase,
 		deps.userRegistrationUseCase,
 		deps.localAuthUseCase,
 		deps.adminApplicationUseCase,
 		deps.adminStorage,
-		deps.idpService,
+		deps.identityProviderUseCase,
 		deps.storage,
 		deps.crypto,
 		deps.cfg.AppEnv,
@@ -214,8 +214,8 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 	fedClient := federation.NewFederationHTTPAdapter(httpclient.New(cfg.AppEnv), cfg.AppEnv)
 
 	// Needed for resolution and cross-layered bootstrapping references
-	idpService := service.NewIdentityProviderService(storage, storage, cryptoSigner, sysClock, fedClient)
-	tenantUseCase := service.NewTenantService(storage, storage, sysClock, idpService, cfg.AppEnv, cfg.IdentityServer.AdminTenantDomain)
+	identityProviderUseCase := service.NewIdentityProviderService(storage, storage, cryptoSigner, sysClock, fedClient)
+	tenantUseCase := service.NewTenantService(storage, storage, sysClock, identityProviderUseCase, cfg.AppEnv, cfg.IdentityServer.AdminTenantDomain)
 
 	// 6. Execute system master data bootstrapping scripts
 	bootstrap := service.NewTenantBootstrapService(storage, storage, tenantUseCase, sysClock, cfg.AppEnv)
@@ -233,48 +233,48 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 	}, cfg.IdentityServer.KeyMaintenanceInterval)
 
 	notifier := logout.NewLogoutHttpClient(cfg.AppEnv)
-	validator := service.NewOAuthValidatorService(idpService)
+	validator := service.NewOAuthValidatorService(identityProviderUseCase)
 
 	// 8. Instantiate core domain use cases
 	userProfileUseCase := service.NewUserProfileService(storage, storage, cryptoSigner, sysClock)
 	userRegistrationUseCase := service.NewUserRegistrationService(storage, storage, userProfileUseCase, sysClock)
 
-	ssoService := service.NewSSOSessionService(storage, cryptoSigner, sysClock, cfg.AppEnv, service.SSOSessionPolicy{
+	ssoSessionUseCase := service.NewSSOSessionService(storage, cryptoSigner, sysClock, cfg.AppEnv, service.SSOSessionPolicy{
 		AbsoluteLifetime:      cfg.IdentityServer.SessionAbsoluteLifetime,
 		IdleTimeout:           cfg.IdentityServer.SessionIdleTimeout,
 		AdminAbsoluteLifetime: cfg.IdentityServer.AdminSessionAbsoluteLifetime,
 		AdminIdleTimeout:      cfg.IdentityServer.AdminSessionIdleTimeout,
 	})
 
-	federatedLoginService := service.NewFederationService(
+	federatedLoginUseCase := service.NewFederationService(
 		storage,
 		fedClient,
 		cryptoSigner,
 		sysClock,
-		idpService,
+		identityProviderUseCase,
 		validator,
 	)
 
-	oauthService := service.NewOAuthService(
+	authUseCase := service.NewOAuthService(
 		storage,
 		cryptoSigner,
 		nil,
 		notifier,
 		sysClock,
-		ssoService,
+		ssoSessionUseCase,
 		validator,
 	)
 
-	localAuthService := service.NewLocalAuthService(storage, cryptoSigner, sysClock)
-	appService := service.NewApplicationService(storage, storage, sysClock, cryptoSigner)
+	localAuthUseCase := service.NewLocalAuthService(storage, cryptoSigner, sysClock)
+	adminApplicationUseCase := service.NewApplicationService(storage, storage, sysClock, cryptoSigner)
 
-	adminLogonService := service.NewAdminLogonService(
+	adminLogonUseCase := service.NewAdminLogonService(
 		storage,
 		storage,
-		oauthService,
+		authUseCase,
 		cryptoSigner,
 		fedClient,
-		federatedLoginService,
+		federatedLoginUseCase,
 		sysClock,
 		cfg.AppEnv,
 		cfg.IdentityServer.AdminTenantDomain,
@@ -288,17 +288,17 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 		crypto:                  cryptoSigner,
 		sysClock:                sysClock,
 		tenantUseCase:           tenantUseCase,
-		oauthService:            oauthService,
-		federatedLoginService:   federatedLoginService,
-		adminLogonUseCase:       adminLogonService,
-		ssoService:              ssoService,
+		authUseCase:             authUseCase,
+		federatedLoginUseCase:   federatedLoginUseCase,
+		adminLogonUseCase:       adminLogonUseCase,
+		ssoSessionUseCase:       ssoSessionUseCase,
 		userProfileUseCase:      userProfileUseCase,
 		userRegistrationUseCase: userRegistrationUseCase,
-		localAuthUseCase:        localAuthService,
-		adminApplicationUseCase: appService,
+		localAuthUseCase:        localAuthUseCase,
+		adminApplicationUseCase: adminApplicationUseCase,
 		adminTenantUseCase:      service.NewAdminTenantService(storage, storage, sysClock, tenantUseCase),
 		adminUserUseCase:        service.NewAdminUserService(storage, storage, cryptoSigner, sysClock, userProfileUseCase),
-		idpService:              idpService,
+		identityProviderUseCase: identityProviderUseCase,
 	}
 }
 
