@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	sqlcdb "sprezz-identity/internal/adapters/out/postgres/db"
@@ -35,7 +34,7 @@ func (s *PostgresStorage) RegisterApplication(ctx context.Context, app model.App
 		LastUsedAt:       toPGTimestamptz(app.LastUsedAt),
 	})
 	if err != nil {
-		return fmt.Errorf("insert application instance: %w", err)
+		return fmt.Errorf("insert application instance: %w", mapConstraintViolation(err))
 	}
 	return nil
 }
@@ -432,7 +431,7 @@ func (s *PostgresStorage) UpdateApplicationProfile(ctx context.Context, tenantUU
 	refreshTokenSeconds := int32(profile.RefreshTokenLifetime / time.Second)
 	idTokenSeconds := int32(profile.IDTokenLifetime / time.Second)
 
-	err := s.queries.UpdateApplicationProfile(ctx, sqlcdb.UpdateApplicationProfileParams{
+	rows, err := s.queries.UpdateApplicationProfile(ctx, sqlcdb.UpdateApplicationProfileParams{
 		ID:                      toPGUUID(profile.ID),
 		ProfileName:             profile.ProfileName,
 		IsEnabled:               profile.IsEnabled,
@@ -448,7 +447,10 @@ func (s *PostgresStorage) UpdateApplicationProfile(ctx context.Context, tenantUU
 		TenantUuid:              toPGUUID(tenantUUID),
 	})
 	if err != nil {
-		return fmt.Errorf("storage: failed to execute application profile update: %w", err)
+		return fmt.Errorf("storage: failed to execute application profile update: %w", mapConstraintViolation(err))
+	}
+	if rows == 0 {
+		return port.ErrProfileNotFound
 	}
 
 	return nil
@@ -458,7 +460,7 @@ func (s *PostgresStorage) UpdateApplicationProfile(ctx context.Context, tenantUU
 // application instance within a strict tenant authorization perimeter.
 func (s *PostgresStorage) UpdateApplication(ctx context.Context, tenantUUID uuid.UUID, clientID string, app model.Application) error {
 	// Execute your compiled named-parameter update block safely
-	err := s.queries.UpdateApplication(ctx, sqlcdb.UpdateApplicationParams{
+	rows, err := s.queries.UpdateApplication(ctx, sqlcdb.UpdateApplicationParams{
 		TenantUuid:      toPGUUID(tenantUUID), // Enforces structural tenant isolation walls
 		ApplicationName: app.ApplicationName,
 		IsEnabled:       app.IsEnabled,
@@ -467,7 +469,10 @@ func (s *PostgresStorage) UpdateApplication(ctx context.Context, tenantUUID uuid
 		ClientID:        clientID,
 	})
 	if err != nil {
-		return fmt.Errorf("storage: failed to update application metadata layout: %w", err)
+		return fmt.Errorf("storage: failed to update application metadata layout: %w", mapConstraintViolation(err))
+	}
+	if rows == 0 {
+		return port.ErrApplicationNotFound
 	}
 
 	return nil
@@ -492,7 +497,7 @@ func (s *PostgresStorage) UpdateApplicationGroup(ctx context.Context, tenantUUID
 	}
 
 	// 2. Mutate the base application group column row data using the true UPDATE query
-	err = txQueries.UpdateApplicationGroup(ctx, sqlcdb.UpdateApplicationGroupParams{
+	rows, err := txQueries.UpdateApplicationGroup(ctx, sqlcdb.UpdateApplicationGroupParams{
 		ID:                     toPGUUID(group.ID),
 		GroupName:              group.GroupName,
 		IsEnabled:              group.IsEnabled,
@@ -508,7 +513,10 @@ func (s *PostgresStorage) UpdateApplicationGroup(ctx context.Context, tenantUUID
 		TenantUuid:             toPGUUID(tenantUUID),
 	})
 	if err != nil {
-		return fmt.Errorf("storage: failed to execute application group update query: %w", err)
+		return fmt.Errorf("storage: failed to execute application group update query: %w", mapConstraintViolation(err))
+	}
+	if rows == 0 {
+		return port.ErrGroupNotFound
 	}
 
 	// 3. Purge existing relationship matrix records to prevent unique key index conflicts
@@ -783,7 +791,7 @@ func (s *PostgresStorage) CreateApplicationProfile(ctx context.Context, tenantUU
 		TenantUuid:              toPGUUID(tenantUUID),
 	})
 	if err != nil {
-		return fmt.Errorf("storage: failed to create application profile: %w", err)
+		return fmt.Errorf("storage: failed to create application profile: %w", mapConstraintViolation(err))
 	}
 	return nil
 }
@@ -823,7 +831,7 @@ func (s *PostgresStorage) CreateApplicationGroup(ctx context.Context, tenantUUID
 		TenantUuid:             toPGUUID(tenantUUID),
 	})
 	if err != nil {
-		return fmt.Errorf("storage: failed to create application group: %w", err)
+		return fmt.Errorf("storage: failed to create application group: %w", mapConstraintViolation(err))
 	}
 
 	// 3. Conditional Batch Step: Only stream join entries if whitelisted providers are specified
@@ -871,14 +879,12 @@ func (s *PostgresStorage) CreateApplication(ctx context.Context, tenantUUID uuid
 		ClientID:         app.ClientID,
 		ClientSecretHash: app.ClientSecretHash,
 		ApplicationName:  app.ApplicationName,
+		IsEnabled:        app.IsEnabled,
 		IsSystem:         app.IsSystem,
 		TenantUuid:       toPGUUID(tenantUUID),
 	})
 	if err != nil {
-		if strings.Contains(err.Error(), "violates unique constraint") {
-			return fmt.Errorf("storage: application client_id already exists: %w", port.ErrApplicationNotFound)
-		}
-		return fmt.Errorf("storage: failed to create application record: %w", err)
+		return fmt.Errorf("storage: failed to create application record: %w", mapConstraintViolation(err))
 	}
 	return nil
 }
@@ -886,12 +892,15 @@ func (s *PostgresStorage) CreateApplication(ctx context.Context, tenantUUID uuid
 // DeleteApplication drops a core client application node completely from the database namespace.
 func (s *PostgresStorage) DeleteApplication(ctx context.Context, tenantUUID uuid.UUID, clientID string) error {
 	// Maps exactly onto sqlcdb.DeleteApplicationParams generated fields
-	err := s.queries.DeleteApplication(ctx, sqlcdb.DeleteApplicationParams{
+	rows, err := s.queries.DeleteApplication(ctx, sqlcdb.DeleteApplicationParams{
 		ClientID:   clientID,
 		TenantUuid: toPGUUID(tenantUUID),
 	})
 	if err != nil {
 		return fmt.Errorf("storage: failed to remove application record: %w", err)
+	}
+	if rows == 0 {
+		return port.ErrApplicationNotFound
 	}
 	return nil
 }
@@ -1002,6 +1011,26 @@ func (s *PostgresStorage) DeleteApplicationProfile(ctx context.Context, tenantUU
 		return port.ErrProfileNotFound
 	}
 	return nil
+}
+
+// mapConstraintViolation names what a constraint of the application tables protects, so that callers can tell a taken name
+// from a missing profile or group without reading the text of the error: a taken client ID, group name or profile name is
+// port.ErrAlreadyExists; an application that points at a profile or group the tenant does not have is
+// port.ErrProfileNotFound or port.ErrGroupNotFound. Any other error is returned as it is.
+func mapConstraintViolation(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch {
+	case pgErr.Code == "23505":
+		return fmt.Errorf("%s: %w", pgErr.ConstraintName, port.ErrAlreadyExists)
+	case pgErr.Code == "23503" && pgErr.ConstraintName == "fk_app_profile_tenant":
+		return fmt.Errorf("%s: %w", pgErr.ConstraintName, port.ErrProfileNotFound)
+	case pgErr.Code == "23503" && pgErr.ConstraintName == "fk_app_group_tenant":
+		return fmt.Errorf("%s: %w", pgErr.ConstraintName, port.ErrGroupNotFound)
+	}
+	return err
 }
 
 // mapReferenceViolation translates a PostgreSQL referential integrity violation into port.ErrInUse. A foreign key

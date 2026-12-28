@@ -38,7 +38,7 @@ func newTxWorld(t *testing.T) txWorld {
 }
 
 func (w txWorld) application(clientID string) model.Application {
-	return model.Application{ID: uuid.New(), TenantID: w.tn.id, ProfileID: w.profile, GroupID: w.group, ApplicationName: clientID, ClientID: clientID}
+	return model.Application{ID: uuid.New(), TenantID: w.tn.id, ProfileID: w.profile, GroupID: w.group, ApplicationName: clientID, ClientID: clientID, IsEnabled: true}
 }
 
 func (w txWorld) exists(t *testing.T, clientID string) bool {

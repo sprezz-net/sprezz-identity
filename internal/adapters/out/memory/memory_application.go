@@ -16,15 +16,30 @@ func (s *Storage) RegisterApplication(ctx context.Context, app model.Application
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Enforce fail-secure UNIQUE constraint validation on client_id boundaries
-	for _, existing := range s.applications {
-		if existing.ClientID == app.ClientID && existing.TenantID == app.TenantID {
-			return fmt.Errorf("repository: client_id already exists")
-		}
+	if err := s.checkApplicationLocked(app.TenantID, app.ClientID, app.ProfileID, app.GroupID, uuid.Nil); err != nil {
+		return err
 	}
 
 	clone := app
 	s.applications[app.ID] = &clone
+	return nil
+}
+
+// checkApplicationLocked holds the rules the tables of the database enforce on an application: a client ID is taken once
+// per tenant, and the profile and the group are the tenant's own. except is the application being changed, which does not
+// clash with itself; the caller holds the lock.
+func (s *Storage) checkApplicationLocked(tenantID uuid.UUID, clientID string, profileID, groupID, except uuid.UUID) error {
+	for _, existing := range s.applications {
+		if existing.TenantID == tenantID && existing.ClientID == clientID && existing.ID != except {
+			return fmt.Errorf("client_id %q: %w", clientID, port.ErrAlreadyExists)
+		}
+	}
+	if profile, ok := s.profiles[profileID]; !ok || profile.TenantID != tenantID {
+		return fmt.Errorf("profile %s of tenant %s: %w", profileID, tenantID, port.ErrProfileNotFound)
+	}
+	if group, ok := s.groups[groupID]; !ok || group.TenantID != tenantID {
+		return fmt.Errorf("group %s of tenant %s: %w", groupID, tenantID, port.ErrGroupNotFound)
+	}
 	return nil
 }
 
@@ -125,6 +140,8 @@ func (s *Storage) GetDynamicApplicationsSummary(ctx context.Context, tenantUUID 
 			})
 		}
 	}
+	// the most recently used first, as the database lists them
+	sort.SliceStable(result, func(i, j int) bool { return result[i].LastUsedAt.After(result[j].LastUsedAt) })
 	return result, nil
 }
 
@@ -154,6 +171,7 @@ func (s *Storage) GetStaticApplicationsSummary(ctx context.Context, tenantUUID u
 			})
 		}
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].ApplicationName < result[j].ApplicationName })
 	return result, nil
 }
 
@@ -167,11 +185,14 @@ func (s *Storage) CreateApplicationProfile(ctx context.Context, tenantUUID uuid.
 		return fmt.Errorf("repository: tenant UUID mismatch during profile creation")
 	}
 
+	nameKey := fmt.Sprintf("%s|%s", tenantUUID.String(), profile.ProfileName)
+	if _, taken := s.profileNames[nameKey]; taken {
+		return fmt.Errorf("profile name %q: %w", profile.ProfileName, port.ErrAlreadyExists)
+	}
+
 	clone := profile
 	clone.TenantID = tenantUUID
 	s.profiles[profile.ID] = &clone
-
-	nameKey := fmt.Sprintf("%s|%s", tenantUUID.String(), profile.ProfileName)
 	s.profileNames[nameKey] = profile.ID
 	return nil
 }
@@ -186,11 +207,14 @@ func (s *Storage) CreateApplicationGroup(ctx context.Context, tenantUUID uuid.UU
 		return fmt.Errorf("repository: tenant UUID mismatch during group creation")
 	}
 
+	nameKey := fmt.Sprintf("%s|%s", tenantUUID.String(), group.GroupName)
+	if _, taken := s.groupNames[nameKey]; taken {
+		return fmt.Errorf("group name %q: %w", group.GroupName, port.ErrAlreadyExists)
+	}
+
 	clone := group
 	clone.TenantID = tenantUUID
 	s.groups[group.ID] = &clone
-
-	nameKey := fmt.Sprintf("%s|%s", tenantUUID.String(), group.GroupName)
 	s.groupNames[nameKey] = group.ID
 	return nil
 }
@@ -204,10 +228,8 @@ func (s *Storage) CreateApplication(ctx context.Context, tenantUUID uuid.UUID, a
 		return fmt.Errorf("repository: tenant UUID mismatch during application creation")
 	}
 
-	for _, existing := range s.applications {
-		if existing.ClientID == app.ClientID && existing.TenantID == tenantUUID {
-			return fmt.Errorf("repository: client_id already exists for this tenant")
-		}
+	if err := s.checkApplicationLocked(tenantUUID, app.ClientID, app.ProfileID, app.GroupID, uuid.Nil); err != nil {
+		return err
 	}
 
 	clone := app
@@ -230,6 +252,9 @@ func (s *Storage) UpdateApplication(ctx context.Context, tenantUUID uuid.UUID, c
 
 	if target == nil {
 		return port.ErrApplicationNotFound
+	}
+	if err := s.checkApplicationLocked(tenantUUID, clientID, app.ProfileID, app.GroupID, target.ID); err != nil {
+		return err
 	}
 
 	target.ApplicationName = app.ApplicationName
@@ -258,7 +283,7 @@ func (s *Storage) DeleteApplication(ctx context.Context, tenantUUID uuid.UUID, c
 	}
 
 	if !found {
-		return fmt.Errorf("repository: application not found for deletion")
+		return fmt.Errorf("application %s of tenant %s: %w", clientID, tenantUUID, port.ErrApplicationNotFound)
 	}
 
 	// Evict the record node safely
@@ -274,13 +299,18 @@ func (s *Storage) UpdateApplicationGroup(ctx context.Context, tenantUUID uuid.UU
 	if !ok || existing.TenantID != tenantUUID {
 		return port.ErrGroupNotFound
 	}
+	newKey := fmt.Sprintf("%s|%s", tenantUUID.String(), group.GroupName)
+	if owner, taken := s.groupNames[newKey]; taken && owner != group.ID {
+		return fmt.Errorf("group name %q: %w", group.GroupName, port.ErrAlreadyExists)
+	}
 	delete(s.groupNames, fmt.Sprintf("%s|%s", tenantUUID.String(), existing.GroupName))
 	clone := group
 	clone.TenantID = tenantUUID
 	clone.IsSystem = existing.IsSystem
 	clone.CreatedAt = existing.CreatedAt
+	clone.UpdatedAt = time.Now().UTC() // as the database does on every update
 	s.groups[group.ID] = &clone
-	s.groupNames[fmt.Sprintf("%s|%s", tenantUUID.String(), group.GroupName)] = group.ID
+	s.groupNames[newKey] = group.ID
 	return nil
 }
 
@@ -292,13 +322,18 @@ func (s *Storage) UpdateApplicationProfile(ctx context.Context, tenantUUID uuid.
 	if !ok || existing.TenantID != tenantUUID {
 		return port.ErrProfileNotFound
 	}
+	newKey := fmt.Sprintf("%s|%s", tenantUUID.String(), profile.ProfileName)
+	if owner, taken := s.profileNames[newKey]; taken && owner != profile.ID {
+		return fmt.Errorf("profile name %q: %w", profile.ProfileName, port.ErrAlreadyExists)
+	}
 	delete(s.profileNames, fmt.Sprintf("%s|%s", tenantUUID.String(), existing.ProfileName))
 	clone := profile
 	clone.TenantID = tenantUUID
 	clone.IsSystem = existing.IsSystem
 	clone.CreatedAt = existing.CreatedAt
+	clone.UpdatedAt = time.Now().UTC() // as the database does on every update
 	s.profiles[profile.ID] = &clone
-	s.profileNames[fmt.Sprintf("%s|%s", tenantUUID.String(), profile.ProfileName)] = profile.ID
+	s.profileNames[newKey] = profile.ID
 	return nil
 }
 

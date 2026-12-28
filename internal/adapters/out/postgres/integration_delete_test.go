@@ -17,7 +17,7 @@ func seedApplication(t *testing.T, s *PostgresStorage, tenantID uuid.UUID, clien
 	t.Helper()
 	require.NoError(t, s.CreateApplication(context.Background(), tenantID, model.Application{
 		ID: uuid.New(), TenantID: tenantID, ProfileID: profileID, GroupID: groupID,
-		ApplicationName: clientID, ClientID: clientID, IsSystem: system,
+		ApplicationName: clientID, ClientID: clientID, IsEnabled: true, IsSystem: system,
 	}))
 }
 

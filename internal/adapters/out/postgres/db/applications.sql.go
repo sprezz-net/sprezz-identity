@@ -48,6 +48,7 @@ INSERT INTO applications (
     client_id,
     client_secret_hash,
     application_name,
+    is_enabled,
     is_system
 )
 SELECT
@@ -58,7 +59,8 @@ SELECT
     $5,
     $6,
     $7,
-    $8
+    $8,
+    $9
 FROM tenant
 `
 
@@ -70,6 +72,7 @@ type CreateApplicationParams struct {
 	ClientID         string      `json:"client_id"`
 	ClientSecretHash *string     `json:"client_secret_hash"`
 	ApplicationName  string      `json:"application_name"`
+	IsEnabled        bool        `json:"is_enabled"`
 	IsSystem         bool        `json:"is_system"`
 }
 
@@ -83,6 +86,7 @@ func (q *Queries) CreateApplication(ctx context.Context, arg CreateApplicationPa
 		arg.ClientID,
 		arg.ClientSecretHash,
 		arg.ApplicationName,
+		arg.IsEnabled,
 		arg.IsSystem,
 	)
 	return err
@@ -246,7 +250,7 @@ func (q *Queries) CreateApplicationProfile(ctx context.Context, arg CreateApplic
 	return err
 }
 
-const deleteApplication = `-- name: DeleteApplication :exec
+const deleteApplication = `-- name: DeleteApplication :execrows
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -264,9 +268,12 @@ type DeleteApplicationParams struct {
 }
 
 // DeleteApplication executes hard deletions on individual application profiles.
-func (q *Queries) DeleteApplication(ctx context.Context, arg DeleteApplicationParams) error {
-	_, err := q.db.Exec(ctx, deleteApplication, arg.TenantUuid, arg.ClientID)
-	return err
+func (q *Queries) DeleteApplication(ctx context.Context, arg DeleteApplicationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteApplication, arg.TenantUuid, arg.ClientID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteApplicationGroup = `-- name: DeleteApplicationGroup :execrows
@@ -978,7 +985,7 @@ func (q *Queries) RegisterApplication(ctx context.Context, arg RegisterApplicati
 	return id, err
 }
 
-const updateApplication = `-- name: UpdateApplication :exec
+const updateApplication = `-- name: UpdateApplication :execrows
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -1006,8 +1013,8 @@ type UpdateApplicationParams struct {
 }
 
 // UpdateApplication modifies top-level client structural profile definitions.
-func (q *Queries) UpdateApplication(ctx context.Context, arg UpdateApplicationParams) error {
-	_, err := q.db.Exec(ctx, updateApplication,
+func (q *Queries) UpdateApplication(ctx context.Context, arg UpdateApplicationParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateApplication,
 		arg.TenantUuid,
 		arg.ApplicationName,
 		arg.IsEnabled,
@@ -1015,10 +1022,13 @@ func (q *Queries) UpdateApplication(ctx context.Context, arg UpdateApplicationPa
 		arg.GroupID,
 		arg.ClientID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateApplicationGroup = `-- name: UpdateApplicationGroup :exec
+const updateApplicationGroup = `-- name: UpdateApplicationGroup :execrows
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -1061,8 +1071,8 @@ type UpdateApplicationGroupParams struct {
 }
 
 // UpdateApplicationGroup modifies top-level group boundaries and whitelist configurations.
-func (q *Queries) UpdateApplicationGroup(ctx context.Context, arg UpdateApplicationGroupParams) error {
-	_, err := q.db.Exec(ctx, updateApplicationGroup,
+func (q *Queries) UpdateApplicationGroup(ctx context.Context, arg UpdateApplicationGroupParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateApplicationGroup,
 		arg.TenantUuid,
 		arg.GroupName,
 		arg.IsEnabled,
@@ -1077,10 +1087,13 @@ func (q *Queries) UpdateApplicationGroup(ctx context.Context, arg UpdateApplicat
 		arg.BackChannelLogoutUri,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const updateApplicationProfile = `-- name: UpdateApplicationProfile :exec
+const updateApplicationProfile = `-- name: UpdateApplicationProfile :execrows
 WITH tenant AS (
     SELECT id
     FROM tenants
@@ -1123,8 +1136,8 @@ type UpdateApplicationProfileParams struct {
 }
 
 // UpdateApplicationProfile modifies token lifecycle parameters and cryptographic signature constraints.
-func (q *Queries) UpdateApplicationProfile(ctx context.Context, arg UpdateApplicationProfileParams) error {
-	_, err := q.db.Exec(ctx, updateApplicationProfile,
+func (q *Queries) UpdateApplicationProfile(ctx context.Context, arg UpdateApplicationProfileParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateApplicationProfile,
 		arg.TenantUuid,
 		arg.ProfileName,
 		arg.IsEnabled,
@@ -1139,5 +1152,8 @@ func (q *Queries) UpdateApplicationProfile(ctx context.Context, arg UpdateApplic
 		arg.SigningAlgorithm,
 		arg.ID,
 	)
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

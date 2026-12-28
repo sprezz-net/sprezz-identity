@@ -1,6 +1,7 @@
 package http
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -73,7 +74,7 @@ func (h *AdminApplicationHandler) finishFailedCreate(w http.ResponseWriter, r *h
 	}
 	errs := map[string]string{}
 	mergeFieldErrors(err, errs)
-	if strings.Contains(err.Error(), "already exists") {
+	if errors.Is(err, port.ErrAlreadyExists) || strings.Contains(err.Error(), "already exists") {
 		errs["client_id"] = "this client ID is already taken"
 	}
 	if len(errs) == 0 {

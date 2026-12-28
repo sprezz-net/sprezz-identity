@@ -98,7 +98,7 @@ SELECT
 FROM tenant
 RETURNING id;
 
--- name: UpdateApplication :exec
+-- name: UpdateApplication :execrows
 -- UpdateApplication modifies top-level client structural profile definitions.
 WITH tenant AS (
     SELECT id
@@ -284,6 +284,7 @@ INSERT INTO applications (
     client_id,
     client_secret_hash,
     application_name,
+    is_enabled,
     is_system
 )
 SELECT
@@ -294,10 +295,11 @@ SELECT
     @client_id,
     @client_secret_hash,
     @application_name,
+    @is_enabled,
     @is_system
 FROM tenant;
 
--- name: DeleteApplication :exec
+-- name: DeleteApplication :execrows
 -- DeleteApplication executes hard deletions on individual application profiles.
 WITH tenant AS (
     SELECT id
@@ -309,7 +311,7 @@ DELETE FROM applications
 WHERE client_id = @client_id
   AND tenant_id = (SELECT id FROM tenant);
 
--- name: UpdateApplicationProfile :exec
+-- name: UpdateApplicationProfile :execrows
 -- UpdateApplicationProfile modifies token lifecycle parameters and cryptographic signature constraints.
 WITH tenant AS (
     SELECT id
@@ -335,7 +337,7 @@ FROM tenant
 WHERE p.id = @id::uuid
   AND p.tenant_id = tenant.id;
 
--- name: UpdateApplicationGroup :exec
+-- name: UpdateApplicationGroup :execrows
 -- UpdateApplicationGroup modifies top-level group boundaries and whitelist configurations.
 WITH tenant AS (
     SELECT id
