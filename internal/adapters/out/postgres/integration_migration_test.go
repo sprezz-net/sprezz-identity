@@ -219,7 +219,7 @@ func TestIntegration_Migration00040MakesAClientIDUniquePerTenant(t *testing.T) {
 	assert.NoError(t, insertClient("customer.example.com", "customer-profile", "customer-group", "admin_ui"), "after: another tenant can use the same ID")
 	assert.Error(t, insertClient("customer.example.com", "customer-profile", "customer-group", "admin_ui"), "but a tenant cannot use one twice")
 	var indexes int
-	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'applications' AND indexdef LIKE '%(tenant_id, client_id)%'`).Scan(&indexes))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'applications' AND indexdef LIKE '%(tenant_id, client_id)%'`).Scan(&indexes))
 	assert.Equal(t, 1, indexes, "one index serves the pair")
 
 	err := goose.DownToContext(ctx, db, "migrations", 39)
