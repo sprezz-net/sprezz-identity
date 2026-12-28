@@ -30,6 +30,13 @@ func TestTenantService_CreateTenant(t *testing.T) {
 	storage.ResolveTenantByUUIDMock.Set(func(ctx context.Context, id uuid.UUID) (*model.Tenant, error) {
 		return &model.Tenant{ID: id, Name: "My Tenant", Domain: "my-tenant.com", IsActive: true}, nil
 	})
+	// the provisioning runs in one transaction, on the storage the transaction hands out
+	storage.InTransactionMock.Set(func(ctx context.Context, fn func(txRepo port.Storage) error) error {
+		return fn(struct {
+			port.Storage
+			port.AdminStorage
+		}{Storage: storage, AdminStorage: adminStorage})
+	})
 	// no administrative tenant yet: there is no console group to create
 	storage.ResolveTenantByDomainMock.Expect(minimock.AnyContext, "admin-domain.com").Return(nil, port.ErrTenantNotFound)
 
@@ -262,4 +269,69 @@ func TestTenantService_FollowDomainChangeMovesTheConsoleGroup(t *testing.T) {
 	group, err := w.consoleGroup(t, acme)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"https://acme.example.net/admin"}, group.PostLogoutRedirectURIs)
+}
+
+// Creating a tenant writes the tenant, its partitions, the link to the administrative sign-in and the group its console
+// registers in. It is one step: a failure anywhere leaves nothing behind, so the same request can be made again.
+func TestCreateTenant_AFailureAtAnyStepLeavesNothingBehindAndTheRequestCanBeRepeated(t *testing.T) {
+	for _, step := range []string{"tenant", "partition", "provider", "group"} {
+		t.Run("failing at the "+step, func(t *testing.T) {
+			w := newConsoleWorld(t)
+			svc, state := w.flakyTenantService(t)
+			before := w.footprint(t)
+			cmd := port.CreateTenantCommand{TenantName: "Acme", DomainName: "acme.example.com"}
+
+			state.failOn, state.remaining = step, 1
+			_, err := svc.CreateTenant(context.Background(), cmd)
+
+			require.ErrorIs(t, err, errInjected)
+			_, err = w.storage.ResolveTenantByDomain(context.Background(), cmd.DomainName)
+			assert.ErrorIs(t, err, port.ErrTenantNotFound, "the domain is free again")
+			assert.Equal(t, before, w.footprint(t), "no tenant, partition, provider or group is left")
+
+			tenant, err := svc.CreateTenant(context.Background(), cmd)
+
+			require.NoError(t, err, "the same request goes through the second time")
+			group, err := w.consoleGroup(t, tenant)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"https://acme.example.com/oauth/federation/callback"}, group.RedirectURIs)
+		})
+	}
+}
+
+// The case behind the change: the group of the console was the last write, and when it failed the tenant stayed, with a
+// console that could never register. Now the tenant is created again and its console signs in.
+func TestCreateTenant_ATenantCreatedAfterAFailedAttemptCanOpenItsConsole(t *testing.T) {
+	w := newConsoleWorld(t)
+	svc, state := w.flakyTenantService(t)
+	cmd := port.CreateTenantCommand{TenantName: "Acme", DomainName: "acme.example.com"}
+
+	state.failOn, state.remaining = "group", 1
+	_, err := svc.CreateTenant(context.Background(), cmd)
+	require.ErrorIs(t, err, errInjected)
+	tenant, err := svc.CreateTenant(context.Background(), cmd)
+	require.NoError(t, err)
+
+	s := newConsoleSignIn(t, w)
+	require.NoError(t, s.signIn(tenant, "https://acme.example.com/oauth/federation/callback"))
+	provider, err := w.storage.GetIdentityProviderByAlias(context.Background(), tenant.ID, model.AdminSSOAliasName)
+	require.NoError(t, err)
+	assert.NotEmpty(t, provider.Config.ClientID, "the console registered its client")
+}
+
+// A domain belongs to one tenant: creating a second one for it is refused as a conflict, and the first tenant is
+// untouched. The caller can tell that from a failure that is worth repeating.
+func TestCreateTenant_ADomainThatIsTakenIsRefusedAsAConflict(t *testing.T) {
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "acme.example.com")
+	before := w.footprint(t)
+
+	_, err := w.svc.CreateTenant(context.Background(), port.CreateTenantCommand{TenantName: "Impostor", DomainName: "acme.example.com"})
+
+	require.ErrorIs(t, err, port.ErrAlreadyExists)
+	assert.Equal(t, before, w.footprint(t), "nothing of the second attempt is left")
+	kept, err := w.storage.ResolveTenantByDomain(context.Background(), "acme.example.com")
+	require.NoError(t, err)
+	assert.Equal(t, acme.ID, kept.ID)
+	assert.Equal(t, "acme.example.com", kept.Name)
 }

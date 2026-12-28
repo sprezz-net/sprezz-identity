@@ -42,22 +42,50 @@ func NewTenantService(
 	}
 }
 
+// CreateTenant provisions a tenant: its record and default partition, the administrative partition, the link to the
+// administrative tenant's sign-in and the group its console registers in. All of it happens in one transaction, so a
+// failure at any step leaves nothing behind and the same request can be made again.
 func (s *TenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantCommand) (*model.Tenant, error) {
-	if cmd.TenantName == "" {
-		return nil, fmt.Errorf("tenant name is required")
-	}
-	if cmd.DomainName == "" {
-		return nil, fmt.Errorf("canonical domain is required")
+	newTenant, err := s.newTenantRecord(cmd)
+	if err != nil {
+		return nil, err
 	}
 
-	scheme := model.SchemeHttps
+	err = s.storage.InTransaction(ctx, func(txRepo port.Storage) error {
+		txAdmin, ok := txRepo.(port.AdminStorage)
+		if !ok {
+			return fmt.Errorf("tenant_service: storage repository context type assertion failure")
+		}
+		return s.provisionTenant(ctx, txRepo, txAdmin, newTenant)
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return s.storage.ResolveTenantByUUID(ctx, newTenant.ID)
+}
+
+// tenantScheme is the scheme the tenants of this installation are served on.
+func (s *TenantService) tenantScheme() string {
 	if s.appEnv == "local" {
 		// Allow to listen on localhost for local development on non-secure port
-		scheme = model.SchemeHttp
+		return model.SchemeHttp
+	}
+	return model.SchemeHttps
+}
+
+// newTenantRecord validates the command and builds the tenant it describes, with its defaults.
+func (s *TenantService) newTenantRecord(cmd port.CreateTenantCommand) (model.Tenant, error) {
+	if cmd.TenantName == "" {
+		return model.Tenant{}, fmt.Errorf("tenant name is required")
+	}
+	if cmd.DomainName == "" {
+		return model.Tenant{}, fmt.Errorf("canonical domain is required")
 	}
 
+	scheme := s.tenantScheme()
 	baseURL := scheme + "://" + cmd.DomainName
-	newTenant := model.Tenant{
+	return model.Tenant{
 		ID:        uuid.New(),
 		Name:      cmd.TenantName,
 		Domain:    cmd.DomainName,
@@ -75,67 +103,65 @@ func (s *TenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantC
 			},
 			AllowSignup: false,
 		},
-	}
+	}, nil
+}
 
+// provisionTenant writes everything a new tenant consists of, on the storage of the transaction it runs in.
+func (s *TenantService) provisionTenant(ctx context.Context, txRepo port.Storage, txAdmin port.AdminStorage, tenant model.Tenant) error {
 	// 1. Persist the new tenant first to get the ID for partition creation
-	if err := s.adminStorage.CreateTenant(ctx, newTenant); err != nil {
-		return nil, err
+	if err := txAdmin.CreateTenant(ctx, tenant); err != nil {
+		return err
 	}
 
 	// 2. Provision the administrative partition
-	p2, err := s.adminStorage.CreatePartition(ctx, newTenant.ID, "Sprezz Admin", model.AdminPartitionAliasName)
+	adminPartition, err := txAdmin.CreatePartition(ctx, tenant.ID, "Sprezz Admin", model.AdminPartitionAliasName)
 	if err != nil {
-		return nil, fmt.Errorf("create sprezz admin partition: %w", err)
+		return fmt.Errorf("create sprezz admin partition: %w", err)
 	}
 
 	// 3. Secure the admin partition with an OIDC identity provider pointing to the root admin domain
-	adminIssuerURL := scheme + "://" + s.adminDomain
-	adminDiscoveryEndpoint := adminIssuerURL + port.RouteWellKnownOpenIDConfig
-
-	idpConfig := model.IdentityProviderConfig{
-		DiscoveryEndpoint:     adminDiscoveryEndpoint,
-		AuthorizationEndpoint: adminIssuerURL + port.RouteAuthorize,
-		TokenEndpoint:         adminIssuerURL + port.RouteToken,
-		JwksURI:               adminIssuerURL + port.RouteWellKnownKeys,
-		EndSessionEndpoint:    adminIssuerURL + port.RouteLogout,
-		// Signing out of the console has to end the session at the admin tenant too, or its silent SSO signs the
-		// browser straight back in.
-		SLOEnabled: true,
-		// The console is a public client of the admin tenant, which requires PKCE of it. It is switched on here and not left
-		// to the admin tenant's discovery document, so a console sign-in never depends on that being fetched and read.
-		PkceEnabled:       true,
-		DCRMode:           model.DCRModeSoftwareStatement,
-		Scopes:            []string{"openid", "profile", "email"},
-		AutoProvisionUser: true,
-		AutoVerifyEmail:   true,
+	idp := s.adminSSOProvider(tenant.ID, adminPartition.ID)
+	if _, err := s.idpService.withStorage(txRepo, txAdmin).CreateSystemIdentityProvider(ctx, tenant.ID, idp); err != nil {
+		return fmt.Errorf("failed to broker secure administrative idp configuration: %w", err)
 	}
 
-	idp := model.IdentityProvider{
+	// 4. The console of the new tenant signs in through the administrative tenant, as a client registered in a group of
+	// its own that holds the exact URIs of this tenant.
+	return ensureConsoleGroup(ctx, txRepo, txAdmin, s.adminDomain, tenant, s.clock.Now())
+}
+
+// adminSSOProvider is the OIDC provider that links the admin partition of a tenant to the administrative tenant.
+func (s *TenantService) adminSSOProvider(tenantID uuid.UUID, partitionID int64) model.IdentityProvider {
+	adminIssuerURL := s.tenantScheme() + "://" + s.adminDomain
+
+	return model.IdentityProvider{
 		ID:          uuid.New(),
-		TenantID:    newTenant.ID,
+		TenantID:    tenantID,
 		IDPType:     model.OpenIDConnectIDPType,
 		Enabled:     true,
 		Alias:       model.AdminSSOAliasName,
 		Name:        "Administrative SSO",
 		IsSystem:    true,
-		PartitionID: p2.ID,
+		PartitionID: partitionID,
 		Issuer:      adminIssuerURL,
-		Config:      idpConfig,
+		Config: model.IdentityProviderConfig{
+			DiscoveryEndpoint:     adminIssuerURL + port.RouteWellKnownOpenIDConfig,
+			AuthorizationEndpoint: adminIssuerURL + port.RouteAuthorize,
+			TokenEndpoint:         adminIssuerURL + port.RouteToken,
+			JwksURI:               adminIssuerURL + port.RouteWellKnownKeys,
+			EndSessionEndpoint:    adminIssuerURL + port.RouteLogout,
+			// Signing out of the console has to end the session at the admin tenant too, or its silent SSO signs the
+			// browser straight back in.
+			SLOEnabled: true,
+			// The console is a public client of the admin tenant, which requires PKCE of it. It is switched on here and not
+			// left to the admin tenant's discovery document, so a console sign-in never depends on that being fetched.
+			PkceEnabled:       true,
+			DCRMode:           model.DCRModeSoftwareStatement,
+			Scopes:            []string{"openid", "profile", "email"},
+			AutoProvisionUser: true,
+			AutoVerifyEmail:   true,
+		},
 	}
-
-	// 6. Call the Identity Provider domain service to register the OIDC link safely
-	_, err = s.idpService.CreateSystemIdentityProvider(ctx, newTenant.ID, idp)
-	if err != nil {
-		return nil, fmt.Errorf("failed to broker secure administrative idp configuration: %w", err)
-	}
-
-	// 7. The console of the new tenant signs in through the administrative tenant, as a client registered in a group of
-	// its own that holds the exact URIs of this tenant.
-	if err := ensureConsoleGroup(ctx, s.storage, s.adminStorage, s.adminDomain, newTenant, s.clock.Now()); err != nil {
-		return nil, err
-	}
-
-	return s.storage.ResolveTenantByUUID(ctx, newTenant.ID)
 }
 
 // ResolveTenantContext handles runtime domain-to-tenant verification mappings.

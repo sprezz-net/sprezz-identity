@@ -798,74 +798,54 @@ func (s *PostgresStorage) CreateApplicationProfile(ctx context.Context, tenantUU
 
 // CreateApplicationGroup registers an independent authorization group parameter constraint boundary block.
 func (s *PostgresStorage) CreateApplicationGroup(ctx context.Context, tenantUUID uuid.UUID, group model.ApplicationGroup) error {
-	// 1. Initialize a transactional context block to guarantee strict relational safety [fail-secure]
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("storage: failed to initiate group creation transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }() // Safe implicit rollback guard loop if an operation panics
-
-	// Bind the transactional handles straight to your compiled query container
-	txQueries := s.queries.WithTx(tx)
-
 	var pgDefaultIDPID pgtype.UUID
 	if group.DefaultIDPID != nil {
 		pgDefaultIDPID = toPGUUID(*group.DefaultIDPID)
 	}
 
-	// 2. Provision the parent row record inside the core groups table
-	err = txQueries.CreateApplicationGroup(ctx, sqlcdb.CreateApplicationGroupParams{
-		ID:                     toPGUUID(group.ID),
-		GroupName:              group.GroupName,
-		IsEnabled:              group.IsEnabled,
-		IsSystem:               group.IsSystem,
-		AllowedScopes:          group.AllowedScopes,
-		DefaultScopes:          group.DefaultScopes,
-		AllowedAudiences:       group.AllowedAudiences,
-		DefaultIdpID:           pgDefaultIDPID,
-		RedirectUri:            group.RedirectURI,
-		RedirectUris:           group.RedirectURIs,
-		PostLogoutRedirectUris: group.PostLogoutRedirectURIs,
-		FrontChannelLogoutUri:  &group.FrontChannelLogoutURI,
-		BackChannelLogoutUri:   &group.BackChannelLogoutURI,
-		TenantUuid:             toPGUUID(tenantUUID),
+	// The group and its provider links are written together; inside InTransaction they join the caller's transaction.
+	return s.joinTx(ctx, "group creation", func(q *sqlcdb.Queries) error {
+		err := q.CreateApplicationGroup(ctx, sqlcdb.CreateApplicationGroupParams{
+			ID:                     toPGUUID(group.ID),
+			GroupName:              group.GroupName,
+			IsEnabled:              group.IsEnabled,
+			IsSystem:               group.IsSystem,
+			AllowedScopes:          group.AllowedScopes,
+			DefaultScopes:          group.DefaultScopes,
+			AllowedAudiences:       group.AllowedAudiences,
+			DefaultIdpID:           pgDefaultIDPID,
+			RedirectUri:            group.RedirectURI,
+			RedirectUris:           group.RedirectURIs,
+			PostLogoutRedirectUris: group.PostLogoutRedirectURIs,
+			FrontChannelLogoutUri:  &group.FrontChannelLogoutURI,
+			BackChannelLogoutUri:   &group.BackChannelLogoutURI,
+			TenantUuid:             toPGUUID(tenantUUID),
+		})
+		if err != nil {
+			return fmt.Errorf("storage: failed to create application group: %w", mapConstraintViolation(err))
+		}
+		return bindGroupProviders(ctx, q, tenantUUID, group)
 	})
+}
+
+// bindGroupProviders records which identity providers a new group allows.
+func bindGroupProviders(ctx context.Context, q *sqlcdb.Queries, tenantUUID uuid.UUID, group model.ApplicationGroup) error {
+	if len(group.AllowedIDPIDs) == 0 {
+		return nil
+	}
+	tenantID, err := q.GetTenantIDByUUID(ctx, toPGUUID(tenantUUID))
 	if err != nil {
-		return fmt.Errorf("storage: failed to create application group: %w", mapConstraintViolation(err))
+		return fmt.Errorf("storage: failed to resolve tenant internal ID: %w", err)
 	}
 
-	// 3. Conditional Batch Step: Only stream join entries if whitelisted providers are specified
-	if len(group.AllowedIDPIDs) > 0 {
-		tenantID, err := txQueries.GetTenantIDByUUID(ctx, toPGUUID(tenantUUID))
-		if err != nil {
-			return fmt.Errorf("storage: failed to resolve tenant internal ID: %w", err)
-		}
-
-		// Map our type-safe Go domain slices into the SQLC-generated COPY layout schema matrix
-		batchEntries := make([]sqlcdb.BindIdentityProvidersToGroupParams, len(group.AllowedIDPIDs))
-
-		pgGroupUUID := toPGUUID(group.ID)
-
-		for i, idpID := range group.AllowedIDPIDs {
-			batchEntries[i] = sqlcdb.BindIdentityProvidersToGroupParams{
-				GroupID:  pgGroupUUID,
-				IdpID:    toPGUUID(idpID),
-				TenantID: tenantID,
-			}
-		}
-
-		// Execute ultra-fast streaming injection over the native PostgreSQL COPY protocol [O(1) insertion pass]
-		_, err = txQueries.BindIdentityProvidersToGroup(ctx, batchEntries)
-		if err != nil {
-			return fmt.Errorf("storage: failed to stream mapping indices into permission join matrix: %w", err)
-		}
+	pgGroupUUID := toPGUUID(group.ID)
+	entries := make([]sqlcdb.BindIdentityProvidersToGroupParams, len(group.AllowedIDPIDs))
+	for i, idpID := range group.AllowedIDPIDs {
+		entries[i] = sqlcdb.BindIdentityProvidersToGroupParams{GroupID: pgGroupUUID, IdpID: toPGUUID(idpID), TenantID: tenantID}
 	}
-
-	// 4. Lock and commit all mutations down to disk atomically
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("storage: transaction serialization lock commit phase rejected: %w", err)
+	if _, err := q.BindIdentityProvidersToGroup(ctx, entries); err != nil {
+		return fmt.Errorf("storage: failed to stream mapping indices into permission join matrix: %w", err)
 	}
-
 	return nil
 }
 

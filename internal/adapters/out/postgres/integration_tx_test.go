@@ -3,7 +3,10 @@ package postgres
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"testing"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -164,4 +167,123 @@ func TestIntegration_ATransactionInsideATransactionIsTheSameOne(t *testing.T) {
 		require.NoError(t, err)
 		assert.True(t, w.exists(t, "nested-3"))
 	})
+}
+
+// Creating a tenant is several writes: the tenant, its default partition, a second partition, a provider and a group
+// of the administrative tenant. When they are made inside InTransaction a failure at the end has to take all of them
+// back, and the same request has to work the next time.
+func TestIntegration_ACreatedTenantIsGoneWhenALaterStepOfTheTransactionFails(t *testing.T) {
+	w := newTxWorld(t)
+	ctx := context.Background()
+	newTenant := model.Tenant{
+		ID: uuid.New(), Name: "Acme", Domain: "acme-tx.example.com", IsActive: true, CreatedAt: time.Now(),
+		Config: model.TenantConfig{PredefinedScopes: []string{"openid"}, PredefinedAudiences: []string{}, RedirectWhitelist: []string{}},
+	}
+	usageBefore, err := w.s.GetAllTenantUsage(ctx)
+	require.NoError(t, err)
+
+	provision := func(tx port.AdminStorage) error {
+		require.NoError(t, tx.CreateTenant(ctx, newTenant))
+		partition, err := tx.CreatePartition(ctx, newTenant.ID, "Admin", "admin")
+		require.NoError(t, err)
+		require.NoError(t, tx.CreateIdentityProvider(ctx, newTenant.ID, model.IdentityProvider{
+			ID: uuid.New(), TenantID: newTenant.ID, IDPType: model.OpenIDConnectIDPType, Enabled: true, Alias: "admin-sso",
+			Name: "SSO", PartitionID: partition.ID, Issuer: "https://admin.example.com",
+		}))
+		return tx.CreateApplicationGroup(ctx, w.tn.id, testGroupRow(w.tn.id, "console-"+newTenant.ID.String(), true, w.tn.localIDP))
+	}
+
+	err = w.inTx(t, func(tx port.AdminStorage) error {
+		require.NoError(t, provision(tx))
+		return errDeliveryFailed
+	})
+
+	require.ErrorIs(t, err, errDeliveryFailed)
+	_, err = w.s.ResolveTenantByDomain(ctx, newTenant.Domain)
+	assert.ErrorIs(t, err, port.ErrTenantNotFound, "the tenant is gone and its domain is free")
+	_, err = w.s.GetGroupByName(ctx, w.tn.id, "console-"+newTenant.ID.String())
+	assert.ErrorIs(t, err, port.ErrGroupNotFound, "so is the group made in the other tenant")
+	usageAfter, err := w.s.GetAllTenantUsage(ctx)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, usageBefore, usageAfter, "no partition, provider or group is left anywhere")
+
+	require.NoError(t, w.inTx(t, provision), "and the same writes commit when nothing fails")
+	kept, err := w.s.ResolveTenantByDomain(ctx, newTenant.Domain)
+	require.NoError(t, err)
+	assert.Equal(t, newTenant.ID, kept.ID)
+}
+
+// Outside a transaction the two multi-row writes still commit on their own, as before.
+func TestIntegration_ATenantAndAGroupCreatedOutsideATransactionAreKept(t *testing.T) {
+	w := newTxWorld(t)
+	ctx := context.Background()
+	tenant := model.Tenant{ID: uuid.New(), Name: "Solo", Domain: "solo.example.com", IsActive: true, CreatedAt: time.Now(),
+		Config: model.TenantConfig{PredefinedScopes: []string{"openid"}, PredefinedAudiences: []string{}, RedirectWhitelist: []string{}}}
+
+	require.NoError(t, w.s.CreateTenant(ctx, tenant))
+	require.NoError(t, w.s.CreateApplicationGroup(ctx, w.tn.id, testGroupRow(w.tn.id, "solo-group", false, w.tn.localIDP)))
+
+	parts, err := w.s.GetPartitions(ctx, tenant.ID)
+	require.NoError(t, err)
+	assert.Len(t, parts, 1, "the tenant has its default partition")
+	group, err := w.s.GetGroupByName(ctx, w.tn.id, "solo-group")
+	require.NoError(t, err)
+	assert.Equal(t, []uuid.UUID{w.tn.localIDP}, group.AllowedIDPIDs, "and the group its provider links")
+}
+
+// A domain belongs to one tenant. Another tenant asking for it is a conflict the caller can recognise, and the tenant
+// that has it is not changed; saving a tenant again, even to another domain, is still an update.
+func TestIntegration_ATenantDomainThatIsTakenIsAConflict(t *testing.T) {
+	s := newIntegrationStorage(t)
+	ctx := context.Background()
+	owner := seedTenant(t, s, "taken.example.com", false)
+
+	err := s.CreateTenant(ctx, model.Tenant{ID: uuid.New(), Name: "Impostor", Domain: "taken.example.com", IsActive: true, CreatedAt: time.Now(),
+		Config: model.TenantConfig{PredefinedScopes: []string{"openid"}, PredefinedAudiences: []string{}, RedirectWhitelist: []string{}}})
+
+	require.ErrorIs(t, err, port.ErrAlreadyExists)
+	kept, err := s.ResolveTenantByDomain(ctx, "taken.example.com")
+	require.NoError(t, err)
+	assert.Equal(t, owner.id, kept.ID)
+	assert.Equal(t, "taken.example.com", kept.Name, "the name of the tenant that has the domain is unchanged")
+
+	kept.Domain = "moved.example.com"
+	require.NoError(t, s.CreateTenant(ctx, *kept), "the owner itself may still change its domain")
+	_, err = s.ResolveTenantByDomain(ctx, "moved.example.com")
+	require.NoError(t, err)
+}
+
+// Two creations of one domain at the same moment, in a transaction each: one wins and the other is refused as a
+// conflict, and the loser leaves nothing behind.
+func TestIntegration_TwoTransactionsCreatingOneDomainLeaveOneTenant(t *testing.T) {
+	w := newTxWorld(t)
+	ctx := context.Background()
+
+	for round := range 15 {
+		domain := fmt.Sprintf("race-%d.example.com", round)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range errs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = w.s.InTransaction(ctx, func(txRepo port.Storage) error {
+					tx := txRepo.(port.AdminStorage)
+					return tx.CreateTenant(ctx, model.Tenant{ID: uuid.New(), Name: domain, Domain: domain, IsActive: true, CreatedAt: time.Now(),
+						Config: model.TenantConfig{PredefinedScopes: []string{"openid"}, PredefinedAudiences: []string{}, RedirectWhitelist: []string{}}})
+				})
+			}()
+		}
+		wg.Wait()
+
+		won := 0
+		for _, err := range errs {
+			if err == nil {
+				won++
+			} else {
+				assert.ErrorIs(t, err, port.ErrAlreadyExists, "the loser is told the domain is taken")
+			}
+		}
+		assert.Equal(t, 1, won, "round %d: exactly one transaction creates the tenant", round)
+	}
 }

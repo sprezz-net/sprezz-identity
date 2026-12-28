@@ -135,10 +135,14 @@ func (s *Storage) CreateTenant(ctx context.Context, tenant model.Tenant) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	// Maintain idempotent unique domain constraints matching your SQL logic
-	for _, existing := range s.tenants {
-		if existing.ID == tenant.ID && existing.Domain != tenant.Domain {
-			return fmt.Errorf("tenant with UUID %s already exists", tenant.ID)
+	// The domain belongs to one tenant, as the unique index of the database has it. The tenant UUID is the upsert key:
+	// saving a tenant again replaces it, and a changed domain moves it.
+	if holder, taken := s.tenants[tenant.Domain]; taken && holder.ID != tenant.ID {
+		return fmt.Errorf("tenant domain %q: %w", tenant.Domain, port.ErrAlreadyExists)
+	}
+	for domain, existing := range s.tenants {
+		if existing.ID == tenant.ID && domain != tenant.Domain {
+			delete(s.tenants, domain)
 		}
 	}
 

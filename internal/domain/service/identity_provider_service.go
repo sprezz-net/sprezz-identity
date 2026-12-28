@@ -31,6 +31,13 @@ func NewIdentityProviderService(storage port.Storage, adminStorage port.AdminSto
 	}
 }
 
+// withStorage is this service working on the storage of a transaction, so what it writes joins that transaction.
+func (s *IdentityProviderService) withStorage(storage port.Storage, adminStorage port.AdminStorage) *IdentityProviderService {
+	txService := *s
+	txService.storage, txService.adminStorage = storage, adminStorage
+	return &txService
+}
+
 func (s *IdentityProviderService) GetIdentityProviders(ctx context.Context, tenantID uuid.UUID) ([]model.IdentityProvider, error) {
 	return s.storage.GetIdentityProviders(ctx, tenantID)
 }

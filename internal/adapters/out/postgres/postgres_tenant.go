@@ -199,87 +199,65 @@ func (s *PostgresStorage) GetAllTenants(ctx context.Context) ([]model.Tenant, er
 	return tenants, nil
 }
 
-// CreateTenant persists a tenant record and automatically initializes its
-// default partition as a single, atomic transactional side effect.
+// CreateTenant saves a tenant record and gives a new tenant its default partition. Both are written together: inside
+// InTransaction they join the transaction of the caller, so a creation that fails later leaves neither behind.
+//
+// The tenant UUID is the conflict key, so saving a tenant again updates it. A different tenant that already holds the
+// domain is refused with port.ErrAlreadyExists.
 func (s *PostgresStorage) CreateTenant(ctx context.Context, tenant model.Tenant) error {
-	// 1. Initialize a transactional block to guarantee strict atomic data safety
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("storage: failed to initiate create tenant transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }() // Safe fail-secure rollback loop
-
-	txQueries := s.queries.WithTx(tx)
-	pgTenantUUID := toPGUUID(tenant.ID)
-
-	// Safely resolve the nullable default partition pointer to a primitive int64
-	var defaultPartitionID int64
-	if tenant.DefaultPartition != nil {
-		defaultPartitionID = *tenant.DefaultPartition
-	}
-
-	// Marshal your tenant config matrix safely down to JSON bytes for the jsonb column
 	configBytes, err := json.Marshal(tenant.Config)
 	if err != nil {
 		return fmt.Errorf("storage: failed to marshal tenant config payload: %w", err)
 	}
 
-	// 2. Insert or update the root tenant record using your exact column layout structure.
-	// Aligned precisely to your true compiled db.CreateTenantParams generated signature.
-	internalTenantID, err := txQueries.CreateTenant(ctx, sqlcdb.CreateTenantParams{
-		TenantUuid:       pgTenantUUID,
-		Name:             tenant.Name,
-		DomainName:       tenant.Domain,
-		IsActive:         tenant.IsActive,
-		IsSystem:         tenant.IsSystem,
-		CreatedAt:        toPGTimestamptz(tenant.CreatedAt),
-		Config:           configBytes,
-		DefaultPartition: defaultPartitionID, // Passed cleanly as a primitive int64
-		EncryptedDek:     nil,                // Safely isolated here to satisfy sqlc generation criteria
-		DekNonce:         nil,                // Safely isolated here to satisfy sqlc generation criteria
+	return s.joinTx(ctx, "create tenant", func(q *sqlcdb.Queries) error {
+		internalTenantID, err := q.CreateTenant(ctx, sqlcdb.CreateTenantParams{
+			TenantUuid:       toPGUUID(tenant.ID),
+			Name:             tenant.Name,
+			DomainName:       tenant.Domain,
+			IsActive:         tenant.IsActive,
+			IsSystem:         tenant.IsSystem,
+			CreatedAt:        toPGTimestamptz(tenant.CreatedAt),
+			Config:           configBytes,
+			DefaultPartition: defaultPartitionOf(tenant),
+			EncryptedDek:     nil, // the upsert keeps the stored key when none is given
+			DekNonce:         nil,
+		})
+		if err != nil {
+			return fmt.Errorf("storage: failed to persist tenant profile row: %w", mapConstraintViolation(err))
+		}
+		return ensureDefaultPartition(ctx, q, internalTenantID, tenant.ID)
 	})
-	if err != nil {
-		return fmt.Errorf("storage: failed to persist tenant profile row: %w", err)
-	}
+}
 
-	// 3. ENCAPSULATED SIDE EFFECT: Verify and automate default partition initialization
-	// Uses the int32 primary key returned directly by your compiled row execution pass
-	existingPartitions, err := txQueries.GetPartitionsByInternalTenantID(ctx, internalTenantID)
+// defaultPartitionOf is the default partition of a tenant, or 0 when it has none yet.
+func defaultPartitionOf(tenant model.Tenant) int64 {
+	if tenant.DefaultPartition == nil {
+		return 0
+	}
+	return *tenant.DefaultPartition
+}
+
+// ensureDefaultPartition gives a tenant without any partition its "default" one and points the tenant at it.
+func ensureDefaultPartition(ctx context.Context, q *sqlcdb.Queries, internalTenantID int32, tenantID uuid.UUID) error {
+	existing, err := q.GetPartitionsByInternalTenantID(ctx, internalTenantID)
 	if err != nil {
 		return fmt.Errorf("storage: failed to evaluate pre-existing tenant partitions matrix: %w", err)
 	}
-
-	// If no partitions exist yet for this brand new tenant record, create the default boundary block
-	if len(existingPartitions) == 0 {
-		// Insert the canonical default partition linked to the returned internal integer tenant ID
-		newPartition, err := txQueries.InsertPartition(ctx, sqlcdb.InsertPartitionParams{
-			TenantID:  internalTenantID, // Satisfies the generated int32 constraint
-			Name:      "default",
-			AliasName: "default",
-		})
-		if err != nil {
-			return fmt.Errorf("storage: failed to initialize automated default partition: %w", err)
-		}
-
-		// Self-link the tenant back to its newly created default partition integer ID instantly
-		err = txQueries.UpdateTenantDefaultPartition(ctx, sqlcdb.UpdateTenantDefaultPartitionParams{
-			TenantUuid:       pgTenantUUID,
-			DefaultPartition: int64(newPartition.ID), // Matches the generated int64 column target
-		})
-		if err != nil {
-			return fmt.Errorf("storage: failed to bind tenant default partition relation node: %w", err)
-		}
-
-		// Synchronize your in-memory domain tracking pointer for downstream service consumption code
-		allocatedID := int64(newPartition.ID)
-		tenant.DefaultPartition = &allocatedID
+	if len(existing) > 0 {
+		return nil
 	}
 
-	// 4. Commit everything down to disk safely
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("storage: failed to lock and commit tenant side-effect transaction: %w", err)
+	partition, err := q.InsertPartition(ctx, sqlcdb.InsertPartitionParams{TenantID: internalTenantID, Name: "default", AliasName: "default"})
+	if err != nil {
+		return fmt.Errorf("storage: failed to initialize automated default partition: %w", err)
 	}
-
+	if err := q.UpdateTenantDefaultPartition(ctx, sqlcdb.UpdateTenantDefaultPartitionParams{
+		TenantUuid:       toPGUUID(tenantID),
+		DefaultPartition: int64(partition.ID),
+	}); err != nil {
+		return fmt.Errorf("storage: failed to bind tenant default partition relation node: %w", err)
+	}
 	return nil
 }
 

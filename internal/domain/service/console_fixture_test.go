@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"sort"
 	"testing"
 	"time"
 
@@ -122,4 +124,95 @@ func (w *consoleWorld) registeredConsoleClient(t *testing.T, tenant *model.Tenan
 	require.NoError(t, err)
 	require.NotEmpty(t, provider.Config.ClientID)
 	return provider.Config.ClientID
+}
+
+// errInjected is the failure flakyStorage makes a write return.
+var errInjected = errors.New("injected storage failure")
+
+// flakyState says which write fails, and for how many calls.
+type flakyState struct {
+	failOn    string
+	remaining int
+}
+
+func (f *flakyState) fails(write string) bool {
+	if f.failOn != write || f.remaining == 0 {
+		return false
+	}
+	f.remaining--
+	return true
+}
+
+// flakyStorage is the in-memory store with writes that can be made to fail, to see what a failure halfway through a
+// sequence leaves behind. InTransaction hands out a flakyStorage as well, over the copy the transaction works on, so
+// the failure happens inside the transaction as it would in the database.
+type flakyStorage struct {
+	*memory.Storage
+	state *flakyState
+}
+
+func (f *flakyStorage) InTransaction(ctx context.Context, fn func(txRepo port.Storage) error) error {
+	return f.Storage.InTransaction(ctx, func(tx port.Storage) error {
+		mem, ok := tx.(*memory.Storage)
+		if !ok {
+			return fn(tx)
+		}
+		return fn(&flakyStorage{Storage: mem, state: f.state})
+	})
+}
+
+func (f *flakyStorage) CreateTenant(ctx context.Context, tenant model.Tenant) error {
+	if f.state.fails("tenant") {
+		return errInjected
+	}
+	return f.Storage.CreateTenant(ctx, tenant)
+}
+
+func (f *flakyStorage) CreatePartition(ctx context.Context, tenantID uuid.UUID, name, alias string) (*model.Partition, error) {
+	if f.state.fails("partition") {
+		return nil, errInjected
+	}
+	return f.Storage.CreatePartition(ctx, tenantID, name, alias)
+}
+
+func (f *flakyStorage) CreateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) error {
+	if f.state.fails("provider") {
+		return errInjected
+	}
+	return f.Storage.CreateIdentityProvider(ctx, tenantID, provider)
+}
+
+func (f *flakyStorage) CreateApplicationGroup(ctx context.Context, tenantUUID uuid.UUID, group model.ApplicationGroup) error {
+	if f.state.fails("group") {
+		return errInjected
+	}
+	return f.Storage.CreateApplicationGroup(ctx, tenantUUID, group)
+}
+
+// flakyTenantService is a tenant service over the storage of the world, with writes that can fail.
+func (w *consoleWorld) flakyTenantService(t *testing.T) (*TenantService, *flakyState) {
+	t.Helper()
+	state := &flakyState{}
+	flaky := &flakyStorage{Storage: w.storage, state: state}
+	idpService := NewIdentityProviderService(flaky, flaky, portmock.NewCryptoMock(minimock.NewController(t)), w.clock, nil)
+	return NewTenantService(flaky, flaky, w.clock, idpService, "production", consoleTestAdminHost), state
+}
+
+// footprint is what the store holds, as far as creating a tenant can change it.
+type footprint struct {
+	tenants, adminGroups int
+	usage                []model.TenantUsage
+}
+
+func (w *consoleWorld) footprint(t *testing.T) footprint {
+	t.Helper()
+	ctx := context.Background()
+	tenants, err := w.storage.GetAllTenants(ctx)
+	require.NoError(t, err)
+	groups, err := w.storage.GetApplicationGroups(ctx, w.admin.ID)
+	require.NoError(t, err)
+	usage, err := w.storage.GetAllTenantUsage(ctx)
+	require.NoError(t, err)
+	sort.Slice(usage, func(i, j int) bool { return usage[i].TenantID.String() < usage[j].TenantID.String() })
+	return footprint{tenants: len(tenants), adminGroups: len(groups), usage: usage}
 }
