@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"sprezz-identity/internal/domain/model"
@@ -312,4 +314,182 @@ func TestSubNavigation_EveryTabHasItsOwnAddress(t *testing.T) {
 		assert.Contains(t, body, href)
 	}
 	assert.Contains(t, body, `hx-push-url="true"`)
+}
+
+// An application is deleted after its client ID is typed back, and the service decides whether it may be.
+func TestApplicationDelete_NeedsTheTypedClientIDAndShowsWhyItWasRefused(t *testing.T) {
+	f := newPagesFixture(t)
+	f.stubApplicationPage(testApplication(uuid.New(), uuid.New()))
+	deleted := 0
+	f.apps.DeleteApplicationMock.Optional().Set(func(ctx context.Context, tID uuid.UUID, clientID string) error {
+		assert.Equal(t, "shop", clientID)
+		deleted++
+		return nil
+	})
+	path := "/admin/applications/shop"
+
+	t.Run("a wrong client ID does not reach the service", func(t *testing.T) {
+		rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {"shop-1"}}, htmx())
+
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		assert.Contains(t, rec.Body.String(), "Type the client ID exactly")
+		assert.Equal(t, 0, deleted)
+	})
+	t.Run("no confirmation at all is a wrong one", func(t *testing.T) {
+		rec := f.do(http.MethodDelete, path, url.Values{}, htmx())
+
+		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		assert.Equal(t, 0, deleted)
+	})
+	t.Run("the right client ID deletes it and goes back to the list", func(t *testing.T) {
+		rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {"shop"}}, htmx())
+
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Header().Get("HX-Redirect"), "/admin/applications?msg=Application+deleted")
+		assert.Equal(t, 1, deleted)
+	})
+	t.Run("a refusal of the service is shown, whatever the status says", func(t *testing.T) {
+		for err, shown := range map[error]string{
+			port.ErrSystemManaged: port.ErrSystemManaged.Error(),
+			port.ErrInUse:         port.ErrInUse.Error(),
+			errors.New("db down"): "an unexpected error occurred",
+		} {
+			f.apps.DeleteApplicationMock.Optional().Set(func(context.Context, uuid.UUID, string) error { return err })
+
+			rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {"shop"}}, htmx())
+
+			assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+			assert.Contains(t, rec.Body.String(), shown)
+			assert.NotContains(t, rec.Body.String(), "db down", "an internal error never reaches the browser")
+		}
+	})
+}
+
+func TestApplicationDelete_AnApplicationThatIsNotThereIsNotFound(t *testing.T) {
+	f := newPagesFixture(t)
+	f.apps.GetApplicationMock.Return(nil, port.ErrApplicationNotFound)
+	f.apps.DeleteApplicationMock.Optional().Set(func(context.Context, uuid.UUID, string) error {
+		t.Error("nothing is deleted for an application that does not exist")
+		return nil
+	})
+
+	rec := f.do(http.MethodDelete, "/admin/applications/ghost", url.Values{"confirmation": {"ghost"}}, htmx())
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestApplicationDelete_ABodyThatCannotBeReadIsABadRequest(t *testing.T) {
+	f := newPagesFixture(t)
+	req := httptest.NewRequest(http.MethodDelete, "/admin/applications/shop", strings.NewReader("confirmation=%zz"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set(model.HeaderHxRequest, "true")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Host = testAdminHost
+	req.AddCookie(&http.Cookie{Name: testAdminCookieName, Value: testSessionSecret})
+	rec := httptest.NewRecorder()
+
+	f.adapter.Router().ServeHTTP(rec, req)
+
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// A save that fails shows the failure on the card, and keeps what the administrator typed.
+func TestApplicationSection_AFailedSaveKeepsWhatWasTypedAndSaysWhy(t *testing.T) {
+	f := newPagesFixture(t)
+	groupID, profileID := uuid.New(), uuid.New()
+	f.stubApplicationPage(testApplication(groupID, profileID))
+
+	cases := []struct {
+		name    string
+		path    string
+		form    url.Values
+		err     error
+		status  int
+		message string
+		kept    string
+	}{
+		{"general, refused as a system application", "/admin/applications/shop/general",
+			url.Values{"application_name": {"Typed Name"}, "is_enabled": {"true"}}, port.ErrSystemManaged, http.StatusForbidden, port.ErrSystemManaged.Error(), "Typed Name"},
+		{"general, a name that is taken", "/admin/applications/shop/general",
+			url.Values{"application_name": {"Typed Name"}}, port.ErrAlreadyExists, http.StatusConflict, port.ErrAlreadyExists.Error(), "Typed Name"},
+		{"policy, a profile that is gone", "/admin/applications/shop/policy",
+			url.Values{"group_id": {groupID.String()}, "profile_id": {profileID.String()}}, port.ErrProfileNotFound, http.StatusNotFound, port.ErrProfileNotFound.Error(), ""},
+		{"policy, a group that is gone", "/admin/applications/shop/policy",
+			url.Values{"group_id": {uuid.NewString()}, "profile_id": {profileID.String()}}, port.ErrGroupNotFound, http.StatusNotFound, port.ErrGroupNotFound.Error(), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f.apps.UpdateApplicationMock.Set(func(context.Context, port.UpdateApplicationCommand) error { return tc.err })
+
+			rec := f.do(http.MethodPut, tc.path, tc.form, htmx())
+
+			assert.Equal(t, tc.status, rec.Code)
+			assert.Contains(t, rec.Body.String(), tc.message)
+			if tc.kept != "" {
+				assert.Contains(t, rec.Body.String(), tc.kept, "the card shows what was typed, not the stored name")
+			}
+		})
+	}
+}
+
+func TestApplicationSection_AnApplicationThatIsNotThereIsNotFound(t *testing.T) {
+	f := newPagesFixture(t)
+	f.apps.GetApplicationMock.Return(nil, port.ErrApplicationNotFound)
+
+	rec := f.do(http.MethodPut, "/admin/applications/ghost/general", url.Values{"application_name": {"x"}}, htmx())
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+func TestApplicationDetail_APageThatCannotBeLoadedIsAnError(t *testing.T) {
+	down := errors.New("storage is down")
+	steps := []struct {
+		name    string
+		arrange func(f *pagesFixture)
+		status  int
+	}{
+		{"the application", func(f *pagesFixture) { f.apps.GetApplicationMock.Return(nil, port.ErrApplicationNotFound) }, http.StatusNotFound},
+		{"the profiles", func(f *pagesFixture) {
+			f.apps.GetApplicationMock.Return(&model.ApplicationDetailsProps{Application: &model.Application{ClientID: "shop"}}, nil)
+			f.apps.GetProfilesMock.Return(nil, down)
+		}, http.StatusInternalServerError},
+		{"the groups", func(f *pagesFixture) {
+			f.apps.GetApplicationMock.Return(&model.ApplicationDetailsProps{Application: &model.Application{ClientID: "shop"}}, nil)
+			f.apps.GetProfilesMock.Return(nil, nil)
+			f.apps.GetGroupsMock.Return(nil, down)
+		}, http.StatusInternalServerError},
+	}
+	for _, tc := range steps {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPagesFixture(t)
+			tc.arrange(f)
+
+			rec := f.do(http.MethodGet, "/admin/applications/shop", nil, nil)
+
+			assert.Equal(t, tc.status, rec.Code)
+			assert.NotContains(t, rec.Body.String(), down.Error(), "the cause of a failure is logged, not shown")
+		})
+	}
+}
+
+// A policy that is refused leaves the card showing the choice that was made, not the one that is stored: the
+// administrator sees what was refused and can change it, instead of finding the old choice back as if nothing happened.
+func TestApplicationSection_ARefusedPolicyStaysSelectedOnTheCard(t *testing.T) {
+	f := newPagesFixture(t)
+	storedGroup, storedProfile := uuid.New(), uuid.New()
+	d := testApplication(storedGroup, storedProfile)
+	f.stubApplicationPage(d)
+	chosenGroup := uuid.New()
+	f.apps.GetGroupsMock.Set(func(context.Context, uuid.UUID) ([]model.ApplicationGroup, error) {
+		return []model.ApplicationGroup{*d.ApplicationGroup, {ID: chosenGroup, GroupName: "chosen"}}, nil
+	})
+	f.apps.UpdateApplicationMock.Return(port.ErrGroupNotFound)
+
+	rec := f.do(http.MethodPut, "/admin/applications/shop/policy",
+		url.Values{"group_id": {chosenGroup.String()}, "profile_id": {storedProfile.String()}}, htmx())
+
+	body := rec.Body.String()
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Regexp(t, `<option value="`+chosenGroup.String()+`"[^>]*selected`, body, "the choice that was made is selected")
+	assert.NotRegexp(t, `<option value="`+storedGroup.String()+`"[^>]*selected`, body, "and the stored one is not")
 }

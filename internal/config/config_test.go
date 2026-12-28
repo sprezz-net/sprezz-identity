@@ -1,7 +1,10 @@
 package config
 
 import (
+	"flag"
 	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -499,5 +502,210 @@ func TestValidateMasterKeys_NeverPutsAKeyInTheError(t *testing.T) {
 	err := (&Config{MasterKey: currentMasterKey, MasterKeyPrevious: "hex:" + currentMasterKey[4:36]}).validateMasterKeys()
 
 	require.Error(t, err)
+	assert.NotContains(t, err.Error(), currentMasterKey[4:])
+}
+
+// =============================================================================
+// Loading: the command line, the file of the profile, the environment, and the checks that stop the server
+// =============================================================================
+
+// envNames are the environment variables the configuration reads, taken from its own struct tags so a new setting cannot
+// be forgotten here.
+func envNames(t reflect.Type, out *[]string) {
+	for i := range t.NumField() {
+		field := t.Field(i)
+		if name := field.Tag.Get("env"); name != "" {
+			*out = append(*out, name)
+		}
+		if field.Type.Kind() == reflect.Struct {
+			envNames(field.Type, out)
+		}
+	}
+}
+
+// isolated runs a test in an empty directory with none of the settings in the environment: a developer's .env is exported
+// to the tests, and local.yaml sits in the directory of the repository, and neither may decide what a test loads. An
+// unset variable and an empty one differ to the loader (an empty one counts as set), so they are unset, not blanked.
+func isolated(t *testing.T) string {
+	t.Helper()
+	var names []string
+	envNames(reflect.TypeOf(Config{}), &names)
+	for _, name := range names {
+		t.Setenv(name, "")
+		require.NoError(t, os.Unsetenv(name))
+	}
+	dir := t.TempDir()
+	t.Chdir(dir)
+	return dir
+}
+
+// load is loadConfig on a flag set of its own, as the process does it with the command line it was started with.
+func load(t *testing.T, args ...string) (*Config, *flag.FlagSet, error) {
+	t.Helper()
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	fs.SetOutput(&strings.Builder{})
+	cfg, err := loadConfig(fs, args)
+	return cfg, fs, err
+}
+
+// validEnvironment is the least a server needs: a database password and a master key.
+func validEnvironment(t *testing.T) {
+	t.Helper()
+	t.Setenv("POSTGRES_PASSWORD", "secret")
+	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
+}
+
+func TestGetDSN_ARawURLWinsOverTheParts(t *testing.T) {
+	cfg := Config{DatabaseURL: "postgres://raw@host/db", Database: DatabaseConfig{User: "u", Password: "p", Host: "h", Port: "1", DBName: "d", SSLMode: "disable"}}
+
+	assert.Equal(t, "postgres://raw@host/db", cfg.GetDSN())
+}
+
+func TestGetDSN_IsBuiltFromTheParts(t *testing.T) {
+	cfg := Config{Database: DatabaseConfig{User: "sprezz", Password: "pw", Host: "db.internal", Port: "5432", DBName: "identity", SSLMode: "require"}}
+
+	assert.Equal(t, "postgres://sprezz:pw@db.internal:5432/identity?sslmode=require", cfg.GetDSN())
+}
+
+func TestLoadConfig_FromTheEnvironmentAloneItGivesTheDocumentedDefaults(t *testing.T) {
+	isolated(t)
+	validEnvironment(t)
+
+	cfg, _, err := load(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, DefaultProfile, cfg.AppEnv, "production unless something says otherwise")
+	assert.Equal(t, "secret", cfg.Database.Password)
+	assert.Equal(t, currentMasterKey, cfg.MasterKey)
+	assert.Equal(t, "8080", cfg.Port)
+	assert.Equal(t, 72*time.Hour, cfg.IdentityServer.KeyRetention)
+}
+
+func TestLoadConfig_TheProfileComesFromTheFlagThenTheVariableThenProduction(t *testing.T) {
+	isolated(t)
+	validEnvironment(t)
+
+	cfg, _, err := load(t)
+	require.NoError(t, err)
+	assert.Equal(t, "production", cfg.AppEnv)
+
+	t.Setenv("APP_ENV", "staging")
+	cfg, _, err = load(t)
+	require.NoError(t, err)
+	assert.Equal(t, "staging", cfg.AppEnv)
+
+	cfg, _, err = load(t, "-env=local")
+	require.NoError(t, err)
+	assert.Equal(t, "local", cfg.AppEnv, "the flag beats the variable")
+}
+
+func TestLoadConfig_TheFileOfTheProfileIsReadAndTheEnvironmentOverridesIt(t *testing.T) {
+	dir := isolated(t)
+	yaml := "log_level: debug\ndatabase:\n  password: from-file\n  host: filehost\nmaster_key: " + currentMasterKey + "\nidentity_server:\n  admin_tenant_domain: file.example.com\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "staging.yaml"), []byte(yaml), 0o600))
+	t.Setenv("POSTGRES_HOST", "envhost")
+
+	cfg, _, err := load(t, "-env=staging")
+
+	require.NoError(t, err)
+	assert.Equal(t, "debug", cfg.LogLevel, "from the file")
+	assert.Equal(t, "from-file", cfg.Database.Password)
+	assert.Equal(t, "file.example.com", cfg.IdentityServer.AdminTenantDomain)
+	assert.Equal(t, "envhost", cfg.Database.Host, "the environment wins over the file")
+	assert.Equal(t, "staging", cfg.AppEnv)
+}
+
+func TestLoadConfig_TheFileOfAnotherProfileIsNotRead(t *testing.T) {
+	dir := isolated(t)
+	validEnvironment(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "local.yaml"), []byte("log_level: debug\n"), 0o600))
+
+	cfg, _, err := load(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, "info", cfg.LogLevel, "production reads production.yaml, which is not there")
+}
+
+func TestLoadConfig_WhatFollowsTheFlagsIsTheCommand(t *testing.T) {
+	isolated(t)
+	validEnvironment(t)
+
+	_, fs, err := load(t, "-env=local", "rekey", "-apply")
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"rekey", "-apply"}, fs.Args(), "the first word that is not a flag ends the flags of the server")
+}
+
+func TestLoadConfig_RefusesWhatCannotStartAServer(t *testing.T) {
+	cases := map[string]struct {
+		setup   func(t *testing.T, dir string)
+		args    []string
+		message string
+	}{
+		"a flag it does not know": {args: []string{"-nonsense"}, message: "invalid command line"},
+		"no database password and no URL": {setup: func(t *testing.T, _ string) {
+			t.Setenv("POSTGRES_PASSWORD", "")
+			require.NoError(t, os.Unsetenv("POSTGRES_PASSWORD"))
+		}, message: "POSTGRES_PASSWORD or DATABASE_URL"},
+		"a value of the wrong type in the environment": {setup: func(t *testing.T, _ string) {
+			t.Setenv("HTTP_IDLE_TIMEOUT", "soon")
+		}, message: "system environment"},
+		"a file that is not yaml": {args: []string{"-env=broken"}, setup: func(t *testing.T, dir string) {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "broken.yaml"), []byte("log_level: [unclosed"), 0o600))
+		}, message: "config file broken.yaml"},
+		"a key retention that cuts off live tokens": {setup: func(t *testing.T, _ string) {
+			t.Setenv("KEY_RETENTION", "1h")
+		}, message: "key_retention"},
+		"a lead time shorter than the key cache": {setup: func(t *testing.T, _ string) {
+			t.Setenv("KEY_LEAD_TIME", "1m")
+		}, message: "key_lead_time"},
+		"a rate limit with no node": {setup: func(t *testing.T, _ string) {
+			t.Setenv("RATE_LIMIT_NODES", "0")
+		}, message: "rate_limit.nodes"},
+		"a server timeout of zero": {setup: func(t *testing.T, _ string) {
+			t.Setenv("HTTP_READ_TIMEOUT", "0s")
+		}, message: "read_timeout"},
+		"a master key that is not one": {setup: func(t *testing.T, _ string) {
+			t.Setenv("SPREZZ_MASTER_KEY", "not-a-key")
+		}, message: "SPREZZ_MASTER_KEY"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			dir := isolated(t)
+			validEnvironment(t)
+			if tc.setup != nil {
+				tc.setup(t, dir)
+			}
+
+			cfg, _, err := load(t, tc.args...)
+
+			require.Error(t, err)
+			assert.Nil(t, cfg, "a configuration that failed is not half returned")
+			assert.Contains(t, err.Error(), tc.message)
+		})
+	}
+}
+
+func TestLoadConfig_ARawDatabaseURLNeedsNoPassword(t *testing.T) {
+	isolated(t)
+	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
+	t.Setenv("DATABASE_URL", "postgres://u:p@h:5432/d")
+
+	cfg, _, err := load(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, "postgres://u:p@h:5432/d", cfg.GetDSN())
+}
+
+// Neither a master key nor a previous one is ever part of what a refused configuration says.
+func TestLoadConfig_ARefusedMasterKeyIsNotPrintedByTheLoader(t *testing.T) {
+	isolated(t)
+	validEnvironment(t)
+	t.Setenv("SPREZZ_MASTER_KEY_PREVIOUS", "hex:"+strings.Repeat("cd", 32))
+
+	_, _, err := load(t)
+
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), strings.Repeat("cd", 32))
 	assert.NotContains(t, err.Error(), currentMasterKey[4:])
 }

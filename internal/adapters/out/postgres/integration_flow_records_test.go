@@ -187,3 +187,19 @@ func TestIntegration_APushedRequestThatNamesNoScopeIsStoredAndComesBackWithAnEmp
 	require.NoError(t, err)
 	assert.Empty(t, got.Scopes)
 }
+
+// An authorization code that names no scope is stored too: the scopes of the group apply when it is exchanged. The column is
+// NOT NULL like the one of the pushed request.
+func TestIntegration_AnAuthorizationCodeThatNamesNoScopeIsStored(t *testing.T) {
+	s := newIntegrationStorage(t)
+	ctx := context.Background()
+	tn := seedTenant(t, s, "code.noscope.example.com", false)
+	require.NoError(t, s.SaveAuthSession(ctx, model.AuthorizationCodeSession{
+		Code: "code-1", TenantID: tn.id, ClientID: "shop", ExpiresAt: time.Now().Add(time.Minute),
+	}))
+
+	got, err := s.GetAndConsumeAuthSession(ctx, tn.id, "code-1")
+
+	require.NoError(t, err)
+	assert.Empty(t, got.Scopes)
+}
