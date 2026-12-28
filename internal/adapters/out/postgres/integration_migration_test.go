@@ -187,3 +187,41 @@ func TestIntegration_Migration00039LeavesExistingClientsAloneAndRequiresPKCEFrom
 	require.NoError(t, err)
 	assert.True(t, required("brand-new"), "the default for a new profile is on")
 }
+
+// Migration 00040 makes a client ID unique inside its tenant instead of across all of them. The applications that exist
+// stay as they are; what changes is that a second tenant can now use an ID the first one has, while a tenant still cannot
+// use one of its own twice. Going back is possible only while no two tenants share an ID.
+func TestIntegration_Migration00040MakesAClientIDUniquePerTenant(t *testing.T) {
+	url := integrationURL(t)
+	ctx := context.Background()
+	pool, cleanup := newSchemaPool(t, ctx, url)
+	defer cleanup()
+	db := stdlib.OpenDBFromPool(pool)
+	goose.SetBaseFS(embedMigrations)
+	require.NoError(t, goose.SetDialect("postgres"))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 39))
+	seedLegacyInstallation(t, ctx, pool)
+	insertClient := func(domain, profile, group, clientID string) error {
+		_, err := pool.Exec(ctx, `INSERT INTO applications (tenant_id, profile_id, group_id, application_name, client_id)
+			SELECT t.id, p.id, g.id, 'x', $4 FROM tenants t
+			JOIN application_profiles p ON p.tenant_id = t.id AND p.profile_name = $2
+			JOIN application_groups g ON g.tenant_id = t.id AND g.group_name = $3
+			WHERE t.domain_name = $1`, domain, profile, group, clientID)
+		return err
+	}
+	assert.Error(t, insertClient("customer.example.com", "customer-profile", "customer-group", "admin_ui"), "before: another tenant cannot take an ID")
+
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", 40))
+
+	var kept int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications`).Scan(&kept))
+	assert.Equal(t, 2, kept, "the applications that existed are all still there")
+	assert.NoError(t, insertClient("customer.example.com", "customer-profile", "customer-group", "admin_ui"), "after: another tenant can use the same ID")
+	assert.Error(t, insertClient("customer.example.com", "customer-profile", "customer-group", "admin_ui"), "but a tenant cannot use one twice")
+	var indexes int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM pg_indexes WHERE tablename = 'applications' AND indexdef LIKE '%(tenant_id, client_id)%'`).Scan(&indexes))
+	assert.Equal(t, 1, indexes, "one index serves the pair")
+
+	err := goose.DownToContext(ctx, db, "migrations", 39)
+	assert.Error(t, err, "going back is refused while two tenants share an ID")
+}
