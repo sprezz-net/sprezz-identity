@@ -4,7 +4,7 @@ BINARY_NAME=sprezz-identity
 COVERAGE_FILE=coverage.out
 # The share of statements the tests must reach (cover-check). Raise it when the coverage has grown; never lower it to get a
 # change through.
-COVERAGE_MIN?=80
+COVERAGE_MIN?=85
 # What is measured: every package's tests against all of the code (-coverpkg), as Sonar reads it, and not the generated code
 # (templ, sqlc, minimock), which no test is for.
 COVER_PKGS=./internal/...,./cmd/...
@@ -142,7 +142,7 @@ cover: tidy sqlc-gen templ-gen css-gen mock-gen
 	@echo "=> Opening interactive coverage visualization in your web browser..."
 	go tool cover -html=$(COVERAGE_FILE)
 
-## cover-check: Fail when the coverage is under COVERAGE_MIN (default 80). It needs the Postgres tests: without them the number
+## cover-check: Fail when the coverage is under COVERAGE_MIN (default 85). It needs the Postgres tests: without them the number
 ## is about 10 points lower and says nothing, so it refuses to run rather than report that.
 cover-check:
 	@if [ -z "$$SPREZZ_TEST_DATABASE_URL" ]; then \
