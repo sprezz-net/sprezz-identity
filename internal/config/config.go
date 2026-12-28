@@ -121,14 +121,23 @@ func profileOf(flag, env string) string {
 	return DefaultProfile
 }
 
-// LoadConfig parses flags, reads the targeted YAML file, and applies system environment overrides.
+// LoadConfig parses the command line of the process, reads the targeted YAML file, and applies system environment
+// overrides. It uses the global flag set, so the arguments that follow the flags (the name of a command) are left in
+// flag.Args().
 func LoadConfig() (*Config, error) {
+	return loadConfig(flag.CommandLine, os.Args[1:])
+}
+
+// loadConfig is LoadConfig for a flag set and arguments that are given, which is what lets a test call it more than once.
+func loadConfig(fs *flag.FlagSet, args []string) (*Config, error) {
 	var cfg Config
 
 	// 1. Check for command-line parameter first (-env=production)
 	var envFlag string
-	flag.StringVar(&envFlag, "env", "", "Target environment profile (e.g. local, dev, production)")
-	flag.Parse()
+	fs.StringVar(&envFlag, "env", "", "Target environment profile (e.g. local, dev, production)")
+	if err := fs.Parse(args); err != nil {
+		return nil, fmt.Errorf("invalid command line: %w", err)
+	}
 
 	// 2. Fall back to the APP_ENV environment variable if the CLI flag is blank, and to production if that is blank too
 	targetEnv := profileOf(envFlag, os.Getenv("APP_ENV"))

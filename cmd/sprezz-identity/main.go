@@ -48,6 +48,9 @@ type dependencies struct {
 	adminUserUseCase        port.AdminUserUseCase
 	adminTenantUseCase      port.AdminTenantUseCase
 	identityProviderUseCase port.IdentityProviderUseCase
+
+	// closeDatabase gives the connections back when the server has stopped.
+	closeDatabase func()
 }
 
 func main() {
@@ -62,16 +65,67 @@ func main() {
 	}
 
 	log.Println("Starting Sprezz Identity server...")
+	ctx, release := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer release()
+	if err := runServer(ctx, cfg, nil); err != nil {
+		log.Printf("Sprezz Identity stopped with an error: %v", err)
+		release()
+		os.Exit(1)
+	}
+	log.Println("Server stopped.")
+}
 
-	// Create a cancelable root application context for background workers
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// runServer builds the server from the configuration and serves it until ctx is cancelled (a SIGTERM during a deploy, for
+// instance), then stops it gracefully: requests being served get time to finish. It returns nil after a clean stop and the
+// reason otherwise, which is what lets a test start the whole server, and a refusal to start be a result and not an exit.
+//
+// listener is where it serves; nil means the port of the configuration. The workers use a context that is cancelled only
+// after the server has stopped, so they keep running until then.
+func runServer(ctx context.Context, cfg *config.Config, listener net.Listener) error {
+	workers, stopWorkers := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopWorkers() // also on a failure to start: initDependencies may have started the workers before it failed
 
 	// 1. PURE ENCAPSULATION: Connect DB, run migrations, bootstrap tenants, and spin up workers
-	deps := initDependencies(ctx, cfg)
+	deps, err := initDependencies(workers, cfg)
+	if err != nil {
+		return err
+	}
+	// Deferred last, so it runs first: the workers are told to stop before the connections they use are closed.
+	defer func() {
+		stopWorkers()
+		deps.closeDatabase()
+	}()
 
 	// 2. DECLARATIVE WIRING: Build central HttpAdapter using fully prepared dependencies
-	handler := httpadapter.NewHttpAdapter(
+	handler, proxies, err := buildHandler(deps)
+	if err != nil {
+		return err
+	}
+	logRateLimitPolicy(handler.policy, deps.cfg.IdentityServer.RateLimit.Nodes)
+	logProxyTrust(deps.cfg.AppEnv, proxies)
+
+	settings := serverSettings(deps.cfg.HTTPServer)
+	server := httpadapter.NewServer(":"+deps.cfg.Port, handler.adapter.Router(), settings)
+	if listener == nil {
+		if listener, err = net.Listen("tcp", server.Addr); err != nil {
+			return fmt.Errorf("cannot listen on %s: %w", server.Addr, err)
+		}
+	}
+
+	log.Printf("Sprezz Identity server listening on %s", listener.Addr())
+	return httpadapter.Serve(ctx, server, listener, settings.ShutdownTimeout)
+}
+
+// builtHandler is the HTTP adapter with the policy it was given, so the startup log can say what is on.
+type builtHandler struct {
+	adapter *httpadapter.HttpAdapter
+	policy  port.RateLimitPolicy
+}
+
+// buildHandler wires the HTTP adapter from the use cases and the settings of the configuration. It returns how many reverse
+// proxies are trusted, for the startup log.
+func buildHandler(deps *dependencies) (builtHandler, int, error) {
+	adapter := httpadapter.NewHttpAdapter(
 		deps.tenantUseCase,
 		deps.authUseCase,
 		deps.federatedLoginUseCase,
@@ -91,38 +145,17 @@ func main() {
 
 	ratePolicy, err := deps.cfg.IdentityServer.RateLimit.Policy(deps.cfg.AppEnv)
 	if err != nil {
-		log.Fatalf("Rate limit configuration error: %v", err)
+		return builtHandler{}, 0, fmt.Errorf("rate limit configuration: %w", err)
 	}
-	handler.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
-	handler.WithBodyLimits(deps.cfg.HTTPServer.BodyLimits())
 	proxies, err := deps.cfg.HTTPServer.ProxyNetworks()
 	if err != nil {
-		log.Fatalf("Trusted proxy configuration error: %v", err)
+		return builtHandler{}, 0, fmt.Errorf("trusted proxy configuration: %w", err)
 	}
-	handler.WithTrustedProxies(proxies).WithTransportSecurity(deps.cfg.HTTPServer.HSTSHeader())
-	handler.WithReadiness(deps.readiness)
-	logRateLimitPolicy(ratePolicy, deps.cfg.IdentityServer.RateLimit.Nodes)
-	logProxyTrust(deps.cfg.AppEnv, len(proxies))
-
-	settings := serverSettings(deps.cfg.HTTPServer)
-	server := httpadapter.NewServer(":"+deps.cfg.Port, handler.Router(), settings)
-	listener, err := net.Listen("tcp", server.Addr)
-	if err != nil {
-		log.Fatalf("Cannot listen on %s: %v", server.Addr, err)
-	}
-
-	// SIGTERM (a deploy, a container stop) and SIGINT stop the server gracefully: requests being served get time to
-	// finish. The workers keep running until then, because they use ctx, which is cancelled only after the server stops.
-	stop, release := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer release()
-
-	log.Printf("Sprezz Identity server listening on :%s", deps.cfg.Port)
-	if err := httpadapter.Serve(stop, server, listener, settings.ShutdownTimeout); err != nil {
-		log.Printf("Server stopped with an error: %v", err)
-		cancel()
-		os.Exit(1)
-	}
-	log.Println("Server stopped.")
+	adapter.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
+	adapter.WithBodyLimits(deps.cfg.HTTPServer.BodyLimits())
+	adapter.WithTrustedProxies(proxies).WithTransportSecurity(deps.cfg.HTTPServer.HSTSHeader())
+	adapter.WithReadiness(deps.readiness)
+	return builtHandler{adapter: adapter, policy: ratePolicy}, len(proxies), nil
 }
 
 // serverSettings turns the configuration into what the HTTP adapter takes.
@@ -153,13 +186,13 @@ func configureLogging(cfg *config.Config) {
 	})))
 }
 
-func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
-	sysClock := clock.NewSystemClock()
-
+// initDependencies connects to the database, migrates it, bootstraps the administrative tenant, starts the workers and builds
+// the use cases. A step that fails is returned, with the connections that were opened closed again.
+func initDependencies(ctx context.Context, cfg *config.Config) (*dependencies, error) {
 	// 3. Establish connection pool properties for PostgreSQL
 	dbConfig, err := pgxpool.ParseConfig(cfg.GetDSN())
 	if err != nil {
-		log.Fatalf("Failed to parse postgres configuration: %v", err)
+		return nil, fmt.Errorf("parse the postgres configuration: %w", err)
 	}
 	dbConfig.MaxConns = 25
 	dbConfig.MinConns = 10
@@ -173,17 +206,28 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 	log.Println("Connecting to database...")
 	db, err := pgxpool.NewWithConfig(ctx, dbConfig)
 	if err != nil {
-		log.Fatalf("Failed to connect to postgres: %v", err)
+		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
+	deps, err := wireDependencies(ctx, cfg, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	deps.closeDatabase = db.Close
+	return deps, nil
+}
 
+// wireDependencies is initDependencies on a pool that is open: it migrates, bootstraps and builds what the server runs on.
+func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool) (*dependencies, error) {
+	sysClock := clock.NewSystemClock()
 	if err := db.Ping(ctx); err != nil {
-		log.Fatalf("Failed to ping postgres: %v", err)
+		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
 
 	// 4. Run database migrations to ensure table schemas match perfectly
 	log.Println("Executing database schema migration hooks...")
 	if err := postgres.RunDatabaseMigrations(ctx, db); err != nil {
-		log.Fatalf("Critical database schema migration failure: %v", err)
+		return nil, fmt.Errorf("database schema migration: %w", err)
 	}
 	log.Println("Database schemas are synchronized and verified.")
 
@@ -204,7 +248,7 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 		crypto.WithPreviousMasterKey(cfg.MasterKeyPrevious),
 	)
 	if err != nil {
-		log.Fatalf("Failed to initialize cryptographic boundaries: %v", err)
+		return nil, fmt.Errorf("initialize the cryptographic boundaries: %w", err)
 	}
 	if cfg.MasterKeyPrevious != "" {
 		slog.Warn("SPREZZ_MASTER_KEY_PREVIOUS is set: keys wrapped with it are still read. Run the rekey command, then remove it.")
@@ -221,7 +265,7 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 	bootstrap := service.NewTenantBootstrapService(storage, storage, tenantUseCase, sysClock, cfg.AppEnv)
 	_, err = bootstrap.BootstrapAdminTenant(ctx, cfg.IdentityServer.AdminTenantDomain)
 	if err != nil {
-		log.Fatalf("Admin tenant bootstrap failed: %v", err)
+		return nil, fmt.Errorf("admin tenant bootstrap: %w", err)
 	}
 
 	// 7. Start the continuous asynchronous background loop worker instances
@@ -299,10 +343,15 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 		adminTenantUseCase:      service.NewAdminTenantService(storage, storage, sysClock, tenantUseCase),
 		adminUserUseCase:        service.NewAdminUserService(storage, storage, cryptoSigner, sysClock, userProfileUseCase),
 		identityProviderUseCase: identityProviderUseCase,
-	}
+	}, nil
 }
 
-func startTokenPruningWorker(ctx context.Context, storage *postgres.PostgresStorage, interval time.Duration) {
+// tokenPruner is the one thing the pruning worker asks of the storage.
+type tokenPruner interface {
+	PruneExpiredTokens(ctx context.Context) error
+}
+
+func startTokenPruningWorker(ctx context.Context, storage tokenPruner, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	go func() {
 		log.Printf("Starting background pruning worker for expired tokens and stale sessions (interval: %v)...", interval)
