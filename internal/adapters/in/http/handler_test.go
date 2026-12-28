@@ -5,12 +5,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"sprezz-identity/internal/domain/model"
-	"sprezz-identity/internal/domain/port"
-	"sprezz-identity/internal/domain/port/portmock"
 	"strings"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
+	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"

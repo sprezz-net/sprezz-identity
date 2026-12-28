@@ -6,9 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"testing"
+
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
-	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"

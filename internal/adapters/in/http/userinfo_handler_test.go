@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
 	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 	"sprezz-identity/internal/domain/service"
-	"strings"
-	"testing"
-	"time"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"

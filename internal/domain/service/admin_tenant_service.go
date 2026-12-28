@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -123,4 +124,68 @@ func (s *AdminTenantService) DeleteTenant(ctx context.Context, cmd port.DeleteTe
 		return port.ErrForbidden
 	}
 	return s.tenants.DeleteTenant(ctx, cmd)
+}
+
+// CreateTenant adds a tenant. Only the system tenant may do this. Provisioning (partitions, the admin SSO link and
+// the default settings) is done by the tenant service, so a console-created tenant is identical to any other.
+func (s *AdminTenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantFromConsoleCommand) (*model.Tenant, error) {
+	actor, err := s.actor(ctx, cmd.ActingTenant)
+	if err != nil {
+		return nil, err
+	}
+	if !actor.IsSystem {
+		return nil, port.ErrForbidden
+	}
+
+	name, domain := strings.TrimSpace(cmd.Name), normalizeDomain(cmd.Domain)
+	verr := port.NewValidationError()
+	validateTenantName(name, verr)
+	validateDomain(domain, verr)
+	if verr.HasErrors() {
+		return nil, verr
+	}
+	if err := s.ensureDomainFree(ctx, domain, uuid.Nil, verr); err != nil {
+		return nil, err
+	}
+	if verr.HasErrors() {
+		return nil, verr
+	}
+
+	return s.tenants.CreateTenant(ctx, port.CreateTenantCommand{TenantName: name, DomainName: domain})
+}
+
+// setActive activates or deactivates a tenant.
+//
+// Only the administrative tenant may do it, and never to itself or to another system tenant: that would shut out
+// the console the change is made from. Deactivating ends every live session and refresh token of the tenant, so
+// the change takes effect now and not when the next token expires. Reactivating restores nothing; people sign in
+// again.
+func (s *AdminTenantService) setActive(ctx context.Context, actor, target *model.Tenant, cmd port.PatchTenantCommand) error {
+	if !actor.IsSystem {
+		return port.ErrForbidden
+	}
+	if target.IsSystem {
+		return port.ErrSystemManaged
+	}
+	if target.ID == actor.ID {
+		return port.ErrOwnAccount
+	}
+	if target.IsActive == cmd.Active {
+		return nil
+	}
+
+	updated := *target
+	updated.IsActive = cmd.Active
+	if err := s.save(ctx, updated); err != nil {
+		return err
+	}
+
+	slog.Warn("tenant status changed", "tenant_id", target.ID, "tenant_domain", target.Domain, "active", cmd.Active, "by_tenant", actor.ID)
+	if cmd.Active {
+		return nil
+	}
+	if err := s.storage.PurgeTenantSessionsAndTokens(ctx, target.ID); err != nil {
+		return fmt.Errorf("tenant deactivated, but ending its sessions failed: %w", err)
+	}
+	return nil
 }

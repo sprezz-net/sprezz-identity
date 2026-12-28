@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"testing"
+	"time"
+
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
-	"testing"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"

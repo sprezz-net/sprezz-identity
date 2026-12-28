@@ -5,10 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"sprezz-identity/internal/domain/model"
-	"sprezz-identity/internal/domain/port"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"

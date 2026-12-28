@@ -2,11 +2,12 @@ package postgres
 
 import (
 	"context"
-	"sprezz-identity/internal/domain/model"
-	"sprezz-identity/internal/domain/port"
 	"sync"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"

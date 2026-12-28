@@ -2,12 +2,13 @@ package memory
 
 import (
 	"context"
-	"sprezz-identity/internal/domain/model"
-	"sprezz-identity/internal/domain/port"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"

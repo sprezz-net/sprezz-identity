@@ -3,12 +3,13 @@ package service_test
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
 	"sprezz-identity/internal/domain/service"
-	"testing"
-	"time"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"

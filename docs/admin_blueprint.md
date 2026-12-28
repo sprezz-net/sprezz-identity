@@ -110,10 +110,9 @@ internal/
 │   ├── in/http/
 │   │   ├── admin_middleware.go        # requireAdminSession guard for every /admin route
 │   │   ├── admin_session.go           # Session resolution and cross-site request rejection
-│   │   ├── admin_pages.go             # Fragment vs full page, section result mapping, parseBodyForm
-│   │   ├── admin_errors.go            # Domain error to status and safe message
-│   │   ├── admin_application_*.go     # Application list, detail, create, secret, delete
-│   │   ├── admin_group_*.go           # Group list, detail, sections, delete
+│   │   ├── admin_pages.go             # Fragment vs full page, section result mapping, parseBodyForm, domain error to status and safe message
+│   │   ├── admin_application_*.go     # Application list, detail (with delete), create, secret
+│   │   ├── admin_group_*.go           # Group handler (list, detail, delete), sections
 │   │   └── admin_profile_*.go         # Profile list, detail, sections, delete
 │   └── out/ (postgres, memory, federation, crypto)
 └── views/

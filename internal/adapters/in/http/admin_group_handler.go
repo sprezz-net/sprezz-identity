@@ -133,3 +133,77 @@ func (h *AdminGroupHandler) renderCreateGroupErrors(w http.ResponseWriter, r *ht
 	props := admin.CreateFormProps{ActiveTenant: *tenant, Errors: errs, Values: map[string]string{"group_name": name}}
 	h.renderFragment(w, r, http.StatusUnprocessableEntity, admin.NewGroupContent(props, partitions))
 }
+
+// loadGroupPage gathers everything the group page renders.
+func (h *AdminGroupHandler) loadGroupPage(r *http.Request, tenant *model.Tenant, id uuid.UUID) (admin.GroupPageProps, error) {
+	group, err := h.adminApplicationUseCase.GetGroup(r.Context(), tenant.ID, id)
+	if err != nil {
+		return admin.GroupPageProps{}, err
+	}
+	partitions, err := h.idpService.GetPartitionsWithProviders(r.Context(), tenant.ID)
+	if err != nil {
+		return admin.GroupPageProps{}, err
+	}
+	usedBy, err := h.adminApplicationUseCase.ListApplicationsByGroup(r.Context(), tenant.ID, id)
+	if err != nil {
+		return admin.GroupPageProps{}, err
+	}
+	return admin.GroupPageProps{
+		ActiveTenant: *tenant,
+		Group:        group,
+		Partitions:   partitions,
+		UsedBy:       usedBy,
+		Msg:          r.URL.Query().Get("msg"),
+		Sections:     map[string]admin.SectionResult{},
+	}, nil
+}
+
+func (h *AdminGroupHandler) detail(w http.ResponseWriter, r *http.Request) {
+	tenant, _ := TenantFromContext(r.Context())
+	id, ok := h.groupID(w, r)
+	if !ok {
+		return
+	}
+	props, err := h.loadGroupPage(r, tenant, id)
+	if err != nil {
+		h.renderDomainError(w, r, err)
+		return
+	}
+	h.renderAdminPage(w, r, admin.GroupContent(props), admin.GroupPage(props))
+}
+
+// delete removes a group after the admin typed its name. The service refuses system groups and groups in use.
+func (h *AdminGroupHandler) delete(w http.ResponseWriter, r *http.Request) {
+	tenant, _ := TenantFromContext(r.Context())
+	id, ok := h.groupID(w, r)
+	if !ok {
+		return
+	}
+	if err := parseBodyForm(r); err != nil {
+		h.renderError(w, r, http.StatusBadRequest, ErrMalformedPayload)
+		return
+	}
+
+	props, err := h.loadGroupPage(r, tenant, id)
+	if err != nil {
+		h.renderDomainError(w, r, err)
+		return
+	}
+	// The typed name is checked here because the group service has no confirmation concept of its own.
+	if r.FormValue("confirmation") != props.Group.GroupName {
+		h.renderDeleteError(w, r, props, "Type the group name exactly to confirm.")
+		return
+	}
+	if err := h.adminApplicationUseCase.DeleteGroup(r.Context(), tenant.ID, id); err != nil {
+		_, message := adminErrorStatus(err)
+		h.renderDeleteError(w, r, props, message)
+		return
+	}
+	redirectTo(w, r, flashURL(applicationsBase()+port.RouteAdminApplicationsGroups, "Group deleted"))
+}
+
+func (h *AdminGroupHandler) renderDeleteError(w http.ResponseWriter, r *http.Request, props admin.GroupPageProps, message string) {
+	del := admin.GroupDeleteProps(props)
+	del.Error = message
+	h.renderFragment(w, r, http.StatusUnprocessableEntity, admin.ConfirmDelete(del))
+}

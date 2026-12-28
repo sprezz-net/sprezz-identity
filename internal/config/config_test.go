@@ -2,11 +2,12 @@ package config
 
 import (
 	"os"
-	"sprezz-identity/internal/domain/model"
-	"sprezz-identity/internal/domain/port"
 	"strings"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
 
 	"github.com/ilyakaznacheev/cleanenv"
 	"github.com/stretchr/testify/assert"

@@ -3,9 +3,10 @@ package postgres
 import (
 	"context"
 	"os"
-	"sprezz-identity/internal/domain/model"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"

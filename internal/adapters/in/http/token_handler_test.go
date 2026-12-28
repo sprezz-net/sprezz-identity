@@ -8,13 +8,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
+	"testing"
+	"time"
+
 	"sprezz-identity/internal/adapters/out/memory"
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 	"sprezz-identity/internal/domain/port/portmock"
-	"strings"
-	"testing"
-	"time"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
@@ -478,4 +479,129 @@ func TestTokenHandler_ARefusedProofIsAnInvalidDPoPProofError(t *testing.T) {
 	var body map[string]string
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
 	assert.Equal(t, "invalid_dpop_proof", body["error"])
+}
+
+func TestHttpAdapter_PAR_Success(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, storage, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+
+	tenantID := uuid.New()
+	tenant := &model.Tenant{ID: tenantID, Domain: "test.com", IsActive: true}
+
+	tuc.ResolveTenantContextMock.Set(func(ctx context.Context, host string) (*model.Tenant, error) {
+		return tenant, nil
+	})
+
+	storage.GetApplicationByClientIDMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, clientID string) (*model.Application, *model.ApplicationProfile, *model.ApplicationGroup, error) {
+		return &model.Application{ClientID: "test-client"},
+			&model.ApplicationProfile{TokenEndpointAuthMethod: model.AuthMethodNone},
+			&model.ApplicationGroup{},
+			nil
+	})
+
+	auth.ProcessPushedAuthorizationMock.Set(func(ctx context.Context, cmd port.PushedAuthCommand) (*port.PushedAuthResponse, error) {
+		return &port.PushedAuthResponse{
+			RequestURI: "urn:ietf:params:oauth:request_uri:session123",
+			ExpiresIn:  300,
+		}, nil
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/oauth/par", strings.NewReader("client_id=test-client&redirect_uri=https://test.com/callback&scope=openid"))
+	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Host = "test.com"
+	rec := httptest.NewRecorder()
+
+	adapter.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected status 201, got %d. Body: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["request_uri"] != "urn:ietf:params:oauth:request_uri:session123" {
+		t.Fatalf("unexpected PAR request URI response: %v", resp)
+	}
+}
+
+func TestHttpAdapter_Introspect_Success(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, storage, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+
+	tenantID := uuid.New()
+	tenant := &model.Tenant{ID: tenantID, Domain: "test.com", IsActive: true}
+
+	tuc.ResolveTenantContextMock.Set(func(ctx context.Context, host string) (*model.Tenant, error) {
+		return tenant, nil
+	})
+
+	storage.GetApplicationByClientIDMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, clientID string) (*model.Application, *model.ApplicationProfile, *model.ApplicationGroup, error) {
+		return &model.Application{ClientID: "test-client"},
+			&model.ApplicationProfile{TokenEndpointAuthMethod: model.AuthMethodNone},
+			&model.ApplicationGroup{},
+			nil
+	})
+
+	auth.ProcessTokenIntrospectionMock.Set(func(ctx context.Context, cmd port.IntrospectTokenCommand) (*model.IntrospectionResponse, error) {
+		return &model.IntrospectionResponse{
+			Active:    true,
+			ClientID:  cmd.ClientID,
+			Subject:   "user-123",
+			ExpiresAt: 1234567,
+		}, nil
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/oauth/introspect", strings.NewReader("client_id=test-client&token=token-to-introspect"))
+	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Host = "test.com"
+	rec := httptest.NewRecorder()
+
+	adapter.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d. Body: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["active"] != true || resp["sub"] != "user-123" {
+		t.Fatalf("unexpected introspection response: %v", resp)
+	}
+}
+
+func TestHttpAdapter_Revoke_Success(t *testing.T) {
+	ctrl := minimock.NewController(t)
+	adapter, storage, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
+
+	tenantID := uuid.New()
+	tenant := &model.Tenant{ID: tenantID, Domain: "test.com", IsActive: true}
+
+	tuc.ResolveTenantContextMock.Set(func(ctx context.Context, host string) (*model.Tenant, error) {
+		return tenant, nil
+	})
+
+	storage.GetApplicationByClientIDMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, clientID string) (*model.Application, *model.ApplicationProfile, *model.ApplicationGroup, error) {
+		return &model.Application{ClientID: "test-client"},
+			&model.ApplicationProfile{TokenEndpointAuthMethod: model.AuthMethodNone},
+			&model.ApplicationGroup{},
+			nil
+	})
+
+	auth.ProcessTokenRevocationMock.Set(func(ctx context.Context, cmd port.RevokeTokenCommand) error {
+		if cmd.ClientID != "test-client" || cmd.TokenString != "token-to-revoke" {
+			t.Errorf("unexpected parameters: clientID=%s, token=%s", cmd.ClientID, cmd.TokenString)
+		}
+		return nil
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader("client_id=test-client&token=token-to-revoke"))
+	req.Header.Set(model.HeaderContentType, model.ContentTypeFormUrlEncoded)
+	req.Host = "test.com"
+	rec := httptest.NewRecorder()
+
+	adapter.Router().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected status 200, got %d. Body: %s", rec.Code, rec.Body.String())
+	}
 }

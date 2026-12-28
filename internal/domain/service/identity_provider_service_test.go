@@ -3,10 +3,11 @@ package service
 import (
 	"context"
 	"errors"
-	"sprezz-identity/internal/domain/model"
-	"sprezz-identity/internal/domain/port/portmock"
 	"testing"
 	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port/portmock"
 
 	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
