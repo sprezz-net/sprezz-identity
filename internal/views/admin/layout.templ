@@ -28,13 +28,6 @@ func marshalProviders(providers []model.IdentityProvider) string {
 	return string(bytes)
 }
 
-func getInitialClientType(clientType string) string {
-	if clientType == "" {
-		return "confidential"
-	}
-	return clientType
-}
-
 func hasGrantType(grantTypes []string, target string, def bool) bool {
 	if len(grantTypes) == 0 {
 		return def

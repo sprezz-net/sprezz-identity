@@ -31,8 +31,8 @@ The project topology forces strict perimeter isolation. Core business logic cann
 ```text
 sprezz-identity/
 ├── cmd/
-│   └── sprezz-identity/                # Infrastructure Entrypoint & Dependency Injection Wire-Up
-├── docs/                               # System Documentation, API Blueprints, & Architecture Specifications
+│   └── sprezz-identity/                # Infrastructure Entrypoint & Dependency Injection Wire-Up; also the `rekey` command (8.11)
+├── docs/                               # This blueprint and the admin blueprint (private working notes live in docs/private, which is not committed)
 ├── internal/                           # Private Code Perimeter (Enforced by Go Compiler)
 │   ├── config/                         # Configuration Ingestion, YAML Parsers, & Environment Variable Mappings
 │   ├── domain/                         # CORE BUSINESS LOGIC (Pure Go Boundary - Zero External Imports)
@@ -43,7 +43,8 @@ sprezz-identity/
 │   │   ├── admin/                      # Central Administrator Forms, Component Grids, & Dashboard Layouts
 │   │   └── public/                     # Public Redirection Interfaces, Sign-Up Pages, & Profile Portals
 │   ├── pkg/                            # Shared Cross-Cutting Utility Packages
-│   │   └── httpclient/                 # Secure Network Transport Pool (SSRF & DNS-Rebinding Mitigations)
+│   │   ├── httpclient/                 # Secure Network Transport Pool (SSRF & DNS-Rebinding Mitigations)
+│   │   └── masterkey/                  # The one place SPREZZ_MASTER_KEY is parsed and checked (8.1, 8.11)
 │   └── adapters/                       # INFRASTRUCTURE CORE (Fulfillment of Port Interfaces)
 │       ├── in/                         # Inbound Infrastructure Resource Drivers
 │       │   └── http/                   # HTTP Perimeter Handlers, Cookie Factories, & Request/Form Unpackers
@@ -51,7 +52,8 @@ sprezz-identity/
 │           ├── clock/                  # Deterministic Whole-Second Truncated System Clock Provider
 │           ├── crypto/                 # Multi-Algorithm JWT Signers (RS256/ES256/EdDSA) & Argon2id Hashing Engines
 │           ├── logout/                 # Asynchronous Out-of-Band Single Logout HTTP Notification Dispatches
-│           ├── memory/                 # Transient Hot-Memory State Stores & Mock Repositories
+│           ├── federation/             # Outbound OIDC client toward upstream providers (discovery, token exchange; SSRF-safe)
+│           ├── memory/                 # In-memory store that stands in for Postgres in the service tests; it keeps to the same rules (2.5)
 │           └── postgres/               # Relational Database Persistence Frameworks
 │               ├── db/                 # Auto-Compiled SQLC Strongly Typed Database Structures
 │               ├── migrations/         # Transactional SQL Schema Evolution Control Scripts
@@ -139,6 +141,18 @@ Objects provisioned by the bootstrap service carry an `is_system` flag on `tenan
 | Administrative tenant | nothing | cannot be deleted |
 
 The domain services return `ErrSystemManaged` (HTTP 403) for blocked operations. The admin group must always keep at least one sign-in method, its default must be one of the allowed providers, and `uuid.Nil` is never stored as a default.
+
+### 2.5 Storage Rules and Transactions
+
+`port.Storage` is one contract with two implementations, the Postgres adapter and the in-memory one. The service tests run against the in-memory store, so it is held to the rules of the database, and a test asks the same question of both (`memory_*_test.go` beside `integration_*_test.go`). Where the two ever differed, the database was right and the memory store was changed.
+
+- **`InTransaction(ctx, fn)`** runs `fn` on a storage whose writes are one unit. A returned error or a panic undoes every write of `fn`, including a row that was changed in place or removed. Nothing `fn` wrote is visible to anybody else until it returns without an error. The services use it where a failure halfway must leave nothing behind: creating a tenant (its record, its partitions, the `admin-sso` provider and the console group), creating an application or resetting its secret together with delivering the secret, and decoupling an identity together with revoking what it granted.
+- **Nesting joins.** A transaction started inside another is the same transaction: the inner call neither commits nor rolls back by itself, and the outer one decides.
+- **What the Postgres adapter does.** `InTransaction` begins a transaction and hands `fn` a copy of the adapter whose queries run on it. A method that writes several rows goes through `joinTx`, which joins the open transaction or, outside one, begins and commits its own. A method that uses the pool directly does not take part: inside `InTransaction` it commits at once, and a rollback does not undo it. The methods that still do are listed in the working notes; new code uses `s.queries` or `joinTx`.
+- **What the in-memory adapter does.** It runs `fn` on a copy of the store and, on success, applies only what `fn` changed to the live store, key by key. Rows that other callers wrote in the meantime survive. Two transactions that change the same key do not exclude each other (the later commit wins), where Postgres, with its row locks and unique indexes, refuses the second; the concurrency tests therefore run against the database.
+- **One error per cause.** Both adapters return the same `port` errors, and callers test them with `errors.Is`: `ErrAlreadyExists` for a taken name or identifier (a client ID in the tenant, a profile or group name, a tenant domain), `ErrInUse` for a delete that other objects still reference, `ErrSystemManaged` for a system object, and the `Err...NotFound` family for a missing row, including an update or delete that matched nothing. A referenced profile or group of another tenant is `ErrProfileNotFound` or `ErrGroupNotFound`, never a raw constraint message.
+- **Every generated query is checked against the schema.** `sqlc` verifies a query against the schema it reads, but not everything: a name that no `FROM` clause brings in, or a join of two columns of different types, passes it and fails the first time a user runs it. `integration_queries_test.go` asks Postgres to analyse every generated query against the migrated schema. Run it after every migration.
+- **Migrations are history.** An applied migration is never edited. A later one changes what an earlier one made, and goose records which ran.
 
 ## 3. Identity Providers, User Profiles & Authentication
 
@@ -355,7 +369,7 @@ Sprezz Identity features a built-in user profile dashboard at `/profile` alongsi
 - **Coupling Enforcement**: The user forms for name, email, and password changes are accessible *only* if the user's profile has an active, coupled identity linked to the `"username-password"` identity provider type.
 - **Email Verification & Reset**: When a user changes their email address through the secure `/profile/email` subpage, the profile's `email_verified` status is instantly reset to `false` in transactional storage, invalidating previous verifications.
 - **Credentials Hashing & Current Password Verification**: Password updates and email address changes mandate the submission and verification of the user's `current_password`. These checks are computed strictly inside the domain's `IdentityProviderService` using the Argon2id hashing algorithms before allowing any modifications.
-- **Identity Decoupling**: Users can decouple connected identities. Decoupling invokes the `UserProfileService.DecoupleIdentity` domain method, safely removing the linked external identity from the tenant partition. This behavior is restricted by the `allow_decoupling` configuration field on the identity provider. When disabled (default for `username-password` credentials), decoupling is strictly prohibited, and the corresponding user interface options are hidden.
+- **Identity Decoupling**: Users can decouple connected identities. Decoupling invokes the `UserProfileService.DecoupleUserIdentity` domain method, which removes the link between the user and the provider and, in the same transaction, revokes what the user was granted through that provider: the authorization codes not yet exchanged and the refresh tokens, whole families of them (`RevokeProviderGrants`). A link that is gone while its refresh tokens still work, or the other way round, is what the user asked not to have. Open browser sessions and access tokens already issued are not touched. A user keeps at least one link, and the provider must allow decoupling. This behavior is restricted by the `allow_decoupling` configuration field on the identity provider. When disabled (default for `username-password` credentials), decoupling is strictly prohibited, and the corresponding user interface options are hidden.
 
 ### 4.4 Trust Tiering: IAL, AAL, and ACR Mapping
 
@@ -486,7 +500,7 @@ To protect the centralized registration plane from cross-tenant token replay att
 
 To eliminate configuration sprawl and enforce strict compliance templates across tenants, client representations are structurally decoupled into three distinct layers of concern:
 
-1. **Applications (The Identity Layer):** Represents the unique client instance. It holds the immutable Client ID, cryptographic secret hashes, and ownership links to its parent Tenant and Partition.
+1. **Applications (The Identity Layer):** Represents the unique client instance. It holds the immutable Client ID (unique **within its tenant**, not across tenants: every lookup of a client names the tenant, and two tenants are separate installations as far as their clients go; the console client of each tenant is called `admin_ui`; migration 00040), cryptographic secret hashes, and ownership links to its parent Tenant and Partition.
 2. **Application Profiles (The Security Policy Layer):** Defines the behavioral mechanics of the authentication channel. It enforces token expiration lifecycles (TTL matrices), permitted grant types, and token endpoint authentication methods.
 3. **Application Groups (The Authorization & Routing Layer):** Defines the physical network and scope boundaries. It governs whitelisted redirect URIs, allowed scopes, target audiences, and claims-mapping profiles.
 
@@ -516,14 +530,18 @@ To maintain complete compatibility with off-the-shelf native app clients, the HT
 | Route Endpoint | HTTP Method | RFC/Specification Context | Functional Responsibility |
 | --- | --- | --- | --- |
 | `/.well-known/openid-configuration` | `GET` | OpenID Discovery 1.0 | Aggregates all protocol server metadata paths and crypto capabilities. |
+| `/.well-known/oauth-authorization-server` | `GET` | RFC 8414 | The same metadata, without the OIDC-only members (5.1). |
 | `/.well-known/jwks.json` | `GET` | RFC 7517 (JWK) | Distributes concurrent public signing parameters to external servers. |
 | `/oauth/register` | `POST` | RFC 7591 (DCR) | Executes dynamic onboard profiles for untrusted mobile native clients. |
 | `/oauth/authorize` | `GET`/`POST` | RFC 6749 / RFC 7636 | Orchestrates credentials authentication, tenant isolation, and consent UI. |
+| `/oauth/par` | `POST` | RFC 9126 | Takes the parameters of an authorization request over the back channel (5.3). |
 | `/oauth/token` | `POST` | RFC 6749 / PKCE Swap | Validates verifiers, confirms code constraints, and issues the token payload. |
 | `/oauth/revoke` | `POST` | RFC 7009 | Revokes an active Access Token or Refresh Token (adds JTI to database-backed blacklist). |
 | `/oauth/introspect` | `POST` | RFC 7662 | Validates cryptographically and checks the status of an active Access Token (or Refresh Token). |
-| `/oauth/logout` | `GET` | OIDC Session 1.0 | Log out the user, clear IDP cookies, and propagate Single Logout to active clients. |
+| `/oauth/logout`, `/logout` | `GET`, `POST` | OIDC RP-Initiated Logout 1.0 | One handler on two paths: ends the browser session, asks the End-User when it has to, and propagates single logout to the clients that took part (7.1). |
+| `/oauth/federation/callback` | `GET` | OIDC Core 1.0 (as a relying party) | Where every upstream identity provider returns the browser, including the console's (3.2.3). |
 | `/oauth/userinfo` | `GET`, `POST` | OIDC Core 1.0 | Authenticated user profile retrieval interface (`Authorization: Bearer` or `DPoP`). Served at the domain of the tenant that issued the token, like every other route: the tenant comes from the `Host`, and a token of another tenant is inactive. |
+| `/healthz`, `/readyz` | `GET`, `HEAD` | none | Liveness and readiness, outside every tenant (8.10.2). |
 | **Dynamic Routing Middleware** | `Intercept` | HTTP Host Header Context | Resolves incoming raw server domains (`Host`) to a valid internal `tenant_id` state. |
 
 ### 5.7 OAuth 2.0 Token Exchange (RFC 8693)
@@ -542,6 +560,16 @@ Sprezz Identity implements OAuth 2.0 Token Exchange (RFC 8693) via the custom gr
   - **Stage 4 (Deny Token Exchange)**: If no user profile matches any of these stages and JIT provisioning is not configured, the token exchange is strictly denied.
 - **Token Issuance**: The server mints a secure, native Access Token (and ID/Refresh Token as per client capabilities and configuration) bound to the newly resolved native subject.
 - **Interactive Federation Client Session Registration**: When processing a token exchange that facilitates an interactive browser-facing user transition, the service registers the newly joined client application under the active session identifier inside the client sessions store using `RecordClientSessionLink`. This binds the application to the single-sign-on logout boundary. Headless server-to-server or machine-to-machine token exchanges bypass this registration entirely.
+
+### 5.8 Client Credentials Grant (RFC 6749 section 4.4)
+
+A backend service that acts for itself, and for no user, exchanges its client credentials for an access token at `/oauth/token` with `grant_type=client_credentials`.
+
+- **Who may use it.** The client must be confidential and authenticate with the method its profile names (`client_secret_basic` or `client_secret_post`). Authentication happens before the grant is looked at, exactly as for every other grant (admin blueprint 3): a missing, wrong or mismatched credential is `401 invalid_client`, the same answer as for an unknown client. The profile of the client must also list the grant, and a client whose profile does not is refused with `invalid_grant`. A profile that lists the grant together with the `none` authentication method is refused when it is saved ("a public client cannot use the client credentials grant"). Discovery advertises the grant.
+- **What is issued.** One access token, signed with the algorithm of the profile. No refresh token and no ID token, because no user is involved. `sub` is the client ID itself, and there is no `pid`, `acr` or `amr`, since no partition or sign-in is involved. `tid` and the lifetime (`access_token_lifetime` of the profile) are as for every other token. The audiences are the ones the group allows (6.1.2); when it allows none, the audience is the client itself.
+- **Scopes are not requested.** The token carries the **default scopes of the group**. When the tenant lists predefined scopes, only the ones on that list are kept, and when none is left the token carries no scope: it is never given a scope outside the tenant's list.
+- **Sender-constraining works as usual.** A valid `DPoP` proof binds the token to its key (6.6).
+- **A deactivated tenant issues nothing** (`invalid_grant`).
 
 ## 6. Token Lifecycle, Governance & Asymmetric Cryptography
 
@@ -590,7 +618,7 @@ Sprezz Identity implements RFC 7009 Token Revocation to invalidate stateless JWT
 
 - **The Blacklist Mechanism**: Revoking a token parses its unique JWT ID (`jti` / `TokenID`) and commits the `token_id` alongside its absolute expiration timestamp (`expires_at`) into a PostgreSQL-backed `revoked_tokens` table.
 - **Introspection Verification**: Any cryptographic validation or introspection checks assert that the token's `jti` is not present within the active revoked blacklist database.
-- **Automated Periodic Pruning (15-Minute Ticks)**: A background worker execution routine continuously sweeps state tracking memory stores on 15-minute intervals. It automatically purges expired tokens, terminated interaction configurations, and cleans up old client sessions records that no longer point to an active session, ensuring that old data traces do not degrade runtime query latency.
+- **Automated Periodic Pruning (15-Minute Ticks)**: A background worker execution routine continuously sweeps state tracking memory stores on 15-minute intervals. One run, in this order, removes: revoked-token records past their expiry, expired authorization codes, expired interaction sessions, expired pushed authorization requests, DPoP proofs past their window, and browser sessions past their absolute or idle deadline. **Last**, it removes the client links (`client_sessions`) whose browser session is gone. A link is made when a client exchanges its code, and that consumes the code, so a link belongs to the browser session and not to a code: it lives exactly as long as its session and goes with it, which is why this runs after the sessions are pruned. Tying a link to the code instead would remove it within 15 minutes of the sign-in, and single logout would stop reaching the client. Single logout reads these links (7.1, 7.2).
 
 ### 6.4 Refresh Token Rotation (RTR) with Family Tracking & Breach Detection
 
@@ -630,7 +658,7 @@ Sprezz Identity implements concurrent asymmetric dual-signing. It uses an intern
 - **Dynamic OIDC Issuer Claim Matching**: When minting an identity payload certificate (the ID Token), the crypto engine no longer pushes a static server-wide root domain string. It reads the specific resolved tenant parameters to generate distinct, isolated identity issuers dynamically matching the client's origin (e.g., `"iss": "https://idp.com"`).
 - **The `"tid"` Tenant ID Claim**: Every minted Access Token and ID Token contains a **`"tid"` (Tenant ID) claim** populated with the string representation of the resolved Tenant UUIDv4, allowing downstream resource servers to perform stateless, multi-tenant boundary checks.
 - **Automatic Key Rotation (OIDC Compliant)**: Sprezz Identity implements automatic key rotation to cycle signing keys on a regular timeline without downtime or invalidating active sessions.
-  - **Multi-Key Ring Mapping**: For each tenant, the engine maintains a keyring tracking the current `ActiveKid`, a registry of private keys (`Keys map[string]*rsa.PrivateKey`), and a pre-computed array of public JWKs (`JWKS []map[string]any`).
+  - **Multi-Key Ring Mapping**: For each tenant, the engine maintains a keyring tracking the current `ActiveKid`, a registry of private keys (`Keys map[string]any`: an RSA, an ECDSA or an Ed25519 key, by `kid`), and a pre-computed array of public JWKs (`JWKS []map[string]any`).
   - **No-Downtime Token Verification**: Incoming tokens are verified dynamically by extracting the `kid` from their header and querying the tenant's registry of active and retired keys. This ensures tokens minted prior to rotation remain perfectly valid until they naturally expire.
   - **Automated Background Worker**: see Two-Phase Rotation and Every Tenant, Every Node below. The keys of every tenant are maintained, not only those of the administrative tenant.
   - **Two-Phase Rotation**: A key is never published and used in the same moment, because clients keep a copy of the published key set for up to ten minutes (`model.JWKSCacheMaxAge`, the `max-age` of the JWKS response) and a copy from before would not contain it. When the keys that sign reach `key_rotation_interval` of age (`24h` by default), the next keys are created and *staged*: they are published and they verify, and they do not sign. They start signing `key_lead_time` later (`15m` by default; the server refuses to start with less than the cache lifetime). Only then are the keys they replace demoted. A key therefore moves through four states: staged, active, demoted (still verifying what it signed) and retired.
@@ -654,16 +682,22 @@ A client that holds a key pair can have its tokens bound to that key, so a stole
 - **Discovery**: `dpop_signing_alg_values_supported` is derived from the same algorithm list as the signing keys.
 - **Not Implemented**: Server-provided nonces (RFC 9449 section 8) and binding an authorization code to a key with `dpop_jkt` (section 10). Without nonces a proof is bounded by the 2-minute window and the replay record, which RFC 9449 section 11.1 allows.
 
+## 7. Single Logout
+
+Ending a session has to reach the browser, the clients that took part in it and, for the administrative console, the provider it signed in through. This section describes the three parts: the front channel (7.1), the back channel (7.2) and the sign-out of the console (7.3).
+
 ### 7.1 OIDC Front-Channel Logout 1.0
 
 Sprezz Identity implements OIDC Front-Channel Logout 1.0 to clear browser cookie sessions across multiple logged-in client applications.
 
+- **Two paths, one handler:** `/oauth/logout` and `/logout` are served by the same handler (`ProcessLogoutRequest` in the domain). `/logout` is the path of the sign-out link on the profile page and of local web portals, `/oauth/logout` the one discovery advertises as `end_session_endpoint`. Neither is a shortcut around the rules below: a bare request to `/logout` is asked about like any other, and the answer is the same page.
 - **The Partition-Scoped Session Cookie:** In alignment with Section 8.3.1, the active SSO session details are isolated within a single first-party cookie namespaced by the partition (e.g., `spz_session_default` or `spz_session_sprezz_admin`). This cookie securely encapsulates states via explicit protocol value prefixes.
 - **The "sid" Session Claim:** Issued ID Tokens contain a unique, stable `"sid"` (Session ID) claim populated directly from the underlying session tracking database row. This links the client's token directly to the active login browser session, making back-channel session trackability possible.
 - **The Iframe Rendering Flow:** Upon receiving a valid GET request at `/oauth/logout`, the HttpAdapter clears the respective partition-scoped cookie and queries the usecase for front-channel logout URLs. If present, it serves `views.Logout`, rendering a hidden `<iframe>` targeting each client's registered `front_channel_logout_uri`.
 - **Where the browser goes afterwards:** `post_logout_redirect_uri` is honoured only for a known client, and only when the URI is an exact entry of that client's group (`post_logout_redirect_uris`) and also passes the tenant's redirect whitelist, which may use wildcards. The client is the audience of the verified `id_token_hint`; a `client_id` parameter may name it when there is no usable hint, but if both are present they must agree. A request without a client, with an unknown or disabled one, or with a URI the client did not register is not refused: the browser goes to the tenant's default redirect URI, or the login page when there is none. The sign-out itself always happens.
 - **Asking the End-User (RP-Initiated Logout 1.0, section 2):** the end-session endpoint (`/oauth/logout`, also served as `/logout`) accepts `GET` and `POST`. A session is ended at once only when the request proves it is the user's own: a verified `id_token_hint` whose `sid` is the session of the browser, or a request one of our own pages made (`Sec-Fetch-Site: same-origin`, or a matching `Origin`), such as the sign-out link of the profile page. Every other request, one without a hint, with a hint that fails verification, or with one that names another session, gets a page that asks "Sign out?" and ends nothing: no session is revoked, no cookie cleared, no client notified and no redirect made. The page is a form that posts the same parameters back with `confirm=yes`; the answer counts only when the browser says the form is ours, so a `confirm=yes` posted from another site, or from a client that says nothing about where it came from, is asked about again. With no session to end there is nothing to ask and the browser is simply sent on. Without a verified hint, the destination is still checked as before (known client, exact registered URI).
 - **The answer is a POST:** it is answered with the page that navigates by script (`logout.js`), with or without front-channel frames, and not with a `302`, because a browser applies the `form-action 'self'` of the page to the redirect that follows a form post and would refuse a destination on another site.
+- **Cookie eviction:** whichever session is ended, the adapter expires the cookie that carried it with `Max-Age = -1` and an empty value, only that cookie and no other. The partitions other than the default one (the administrative one) are searched first for the live session, then the default one.
 - **Robust Redirection Timeout:** To guarantee browser navigation, the template implements a dual-timer scheme: an unconditional 2-second safety timeout coupled to a faster `window.onload` callback, ensuring a reliable user redirect to the validated `post_logout_redirect_uri` even if client endpoints are slow or offline.
 
 ### 7.2 OIDC Back-Channel Logout 1.0
@@ -675,13 +709,40 @@ Sprezz Identity implements OIDC Back-Channel Logout 1.0 to trigger secure, out-o
   `"events": { "http://schemas.openid.net/event/back-channel-logout": {} }`
 - **Non-Blocking Asynchronous Propagation**: To keep logout execution extremely fast for the browser, the usecase invokes our SSRF-protected `port.LogoutNotifier` adapter asynchronously inside separate background goroutines, shielding client-to-server HTTP request times from the user.
 
-### 7.3 Direct Web Portal Logout (Local Session Cleanup)
+### 7.3 Console Sign-Out and the Provider's Session
 
-Sprezz Identity supports a direct, non-federated session termination route `/logout` specifically designed for local web portal applications.
+The administrative console of a tenant signs in through the administrative tenant (3.2.3), so signing out has two sessions to end: the console's own, and the one the administrative tenant (the provider) keeps for the browser. Ending only the first is not a sign-out. The provider's silent SSO would sign the browser straight back in the next time the console starts a sign-in, and the user would still be signed in after clicking "Sign out".
 
-- **Local Session Invalidation:** Upon receiving a request at `/logout`, the HttpAdapter extracts the active user's credentials from the partition-scoped session cookie and immediately calls the core session usecase (`ProcessLogout`) to revoke the session inside transactional persistence.
-- **Cookie Expiration:** The adapter forcefully expires and clears the browser's partition-scoped first-party cookie by returning a standard `Set-Cookie` header with a negative `Max-Age` attribute.
-- **Out-of-Band Single Logout Propagations:** To guarantee secure state cleanup across the workspace, the usecase automatically triggers all asynchronous backchannel logout requests to currently coupled third-party clients, ensuring zero orphan sessions remain active after the user leaves the direct web interface.
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Admin as Administrator (Browser)
+    participant Console as Tenant B console (/admin/logout)
+    participant Core as Admin Logon Service
+    participant Provider as Administrative tenant (provider)
+
+    Admin->>Console: GET /admin/logout
+    Console->>Console: Find the session behind spz_session_sprezz_admin
+    Console->>Core: InitiateAdminLogout(session)
+    Note over Core: Read the stored upstream session (the ID token the provider issued)
+    Core->>Core: Build the end_session_endpoint URL with id_token_hint and post_logout_redirect_uri
+    Core->>Core: Delete the stored upstream session (on every path)
+    Core-->>Console: Provider logout URL (or empty)
+    Console->>Console: Revoke the console session, expire the cookie (Max-Age -1)
+    Console-->>Admin: 302 to the provider's end_session_endpoint
+    Admin->>Provider: GET /oauth/logout?id_token_hint=...&post_logout_redirect_uri=.../admin
+    Note over Provider: Verify the hint, end its session, notify the clients that took part (7.1, 7.2)
+    Provider-->>Admin: Front-channel frames, then the browser returns to /admin
+    Provider-->>Console: (in a hidden frame) GET /admin/logout
+    Console-->>Provider: 200 OK, no redirect
+```
+
+- **`/admin/logout` is outside the session guard on purpose.** The provider calls it from a hidden frame when its own session ends (front-channel logout, 7.1), and that request carries no administrator session worth checking. It only ends the session of the caller's own cookie. Its content security policy leaves out `frame-ancestors` for the same reason (admin blueprint 5.2).
+- **Two callers, two answers.** A request that is a frame (`state` is set, or `Sec-Fetch-Dest: iframe`) is answered `200 OK` and never redirected: a redirect would loop through the provider's own logout page. A person who clicks "Sign out" is sent to the provider's end-session endpoint, and when there is nothing to end there (single logout is off, no endpoint, no stored token) to `/admin`, which starts a new sign-in.
+- **`InitiateAdminLogout` (`port.AdminLogonUseCase`)** reads the upstream session stored for this console session (`federated_sessions`), loads the provider, and builds the URL from the provider's `end_session_endpoint` with the ID token the provider issued as `id_token_hint` and the console as `post_logout_redirect_uri`. It returns an empty URL when there is nothing to end. The stored upstream tokens are deleted on every path after they have been read, whether or not the URL could be built: the local session is revoked in the same request, so no retry could use them, and an ID token must not outlive its purpose. A failure never blocks the sign-out: the console session still ends and the reason goes to the log. It has no tenant gate, since signing out only reduces access.
+- **Provider settings.** `slo_enabled` switches the provider hop on and `end_session_endpoint` names where it goes. Both are set on the `admin-sso` provider when a tenant is created, and migration 00034 set them on the providers that existed (the endpoint is the `/oauth/logout` of the host the discovery document comes from). The endpoint must be an absolute `https` URL; plain `http` is accepted only in the `local` profile, because the browser carries the ID token to that address.
+- **The hint is checked like any other (7.1), with one allowance.** `Crypto.VerifyLogoutHint` accepts an expired ID token, because a user signs out hours after the token was issued: it waives `exp`, `nbf` and `iat` and nothing else. The signature, the algorithm and the key are verified as for any token, and the `typ` header must be `JWT`, so the access tokens (`at+jwt`) and logout tokens (`logout+jwt`) this server signs with the same keys are refused.
+- **Discovery.** Every OIDC tenant publishes `end_session_endpoint` (`/oauth/logout`) and says it supports front-channel logout with the `sid` parameter (5.1).
 
 ## 8. Security Hardening & Horizontal Scaling
 
@@ -693,10 +754,10 @@ Sprezz Identity is engineered from the ground up as a stateless cluster layer. C
 
 - **Database-Centric Cluster Architecture:** Sprezz Identity coordinates all active runtime states—including active OAuth2 authorization codes, user login sessions, outbound federation handshakes, and token validations—strictly through the centralized, transactional PostgreSQL database layer. This eliminates the need for complex distributed memory cache synchronization grids.
 - **Stateless Execution Workers:** Each auto-scaled application replica node operates as a completely stateless execution worker. Upon system boot or container launch, every node queries the single shared source of truth (PostgreSQL) to read the active tenant configuration parameters.
-- **Master Secret Encryption (Deterministic Derivation):** To ensure all cluster nodes validate the Admin UI tokens using the identical cryptographic envelope without storing plaintext credentials on disk, the system enforces a secure key derivation pipeline:
+- **Master Secret Encryption (Envelope Encryption):** The private signing keys of every tenant are stored encrypted, and every node must be able to open them without a plaintext key ever being kept on disk. The system uses envelope encryption with three layers (the layers are described in 8.11):
   1. The production environment configuration must share a single, identical `SPREZZ_MASTER_KEY` environment variable (32-byte AES key) across all running instances. The value names its encoding with a prefix, `hex:<64 hex characters>` (`hex:$(openssl rand -hex 32)`) or `base64:<base64 of 32 bytes>` (`base64:$(openssl rand -base64 32)`), so nothing is guessed from its length. It must decode to exactly 32 bytes and must look random (at least 16 different byte values); a bare passphrase, a key of 16 or 24 bytes and a value without a prefix are refused at startup. The same check (`internal/pkg/masterkey`) runs when the configuration is loaded and when the signer is built. Replacing the key, and what to do when it or the database leaked, is section 8.11.
-  2. During the data bootstrapping transaction, the initial node generates a secure random 32-byte admin client secret, encrypts it using **AES-256-GCM** with the `SPREZZ_MASTER_KEY`, and saves the ciphertext to the `tenants` metadata block in PostgreSQL.
-  3. On every subsequent server restart or horizontal scale-out event, each node reads the ciphertext from the database, decrypts it using its local `SPREZZ_MASTER_KEY` environment variable, and safely loads the identical operational plaintext secret directly into its local process token endpoint validation memory workspace.
+  2. The first node that needs the keys of a tenant creates a random 32-byte **data encryption key (DEK)** for it, wraps it with **AES-256-GCM** under the `SPREZZ_MASTER_KEY` and a random nonce, and stores the ciphertext and the nonce in `tenants` (`encrypted_dek`, `dek_nonce`). Nodes that start together all try; the first one to store a key wins (`InsertTenantDEK` stores only while the tenant has none, and the others get `ErrTenantDEKExists` and read it).
+  3. The DEK seals the private signing keys of that tenant (`tenant_signing_keys.encrypted_private_key`). On every restart or scale-out each node reads the wrapped DEK, unwraps it with its own `SPREZZ_MASTER_KEY`, and opens the signing keys it needs into memory. The master key never touches a signing key directly, and the plaintext DEK is never stored.
 
 ### 8.2 Session Revocation on Administrative Lockdown
 
@@ -707,7 +768,7 @@ Modifying the `allow_signup` flag to `false` prevents future rogue registration 
 
 ### 8.3 Watertight Cookie Session Defenses
 
-To prevent Session Hijacking, Cross-Site Scripting (XSS) extraction, and Cross-Site Request Forgery (CSRF) token subversions, the session cookie handler must explicitly enforce strict cryptographic and transport storage parameters on the unified, single first-party cookie (`spz_session`):
+To prevent Session Hijacking, Cross-Site Scripting (XSS) extraction, and Cross-Site Request Forgery (CSRF) token subversions, the session cookie handler must explicitly enforce strict cryptographic and transport storage parameters on the first-party session cookie, one per partition (`spz_session_[partition_alias]`, 8.3.1):
 
 - **`HttpOnly = true`**: Restricts access to the cookie parameter block strictly to the network layer, preventing execution readouts by client-side JavaScript fragments (essential defense-in-depth against malicious XSS vectors).
 - **`Secure = true`**: Forces transmission of the authentication session context strictly over TLS-encrypted HTTPS transport layers.
@@ -715,7 +776,7 @@ To prevent Session Hijacking, Cross-Site Scripting (XSS) extraction, and Cross-S
 - **Prefix Enforcement**: In all non-development environments, the partition-based cookie identifier must be explicitly declared with the `__Host-` structural prefix (i.e., `__Host-spz_session_default`). This guarantees the token pool is bound exclusively to the exact hostname domain grid, prevents cross-contamination across broader organizational sub-domains, and mandates a strict root path definition.
 - **Local Development Exception Loop**: To support local unencrypted debugging workflows on `http://localhost`, the cookie generation factory incorporates a clean environmental runtime validation check:
   - **The Environmental Gate**: The engine asserts that the centralized operational configuration parameter `APP_ENV` is explicitly set to `"local"`.
-  - **The Execution Rule**: If and only if this environmental criterion is satisfied, the engine is permitted to dynamically strip the `__Host-` prefix wrapper (falling back to plain `spz_session`) and flip `Secure = false` to enable cookie persistence over unencrypted local channels. If `APP_ENV` is set to anything else (e.g., `staging`, `production`), the engine applies zero-trust defaults, strictly prepending `__Host-` prefix wrappers and requiring HTTPS transport.
+  - **The Execution Rule**: If and only if this environmental criterion is satisfied, the engine is permitted to dynamically strip the `__Host-` prefix wrapper (falling back to plain `spz_session_[partition_alias]`) and flip `Secure = false` to enable cookie persistence over unencrypted local channels. If `APP_ENV` is set to anything else (e.g., `staging`, `production`), the engine applies zero-trust defaults, strictly prepending `__Host-` prefix wrappers and requiring HTTPS transport.
 
 ### 8.3.1 Dynamic Partition Namespacing Strategy
 

@@ -45,48 +45,46 @@ The console is deliberately **not** a special case. It uses the same use cases, 
 
 ## 2. Bootstrapping Strategy & Chicken-and-Egg Resolution
 
-To resolve the chicken-and-egg problem of a completely empty, newly deployed instance, the server implements an automatic first-boot and in-memory lifecycle routine.
+A newly deployed instance has no tenant, and so no administrator and no console. `TenantBootstrapService.BootstrapAdminTenant` resolves that on startup, before the server accepts traffic. It is idempotent: it runs on every boot and repairs what is missing, so the first boot and the hundredth do the same thing.
 
-### 2.1 First-Boot Detection
+### 2.1 What the Bootstrap Creates
 
-On application startup, before accepting external traffic, the bootstrapping layer executes:
+It looks up the tenant of `ADMIN_TENANT_DOMAIN`. When there is none it is created through the same `TenantUseCase` as any tenant (all-or-nothing, section 1.1), with the `sprezz_admin` partition and the `admin-sso` provider. The bootstrap then makes it the administrative tenant, and everything it adds is flagged `is_system`:
 
-1. **Tenant Count Check**: Query the persistence layer to see if any tenants exist.
-2. **Admin Tenant Seeding**: If no tenants exist, seed the root `admin` tenant with a domain matching the admin domain (e.g., `admin.identity.local`) and configure `allow_signup = true` in the JSONB config block.
-3. **Internal Ephemeral Client Registration**: Register the `admin_ui` client with the following specific configuration:
-   - `client_type = 'internal_ephemeral'`
-   - `client_secret_hash = NULL` (not persisted to the database)
-   - `redirect_uris = ['https://<admin-domain>/oauth/federation/callback']`
-   - `allowed_scopes = ['openid', 'profile', 'email']`
+1. **The tenant itself:** `is_system`, active, `allow_signup = true` (so the first administrator can register), the console and federation callback URIs in its redirect whitelist, `dcr_mode = software_statement` and the software statement anchor `sprezz_admin_ui_profile;sprezz_local_admin_group`.
+2. **A local account directory:** the `username-password` provider ("Local Accounts") in the default partition.
+3. **The `admin_ui` client**, with its profile and two groups:
+   - profile `sprezz_admin_ui_profile`: a **public** client (`token_endpoint_auth_method = none`, so it has no secret to store, rotate or leak), authorization code and refresh token grants, PKCE required, refresh token rotation on, RS256;
+   - group `sprezz_admin_ui_group`: allows the federated provider `admin-sso`, with the console callback, post-logout and front-channel logout URIs;
+   - group `sprezz_local_admin_group`: allows only local accounts (the break-glass path), and is the template the group of every other tenant's console is copied from (architecture blueprint 5.4.1).
 
-### 2.2 Ephemeral Secret Lifecycle
+An administrative tenant that exists already is repaired in place on every boot, as far as the bootstrap owns the thing:
 
-On every single server boot (regardless of whether it is the first boot or subsequent boots):
+- the tenant is flagged `is_system`, and reactivated when it was switched off (nothing in the console can do that, so it can only be a manual change, and it would lock every administrator out);
+- its redirect whitelist gets the console and federation callback URIs and the three console patterns back, and its default redirect is restored;
+- a missing default partition link is set, and a missing local account provider is created;
+- the profile, the two groups and the `admin_ui` client are created only when `admin_ui` is missing. An existing one is left as it is, because an administrator may have changed the federated sign-in methods of the admin group (architecture blueprint 2.4).
 
-1. **Generate Plaintext Secret**: Generate a cryptographically secure, random 32-byte hex-encoded string (64 characters) in memory.
-2. **Keep Transient**: Do NOT save this secret or its hash to the database.
-3. **In-Memory Storage**: Keep this transient secret in a runtime state struct accessed by:
-   - The Admin UI client configuration (acting as its `client_secret` when exchanging codes).
-   - The token endpoint credential validator (to verify the inbound `client_secret` for the `admin_ui` client).
+The `sprezz_admin` partition and the `admin-sso` provider come from tenant creation and are not recreated by the bootstrap.
 
-### 2.3 Registration Lockdown Panel
+### 2.2 Registration Lockdown Panel
 
-Once the first administrator signs up via the OIDC sign-up interface and logs in, they are presented with a **Lockdown Panel** on the dashboard.
+Once the first administrator signs up and logs in, the dashboard of the administrative tenant shows a **Lockdown Panel** that links to the Signup card of the tenant page.
 
-- The panel contains a toggle switch controlling public signup.
-- Toggling the switch issues an HTMX `PATCH /admin/tenants/{id}/toggle-signup` request.
-- The backend updates the tenant config JSONB (`allow_signup = false`).
-- Subsequent signup requests are rejected, sealing the admin partition.
+- The card holds a toggle for public registration. Saving it sends `PUT /admin/tenants/{id}/signup`, and the tenant service stores `allow_signup = false`.
+- Subsequent sign-up requests are rejected, sealing the admin partition.
+- Closing registration on the administrative tenant also ends every session and refresh token that was created while it was open (architecture blueprint 8.2).
 
-## 3. OIDC Token Verification & Middleware Update
+## 3. Client Authentication at the Token Endpoint
 
-Standard clients require matching database hashes for their secrets. To support `internal_ephemeral` clients:
+A client is looked up by its ID inside the tenant of the request, and the same lookup serves every endpoint that authenticates a client (`/oauth/token`, `/oauth/par`, `/oauth/introspect`, `/oauth/revoke`):
 
-1. **Credential Interception**: During client authentication (`/oauth/token`), look up the client registration from storage.
-2. **Type Evaluation**: If the client's `client_type` is `'internal_ephemeral'`:
-   - Bypass the standard password/hash verification against the database.
-   - Assert that the incoming `client_secret` matches the transient in-memory secret exactly.
-   - If it matches, client authentication succeeds.
+1. **Credentials are read** from an HTTP Basic header (`client_secret_basic`) or from the form (`client_secret_post`). A request with neither is a public-client request (`none`).
+2. **The method must match the profile.** A client registered for one method that authenticates with another is refused, and the answer is the same as for an unknown client or a wrong secret, so nobody learns which client IDs exist or how they sign in (architecture blueprint 8.5.1).
+3. **A confidential client's secret is compared** with the stored Argon2id hash. A public client such as `admin_ui` has no secret, and its protection is PKCE and the exact redirect URIs of its group.
+4. **Failed attempts are rate limited** per address and client, before the secret is compared (architecture blueprint 8.5.3).
+
+There is no client that is exempt from these checks.
 
 ## 4. Hexagonal Architecture Compliance & Boundaries
 
@@ -314,7 +312,7 @@ To simplify the interface for end administrators while preserving strict conform
 ## 7. Performance & Quality Targets
 
 - **Cognitive Complexity**: No Go function in handlers or services must exceed **15** in cognitive complexity. Large structures should be broken down into clean, testable sub-functions.
-- **Unit Testing**: 100% path coverage for the ephemeral authentication bypass, bootstrapping logic, and configuration updates.
+- **Unit Testing**: complete path coverage for the bootstrap logic and for configuration updates, including the repair of a damaged administrative tenant.
 - **Error Formatting**: Error messages remain strictly compliant with `.clinerules` (e.g. lowercase strings without punctuation).
 
 ## 8. Refresh Token Rotation (RTR) Integration in Admin UI
@@ -330,23 +328,23 @@ Sprezz Identity Admin UI provides interactive management toggles to control the 
 
 ## 9. Operational Hardening & Horizontal Scaling (UI Integration)
 
-This section maps out how the Inbound HTTP Adapter and the frontend views interface with the core cluster and security guardrails established in **Section 13 of the Sprezz Identity Server Architecture Blueprint**.
+This section maps out how the Inbound HTTP Adapter and the frontend views interface with the core cluster and security guardrails established in **Section 8 of the Sprezz Identity Server Architecture Blueprint**.
 
 ### 9.1 Horizontally Scaled Session Resiliency
 
-- **Backend Alignment**: Complies with Section 13.1 by eliminating local memory caching in favor of the shared PostgreSQL single source of truth.
+- **Backend Alignment**: Complies with section 8.1 of the architecture blueprint by eliminating local memory caching in favor of the shared PostgreSQL single source of truth.
 - **UI Behavior**: Because state is centralized in the database, view components automatically reflect real-time updates (such as newly created applications or active tenant status changes) across all replica nodes seamlessly without local cache clearing latency.
 
 ### 9.2 Lockdown Interactivity & Session Purge
 
-- **UI Action**: Toggling the "Allow Signup" switch in the lockdown panel shoots a `PATCH /admin/tenants/{id}/toggle-signup` request to the backend.
-- **Security Purge**: As specified in Section 13.2, transitioning this state to `false` triggers an atomic backend transaction that blacklists all active tokens for the admin tenant partition.
+- **UI Action**: Saving the "Open registration" switch on the Signup card (reached from the lockdown panel) sends `PUT /admin/tenants/{id}/signup`.
+- **Security Purge**: As specified in section 8.2 of the architecture blueprint, transitioning this state to `false` triggers an atomic backend transaction that blacklists all active tokens for the admin tenant partition.
 - **UX Outcome**: The browser executing the toggle, along with any other concurrent administrative sessions, will immediately have their session cookies rejected on the very next HTMX request, forcing an instantaneous redirect back to the OIDC login portal for security re-authentication.
 
 ### 9.3 Environment-Aware Cookie Defenses
 
-- **Production Mode**: To enforce Section 13.3, administrative cookies default to the absolute secure envelope: name `__Host-spz_session`, `HttpOnly = true`, `Secure = true`, and `SameSite = Lax`.
-- **Local Development Loop**: To maintain local debugging fluidity on `http://localhost` without forcing local SSL configurations, the cookie-setting handler applies the environmental guard clause: if and only if the global setting `APP_ENV` is set to `"local"` AND the request host is `localhost` or `127.0.0.1`, the handler strips the `__Host-` prefix wrapper (falling back to plain `spz_session`) and flips `Secure = false`.
+- **Production Mode**: To enforce section 8.3 of the architecture blueprint, the console cookie is `__Host-spz_session_sprezz_admin` (the cookie of a partition is named after it, 8.3.1), `HttpOnly = true`, `Secure = true`, and `SameSite = Lax`.
+- **Local Development Loop**: To maintain local debugging fluidity on `http://localhost` without forcing local SSL configurations, the cookie-setting handler applies the environmental guard clause: if and only if the global setting `APP_ENV` is `"local"`, the handler strips the `__Host-` prefix (falling back to plain `spz_session_sprezz_admin`) and flips `Secure = false`.
 
 ### 9.4 Hypermedia Semantic Validation Error Swapping
 
@@ -383,10 +381,6 @@ The system segregates application logic across three distinct, independent domai
 - **Secrets**: creating an application and resetting its secret run inside a database transaction. The plaintext secret is written to the response from a delivery callback before the commit, and a failed write rolls the change back.
 - **Enabled state**: `UpdateApplicationCommand.IsEnabled`, `UpdateGroupCommand.IsEnabled` and `UpdateProfileCommand.IsEnabled` are pointers. `nil` keeps the stored state, so an edit never re-enables a disabled object.
 
-### 11.5 System-Managed Objects and Deletion
-
-Bootstrap objects carry `is_system` (see the architecture blueprint, section 2.4). The services return `ErrSystemManaged` for edits, toggles, secret resets and deletes, except that the admin group accepts federated sign-in changes. Groups and profiles that applications still use return `ErrInUse`, and the database foreign key repeats that check for a concurrent change. Every delete requires the object's name (the client ID for applications) to be typed back.
-
 ### 11.3 Defensive Struct Hydration (Preventing Nil-Pointer Panics)
 
 When returning partial form views or error validation fragments, the Go driving adapters must defensively prepare view properties to satisfy type-safe `templ` parameters:
@@ -402,6 +396,9 @@ To prevent lexical confusion and ensure semantic clarity, a strict separation is
 2. **Credential-Level Identifiers (`client_*`)**: Dynamic tokens, keys, secrets, and protocol identifiers MUST preserve the OIDC vocabulary standard using **`client`** prefixes (e.g. `client_id`, `client_secret`, and structural mappings to `ClientID` and `ClientSecretHash`).
 3. **Form-to-Handler Validation Parity**: Every administrative flow must audit form parameter namespaces for perfect symmetry. The HTML input tag's `name` attribute, the Go handler's `r.FormValue(...)` parsing key, and the targeted component `Errors[...]` key must match this nomenclature flawlessly (e.g., changing legacy `client_name` lookups and errors to `application_name` on form invalidations).
 
+### 11.5 System-Managed Objects and Deletion
+
+Bootstrap objects carry `is_system` (see the architecture blueprint, section 2.4). The services return `ErrSystemManaged` for edits, toggles, secret resets and deletes, except that the admin group accepts federated sign-in changes. Groups and profiles that applications still use return `ErrInUse`, and the database foreign key repeats that check for a concurrent change. Every delete requires the object's name (the client ID for applications) to be typed back.
 
 ## Identity providers
 
@@ -425,7 +422,6 @@ Rules the pages rely on, all enforced in the domain service:
 - System providers (the admin tenant's local accounts and every tenant's `admin-sso`, flag `is_system`) are read-only and cannot be deleted. Only `CreateSystemIdentityProvider`, which is not on the admin use case port, can create one.
 - A provider that an application group allows cannot be deleted. Deleting one that users have signed in with removes their link, and the danger zone says how many users that is.
 
-
 ## Users
 
 | Route | Purpose |
@@ -447,7 +443,6 @@ Rules, enforced in `AdminUserService` so every caller is covered:
 - The password is write-only: the field is never prefilled and the hash is never rendered. Setting a password also clears a lockout, and a failed save is reported to the administrator.
 - Username and email are unique per partition and are reported against the field that caused the conflict.
 
-
 ## Tenants
 
 | Route | Purpose |
@@ -464,7 +459,6 @@ Rules, enforced in `AdminTenantService`:
 - A section save re-reads the tenant and overlays only that section, so assurance levels, ACR mapping, DCR settings and encrypted secrets that no card shows survive every save.
 - The administrative tenant's domain is fixed, and its redirect list must keep the console and federation callback URIs.
 - Deletion is a hard cascade (migration 00028). It is refused for system tenants, for the tenant of the signed-in session and for a wrong confirmation, and it writes a final record to the application log because the database audit trail is deleted with the tenant.
-
 
 ### Switching a tenant off
 
