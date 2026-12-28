@@ -38,7 +38,8 @@ VALUES (
     $1::varchar,
     $2::timestamptz
 )
-ON CONFLICT (token_id) DO NOTHING
+ON CONFLICT (token_id) DO UPDATE
+    SET expires_at = GREATEST(revoked_tokens.expires_at, EXCLUDED.expires_at)
 `
 
 type RevokeTokenParams struct {
@@ -46,8 +47,9 @@ type RevokeTokenParams struct {
 	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }
 
-// Registers a unique token identifier in the real-time blacklist registry.
-// Idempotently ignores inserts on duplicate conflicts to prevent collision spikes.
+// Registers a unique token identifier in the real-time blacklist registry. Revoking a token again is not an error, and it
+// keeps the later of the two expiries: a revocation is never shortened by another one, so a token is not freed before
+// the latest moment it was listed until.
 func (q *Queries) RevokeToken(ctx context.Context, arg RevokeTokenParams) error {
 	_, err := q.db.Exec(ctx, revokeToken, arg.TokenID, arg.ExpiresAt)
 	return err

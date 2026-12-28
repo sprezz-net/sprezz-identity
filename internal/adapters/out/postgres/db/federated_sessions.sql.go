@@ -60,6 +60,7 @@ FROM federated_sessions fs
 JOIN tenant_context tc ON fs.tenant_id = tc.id
 WHERE fs.identity_provider_id = $2::uuid
   AND fs.upstream_subject = $3::varchar
+ORDER BY fs.created_at DESC, fs.id DESC
 LIMIT 1
 `
 
@@ -112,6 +113,7 @@ FROM federated_sessions fs
 JOIN tenant_context tc ON fs.tenant_id = tc.id
 WHERE fs.partition_id = $2::bigint
   AND fs.session_id = $3::varchar
+ORDER BY fs.created_at DESC, fs.id DESC
 LIMIT 1
 `
 
@@ -122,6 +124,9 @@ type GetFederatedSessionByLocalSessionIDParams struct {
 }
 
 // Retrieves upstream token data using our native session ID tracking reference [7.3]
+// A sign-in again in the same browser session saves tokens again under an ID of its own, so an SSO session can have
+// several rows. The newest are the ones that are valid: the memory adapter replaces the old ones, and this is what
+// makes the two agree. Without an order the first row stored was returned, and a sign-out sent its stale ID token.
 func (q *Queries) GetFederatedSessionByLocalSessionID(ctx context.Context, arg GetFederatedSessionByLocalSessionIDParams) (FederatedSession, error) {
 	row := q.db.QueryRow(ctx, getFederatedSessionByLocalSessionID, arg.TenantUuid, arg.PartitionID, arg.SessionID)
 	var i FederatedSession

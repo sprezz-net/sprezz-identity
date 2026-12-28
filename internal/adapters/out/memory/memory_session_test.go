@@ -109,6 +109,22 @@ func TestSession_ARevokedTokenIsRevokedUntilItWouldHaveExpired(t *testing.T) {
 	assert.False(t, unknown)
 }
 
+func TestSession_RevokingATokenAgainNeverShortensTheRevocation(t *testing.T) {
+	s := NewStorage("production")
+	ctx := context.Background()
+	require.NoError(t, s.RevokeToken(ctx, "jti", sessionClock().Add(time.Hour)))
+	require.NoError(t, s.RevokeToken(ctx, "jti", sessionClock().Add(-time.Hour)))
+	revoked, err := s.IsTokenRevoked(ctx, "jti")
+	require.NoError(t, err)
+	assert.True(t, revoked, "a revoked token is not freed by revoking it again")
+
+	require.NoError(t, s.RevokeToken(ctx, "jti-short", sessionClock().Add(-time.Hour)))
+	require.NoError(t, s.RevokeToken(ctx, "jti-short", sessionClock().Add(time.Hour)))
+	extended, err := s.IsTokenRevoked(ctx, "jti-short")
+	require.NoError(t, err)
+	assert.True(t, extended, "and a later expiry extends it")
+}
+
 // registerClient makes an application with a group and a profile that carry logout URIs; disabled leaves it off.
 func registerClient(t *testing.T, s *Storage, tenant uuid.UUID, clientID string, disabled bool) {
 	t.Helper()

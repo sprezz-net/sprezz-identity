@@ -29,7 +29,7 @@ func (s *PostgresStorage) SaveAuthSession(ctx context.Context, session model.Aut
 		CodeChallenge:         session.CodeChallenge,
 		ChallengeMethod:       session.ChallengeMethod,
 		RedirectUri:           session.RedirectURI,
-		Scopes:                session.Scopes,
+		Scopes:                nonNilAMR(session.Scopes), // NOT NULL column: a nil list would be sent as NULL
 		ExpiresAt:             toPGTimestamptz(session.ExpiresAt),
 		SessionID:             session.SessionID,
 		State:                 session.State,
@@ -347,14 +347,13 @@ func (s *PostgresStorage) PruneExpiredTokens(ctx context.Context) error {
 }
 
 func (s *PostgresStorage) SavePAR(ctx context.Context, req model.PushedAuthorizationRequest) error {
-	// FIXED: Fully aligned with the sqlc v1.31.1 generated naming parameters struct
 	err := s.queries.SavePAR(ctx, sqlcdb.SavePARParams{
 		RequestUri:          req.RequestURI,
 		ClientID:            req.ClientID,
 		RedirectUri:         req.RedirectURI,
 		CodeChallenge:       req.CodeChallenge,
 		CodeChallengeMethod: req.ChallengeMethod,
-		Scopes:              req.Scopes,
+		Scopes:              nonNilAMR(req.Scopes), // NOT NULL column: a request that names no scope would be sent as NULL
 		State:               req.State,
 		Nonce:               req.Nonce,
 		IdpHint:             req.IDPHint,

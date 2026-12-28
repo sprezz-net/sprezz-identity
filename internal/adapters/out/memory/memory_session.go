@@ -79,7 +79,10 @@ func (s *Storage) GetInteractionSession(ctx context.Context, tenantID uuid.UUID,
 func (s *Storage) RevokeToken(ctx context.Context, tokenID string, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.revokedTokens[tokenID] = expiresAt
+	// A second revocation keeps the later of the two expiries, as the database does: it never frees a token early.
+	if existing, ok := s.revokedTokens[tokenID]; !ok || expiresAt.After(existing) {
+		s.revokedTokens[tokenID] = expiresAt
+	}
 	return nil
 }
 

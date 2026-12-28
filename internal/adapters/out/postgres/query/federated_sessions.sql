@@ -61,6 +61,10 @@ FROM federated_sessions fs
 JOIN tenant_context tc ON fs.tenant_id = tc.id
 WHERE fs.partition_id = @partition_id::bigint
   AND fs.session_id = @session_id::varchar
+-- A sign-in again in the same browser session saves tokens again under an ID of its own, so an SSO session can have
+-- several rows. The newest are the ones that are valid: the memory adapter replaces the old ones, and this is what
+-- makes the two agree. Without an order the first row stored was returned, and a sign-out sent its stale ID token.
+ORDER BY fs.created_at DESC, fs.id DESC
 LIMIT 1;
 
 -- name: FindFederatedSessionByUpstreamSubject :one
@@ -87,6 +91,7 @@ FROM federated_sessions fs
 JOIN tenant_context tc ON fs.tenant_id = tc.id
 WHERE fs.identity_provider_id = @identity_provider_id::uuid
   AND fs.upstream_subject = @upstream_subject::varchar
+ORDER BY fs.created_at DESC, fs.id DESC
 LIMIT 1;
 
 -- name: DeleteFederatedSession :exec
