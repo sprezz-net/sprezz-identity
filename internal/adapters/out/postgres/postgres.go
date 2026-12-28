@@ -182,6 +182,17 @@ func (s *PostgresStorage) InTransaction(ctx context.Context, fn func(txRepo port
 	return tx.Commit(ctx)
 }
 
+// db is what a plain statement runs on: the transaction the storage is part of, or the pool. A statement that goes to the
+// pool from inside InTransaction runs on another connection: it cannot see what the transaction wrote, and what it writes
+// stays when the transaction rolls back. The postgres package has no other use of the pool than this, Begin and Ping; a
+// test keeps it so.
+func (s *PostgresStorage) db() sqlcdb.DBTX {
+	if s.tx != nil {
+		return s.tx
+	}
+	return s.pool
+}
+
 // joinTx runs fn with the queries of the transaction the storage is part of, and commits only when it began that
 // transaction itself. Inside InTransaction the caller decides: fn's writes stay pending until the outer transaction
 // commits, and are undone when it fails. Outside one, fn runs in a transaction of its own.

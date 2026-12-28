@@ -109,60 +109,38 @@ func (s *PostgresStorage) GetActiveVerificationKeys(ctx context.Context, tenantU
 // InsertSigningKeys stores keys as the active signing and verification keys of a tenant, all or none. A tenant that
 // already has an active signing key of one of the algorithms is refused with ErrSigningKeyConflict.
 func (s *PostgresStorage) InsertSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("storage: failed to begin the signing key transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := insertSigningKeys(ctx, s.queries.WithTx(tx), tenantUUID, keys); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return mapSigningKeyConflict(err)
-	}
-	return nil
+	return s.joinTx(ctx, "signing key", func(q *sqlcdb.Queries) error {
+		return insertSigningKeys(ctx, q, tenantUUID, keys)
+	})
 }
 
 // StageSigningKeys stores keys as the next keys of a tenant, published and verifying but not signing until their
 // ActivatesAt, all or none. A tenant that has staged keys already is refused with ErrSigningKeyConflict: the first node
 // to stage wins, and the others find its keys.
 func (s *PostgresStorage) StageSigningKeys(ctx context.Context, tenantUUID uuid.UUID, keys []model.SigningKey) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("storage: failed to begin the key staging transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	if err := insertSigningKeysAs(ctx, s.queries.WithTx(tx), tenantUUID, keys, false); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return mapSigningKeyConflict(err)
-	}
-	return nil
+	return s.joinTx(ctx, "key staging", func(q *sqlcdb.Queries) error {
+		return insertSigningKeysAs(ctx, q, tenantUUID, keys, false)
+	})
 }
 
 // ActivateSigningKeys makes the staged keys whose time has come sign, and demotes the keys that signed until now, in one
 // transaction. The unique index on active keys makes two nodes that do it at once safe: the second finds nothing left
 // to promote, or is refused and finds the work done.
 func (s *PostgresStorage) ActivateSigningKeys(ctx context.Context, now time.Time) (int64, error) {
-	tx, err := s.pool.Begin(ctx)
+	var promoted int64
+	err := s.joinTx(ctx, "key activation", func(q *sqlcdb.Queries) error {
+		if err := q.DemoteSigningKeysWithDueSuccessor(ctx, toPGTimestamptz(now)); err != nil {
+			return fmt.Errorf("storage: failed to demote the signing keys that are replaced: %w", err)
+		}
+		var err error
+		promoted, err = q.PromoteDueSigningKeys(ctx, toPGTimestamptz(now))
+		if err != nil {
+			return mapSigningKeyConflict(err)
+		}
+		return nil
+	})
 	if err != nil {
-		return 0, fmt.Errorf("storage: failed to begin the key activation transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	txQueries := s.queries.WithTx(tx)
-	if err := txQueries.DemoteSigningKeysWithDueSuccessor(ctx, toPGTimestamptz(now)); err != nil {
-		return 0, fmt.Errorf("storage: failed to demote the signing keys that are replaced: %w", err)
-	}
-	promoted, err := txQueries.PromoteDueSigningKeys(ctx, toPGTimestamptz(now))
-	if err != nil {
-		return 0, mapSigningKeyConflict(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, mapSigningKeyConflict(err)
+		return 0, err
 	}
 	return promoted, nil
 }

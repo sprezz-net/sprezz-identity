@@ -387,7 +387,7 @@ func (s *PostgresStorage) GetEnabledIdentityProviders(ctx context.Context, tenan
 // cascade). A provider that an application group still allows is refused by the RESTRICT foreign key and reported
 // as port.ErrInUse. System providers are refused by the WHERE clause as a second guard behind the domain service.
 func (s *PostgresStorage) DeleteIdentityProvider(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx, `
+	tag, err := s.db().Exec(ctx, `
 		DELETE FROM identity_providers
 		WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
 		  AND id = $2::uuid

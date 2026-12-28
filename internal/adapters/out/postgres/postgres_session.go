@@ -436,36 +436,18 @@ func (s *PostgresStorage) RevokeProviderGrants(ctx context.Context, tenantID uui
 
 // PurgeTenantSessionsAndTokens performs a cascading atomic wipe of all active user tokens and sessions for a tenant.
 func (s *PostgresStorage) PurgeTenantSessionsAndTokens(ctx context.Context, tenantID uuid.UUID) error {
-	// 1. Initialize a transaction block to ensure atomic deletion safety across schemas
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("purge tenant session data: failed to initiate database transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// 2. Bind the transactional handle straight to your type-safe query container
-	txQueries := s.queries.WithTx(tx)
 	pgTenantID := toPGUUID(tenantID)
-
-	// 3. Fire the type-safe generated authorization code session purge query
-	if err = txQueries.PurgeAuthSessionsByTenant(ctx, pgTenantID); err != nil {
-		return fmt.Errorf("purge tenant session data: failed to clear auth sessions cache: %w", err)
-	}
-
-	// 4. Fire the type-safe generated refresh token family tree purge query
-	if err = txQueries.PurgeRefreshTokensByTenant(ctx, pgTenantID); err != nil {
-		return fmt.Errorf("purge tenant session data: failed to clear refresh token chains: %w", err)
-	}
-
-	// 5. Browser sign-in sessions: deactivating a tenant ends every one of them
-	if err = txQueries.PurgeSSOSessionsByTenant(ctx, pgTenantID); err != nil {
-		return fmt.Errorf("purge tenant session data: failed to clear sso sessions: %w", err)
-	}
-
-	// 6. Commit everything safely down to the database catalog to lock in modifications
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("purge tenant session data: failed to commit transaction state updates: %w", err)
-	}
-
-	return nil
+	return s.joinTx(ctx, "purge tenant session data", func(txQueries *sqlcdb.Queries) error {
+		if err := txQueries.PurgeAuthSessionsByTenant(ctx, pgTenantID); err != nil {
+			return fmt.Errorf("purge tenant session data: failed to clear auth sessions cache: %w", err)
+		}
+		if err := txQueries.PurgeRefreshTokensByTenant(ctx, pgTenantID); err != nil {
+			return fmt.Errorf("purge tenant session data: failed to clear refresh token chains: %w", err)
+		}
+		// Browser sign-in sessions: deactivating a tenant ends every one of them.
+		if err := txQueries.PurgeSSOSessionsByTenant(ctx, pgTenantID); err != nil {
+			return fmt.Errorf("purge tenant session data: failed to clear sso sessions: %w", err)
+		}
+		return nil
+	})
 }

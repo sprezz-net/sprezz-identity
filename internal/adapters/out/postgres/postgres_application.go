@@ -482,16 +482,13 @@ func (s *PostgresStorage) UpdateApplication(ctx context.Context, tenantUUID uuid
 // UpdateApplicationGroup modifies top-level group settings, flushes historical identity provider
 // bindings, and re-streams the updated whitelists inside a single atomic database transaction.
 func (s *PostgresStorage) UpdateApplicationGroup(ctx context.Context, tenantUUID uuid.UUID, group model.ApplicationGroup) error {
-	// 1. Initialize a transaction context block to ensure strict relational safety
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("storage: failed to initiate group update transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	return s.joinTx(ctx, "group update", func(txQueries *sqlcdb.Queries) error {
+		return updateApplicationGroupRows(ctx, txQueries, tenantUUID, group)
+	})
+}
 
-	// Bind the transactional handle straight to your compiled query container
-	txQueries := s.queries.WithTx(tx)
-
+// updateApplicationGroupRows rewrites a group and its provider whitelist through queries that are part of a transaction.
+func updateApplicationGroupRows(ctx context.Context, txQueries *sqlcdb.Queries, tenantUUID uuid.UUID, group model.ApplicationGroup) error {
 	var pgDefaultIDP pgtype.UUID
 	if group.DefaultIDPID != nil {
 		pgDefaultIDP = toPGUUID(*group.DefaultIDPID)
@@ -553,17 +550,12 @@ func (s *PostgresStorage) UpdateApplicationGroup(ctx context.Context, tenantUUID
 		}
 	}
 
-	// 5. Commit all relational changes to disk atomically
-	if err = tx.Commit(ctx); err != nil {
-		return fmt.Errorf("storage: update transaction commit phase rejected: %w", err)
-	}
-
 	return nil
 }
 
 // GetApplicationProfiles retrieves all standalone security policies for a tenant.
 func (s *PostgresStorage) GetApplicationProfiles(ctx context.Context, tenantUUID uuid.UUID) ([]model.ApplicationProfile, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db().Query(ctx, `
 		SELECT id, profile_name, is_enabled, is_system, token_endpoint_auth_method, grant_types, response_types,
 		       access_token_lifetime, refresh_token_lifetime, id_token_lifetime, enforce_rtr, require_pkce, signing_algorithm, updated_at
 		FROM application_profiles
@@ -615,7 +607,7 @@ func (s *PostgresStorage) GetApplicationProfiles(ctx context.Context, tenantUUID
 
 // GetApplicationGroups retrieves all standalone routing / authorization groups for a tenant.
 func (s *PostgresStorage) GetApplicationGroups(ctx context.Context, tenantUUID uuid.UUID) ([]model.ApplicationGroup, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db().Query(ctx, `
 		SELECT id, group_name, is_enabled, is_system, redirect_uri, redirect_uris, post_logout_redirect_uris,
 		       front_channel_logout_uri, back_channel_logout_uri, allowed_scopes, default_scopes, allowed_audiences, default_idp_id, updated_at
 		FROM application_groups
@@ -628,6 +620,7 @@ func (s *PostgresStorage) GetApplicationGroups(ctx context.Context, tenantUUID u
 	defer rows.Close()
 
 	var list []model.ApplicationGroup
+	var ids []pgtype.UUID
 	for rows.Next() {
 		var g model.ApplicationGroup
 		var pgID pgtype.UUID
@@ -642,30 +635,55 @@ func (s *PostgresStorage) GetApplicationGroups(ctx context.Context, tenantUUID u
 		g.ID, _ = pgUUIDToUUID(pgID)
 		g.TenantID = tenantUUID
 		g.UpdatedAt = pgTimestamptzToTimeOrZero(updatedAt)
-
 		if defaultIdpID.Valid {
 			parsed, _ := pgUUIDToUUID(defaultIdpID)
 			g.DefaultIDPID = &parsed
 		}
 
-		// Load group IDP join relation array
-		idpRows, err := s.pool.Query(ctx, "SELECT idp_id FROM application_group_idps WHERE group_id = $1", pgID)
-		if err == nil {
-			var idps []uuid.UUID
-			for idpRows.Next() {
-				var pgIDP pgtype.UUID
-				if err := idpRows.Scan(&pgIDP); err == nil {
-					parsed, _ := pgUUIDToUUID(pgIDP)
-					idps = append(idps, parsed)
-				}
-			}
-			idpRows.Close()
-			g.AllowedIDPIDs = idps
-		}
-
 		list = append(list, g)
+		ids = append(ids, pgID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: iterate group rows: %w", err)
+	}
+	rows.Close()
+
+	// The provider links come after the groups are read: on the connection of a transaction a second statement cannot
+	// run while the first one still has rows to give.
+	links, err := s.groupProviderLinks(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i].AllowedIDPIDs = links[list[i].ID]
 	}
 	return list, nil
+}
+
+// groupProviderLinks reads the identity providers the given groups allow, in one statement.
+func (s *PostgresStorage) groupProviderLinks(ctx context.Context, groupIDs []pgtype.UUID) (map[uuid.UUID][]uuid.UUID, error) {
+	links := make(map[uuid.UUID][]uuid.UUID, len(groupIDs))
+	if len(groupIDs) == 0 {
+		return links, nil
+	}
+	rows, err := s.db().Query(ctx, "SELECT group_id, idp_id FROM application_group_idps WHERE group_id = ANY($1) ORDER BY idp_id", groupIDs)
+	if err != nil {
+		return nil, fmt.Errorf("storage: select group identity providers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pgGroup, pgIDP pgtype.UUID
+		if err := rows.Scan(&pgGroup, &pgIDP); err != nil {
+			return nil, fmt.Errorf("storage: scan group identity provider: %w", err)
+		}
+		group, _ := pgUUIDToUUID(pgGroup)
+		idp, _ := pgUUIDToUUID(pgIDP)
+		links[group] = append(links[group], idp)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("storage: iterate group identity providers: %w", err)
+	}
+	return links, nil
 }
 
 // GetApplicationProfileByID retrieves a single application profile policy.
@@ -678,7 +696,7 @@ func (s *PostgresStorage) GetApplicationProfileByID(ctx context.Context, tenantU
 	var signingAlg string
 	var updatedAt pgtype.Timestamptz
 
-	err := s.pool.QueryRow(ctx, `
+	err := s.db().QueryRow(ctx, `
 		SELECT id, profile_name, is_enabled, is_system, token_endpoint_auth_method, grant_types, response_types,
 		       access_token_lifetime, refresh_token_lifetime, id_token_lifetime, enforce_rtr, require_pkce, signing_algorithm, updated_at
 		FROM application_profiles
@@ -720,7 +738,7 @@ func (s *PostgresStorage) GetApplicationGroupByID(ctx context.Context, tenantUUI
 	var defaultIdpID pgtype.UUID
 	var updatedAt pgtype.Timestamptz
 
-	err := s.pool.QueryRow(ctx, `
+	err := s.db().QueryRow(ctx, `
 		SELECT id, group_name, is_enabled, is_system, redirect_uri, redirect_uris, post_logout_redirect_uris,
 		       front_channel_logout_uri, back_channel_logout_uri, allowed_scopes, default_scopes, allowed_audiences, default_idp_id, updated_at
 		FROM application_groups
@@ -743,20 +761,11 @@ func (s *PostgresStorage) GetApplicationGroupByID(ctx context.Context, tenantUUI
 		g.DefaultIDPID = &parsed
 	}
 
-	// Load group IDP join relation array
-	idpRows, err := s.pool.Query(ctx, "SELECT idp_id FROM application_group_idps WHERE group_id = $1", pgID)
-	if err == nil {
-		var idps []uuid.UUID
-		for idpRows.Next() {
-			var pgIDP pgtype.UUID
-			if err := idpRows.Scan(&pgIDP); err == nil {
-				parsed, _ := pgUUIDToUUID(pgIDP)
-				idps = append(idps, parsed)
-			}
-		}
-		idpRows.Close()
-		g.AllowedIDPIDs = idps
+	links, err := s.groupProviderLinks(ctx, []pgtype.UUID{pgID})
+	if err != nil {
+		return nil, err
 	}
+	g.AllowedIDPIDs = links[id]
 
 	return &g, nil
 }
@@ -959,27 +968,19 @@ func (s *PostgresStorage) DeleteApplicationGroup(ctx context.Context, tenantUUID
 // DeleteApplicationGroupWithApplications removes a group by name and every application bound to it in one
 // transaction, whatever the system flag of the group. A group that does not exist is not an error.
 func (s *PostgresStorage) DeleteApplicationGroupWithApplications(ctx context.Context, tenantUUID uuid.UUID, groupName string) error {
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("storage: failed to initiate group removal transaction: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	txQueries := s.queries.WithTx(tx)
-	if err := txQueries.DeleteApplicationsOfGroupByName(ctx, sqlcdb.DeleteApplicationsOfGroupByNameParams{
-		TenantUuid: toPGUUID(tenantUUID), GroupName: groupName,
-	}); err != nil {
-		return fmt.Errorf("storage: failed to remove the applications of group %s: %w", groupName, err)
-	}
-	if err := txQueries.DeleteApplicationGroupByName(ctx, sqlcdb.DeleteApplicationGroupByNameParams{
-		TenantUuid: toPGUUID(tenantUUID), GroupName: groupName,
-	}); err != nil {
-		return fmt.Errorf("storage: failed to remove group %s: %w", groupName, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("storage: failed to commit group removal: %w", err)
-	}
-	return nil
+	return s.joinTx(ctx, "group removal", func(txQueries *sqlcdb.Queries) error {
+		if err := txQueries.DeleteApplicationsOfGroupByName(ctx, sqlcdb.DeleteApplicationsOfGroupByNameParams{
+			TenantUuid: toPGUUID(tenantUUID), GroupName: groupName,
+		}); err != nil {
+			return fmt.Errorf("storage: failed to remove the applications of group %s: %w", groupName, err)
+		}
+		if err := txQueries.DeleteApplicationGroupByName(ctx, sqlcdb.DeleteApplicationGroupByNameParams{
+			TenantUuid: toPGUUID(tenantUUID), GroupName: groupName,
+		}); err != nil {
+			return fmt.Errorf("storage: failed to remove group %s: %w", groupName, err)
+		}
+		return nil
+	})
 }
 
 // DeleteApplicationProfile removes a non-system profile with the same in-use protection as groups.

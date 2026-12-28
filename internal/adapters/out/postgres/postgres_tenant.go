@@ -167,7 +167,7 @@ func scanTenantRow(row pgx.Row) (model.Tenant, error) {
 }
 
 func (s *PostgresStorage) GetAllTenants(ctx context.Context) ([]model.Tenant, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db().Query(ctx, `
 		SELECT tenant_uuid, name, domain_name, is_active, is_system, created_at, config, default_partition, updated_at
 		FROM tenants
 		ORDER BY name ASC
@@ -265,7 +265,7 @@ func ensureDefaultPartition(ctx context.Context, q *sqlcdb.Queries, internalTena
 // so this also deletes the tenant's audit trail, keys, sessions, applications and users.
 // System tenants are refused by the WHERE clause as a second guard behind the domain service.
 func (s *PostgresStorage) DeleteTenant(ctx context.Context, tenantUUID uuid.UUID) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM tenants WHERE tenant_uuid = $1 AND is_system = FALSE`, toPGUUID(tenantUUID))
+	tag, err := s.db().Exec(ctx, `DELETE FROM tenants WHERE tenant_uuid = $1 AND is_system = FALSE`, toPGUUID(tenantUUID))
 	if err != nil {
 		return fmt.Errorf("storage: failed to delete tenant: %w", err)
 	}

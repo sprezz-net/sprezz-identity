@@ -61,7 +61,7 @@ func (s *PostgresStorage) SaveUserProfile(ctx context.Context, tenantID uuid.UUI
 }
 
 func (s *PostgresStorage) SavePasswordCredential(ctx context.Context, credential model.PasswordCredential) error {
-	_, err := s.pool.Exec(ctx, `
+	_, err := s.db().Exec(ctx, `
 		INSERT INTO passwords (user_profile_id, identity_provider_id, password_hash)
 		VALUES ($1::uuid, $2::uuid, $3)
 		ON CONFLICT (user_profile_id, identity_provider_id) DO UPDATE SET
@@ -225,7 +225,7 @@ func (s *PostgresStorage) GetUserProfileByIDAndPartitionAlias(
 func (s *PostgresStorage) GetPasswordCredential(ctx context.Context, userProfileID uuid.UUID, providerID uuid.UUID) (*model.PasswordCredential, error) {
 	var hash string
 	var createdAt, updatedAt pgtype.Timestamptz
-	err := s.pool.QueryRow(ctx, `
+	err := s.db().QueryRow(ctx, `
 		SELECT password_hash, created_at, updated_at
 		FROM passwords
 		WHERE user_profile_id = $1::uuid AND identity_provider_id = $2::uuid
@@ -552,7 +552,7 @@ func (s *PostgresStorage) UpdateUserProfile(ctx context.Context, tenantID uuid.U
 }
 
 func (s *PostgresStorage) GetUserIdentities(ctx context.Context, userProfileID uuid.UUID) ([]model.UserIdentity, error) {
-	rows, err := s.pool.Query(ctx, `
+	rows, err := s.db().Query(ctx, `
 		SELECT id, user_profile_id, identity_provider_id, external_identity_id, login_count, last_login_at, coupled_at
 		FROM user_identities
 		WHERE user_profile_id = $1::uuid
