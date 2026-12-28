@@ -2,16 +2,178 @@ package service_test
 
 import (
 	"context"
-	"testing"
-	"time"
-
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
+	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func storedGroup(ssoID uuid.UUID) model.ApplicationGroup {
+	return model.ApplicationGroup{
+		ID:                     uuid.New(),
+		GroupName:              "partners",
+		IsEnabled:              true,
+		RedirectURI:            "https://a.example.com/cb",
+		RedirectURIs:           []string{"https://a.example.com/cb"},
+		PostLogoutRedirectURIs: []string{"https://a.example.com/bye"},
+		FrontChannelLogoutURI:  "https://a.example.com/front",
+		AllowedScopes:          []string{"openid", "email"},
+		DefaultScopes:          []string{"openid"},
+		AllowedAudiences:       []string{"https://api.example.com"},
+		AllowedIDPIDs:          []uuid.UUID{ssoID},
+		DefaultIDPID:           &ssoID,
+	}
+}
+
+func TestApplicationService_PatchGroup_TouchesOnlyTheSubmittedSection(t *testing.T) {
+	ssoID := uuid.New()
+
+	tests := []struct {
+		name  string
+		patch port.PatchGroupCommand
+		check func(t *testing.T, before, after model.ApplicationGroup)
+	}{
+		{
+			name:  "general",
+			patch: port.PatchGroupCommand{Section: port.GroupSectionGeneral, GroupName: "renamed", IsEnabled: false},
+			check: func(t *testing.T, before, after model.ApplicationGroup) {
+				assert.Equal(t, "renamed", after.GroupName)
+				assert.False(t, after.IsEnabled)
+				assert.Equal(t, before.RedirectURIs, after.RedirectURIs)
+				assert.Equal(t, before.AllowedScopes, after.AllowedScopes)
+			},
+		},
+		{
+			name: "redirects",
+			patch: port.PatchGroupCommand{
+				Section:            port.GroupSectionRedirects,
+				RedirectURIs:       []string{"https://b.example.com/cb", "https://c.example.com/cb"},
+				DefaultRedirectURI: "https://c.example.com/cb",
+			},
+			check: func(t *testing.T, before, after model.ApplicationGroup) {
+				assert.Equal(t, []string{"https://b.example.com/cb", "https://c.example.com/cb"}, after.RedirectURIs)
+				assert.Equal(t, "https://c.example.com/cb", after.RedirectURI)
+				assert.Equal(t, before.GroupName, after.GroupName)
+				assert.Equal(t, before.PostLogoutRedirectURIs, after.PostLogoutRedirectURIs)
+			},
+		},
+		{
+			name: "logout",
+			patch: port.PatchGroupCommand{
+				Section:                port.GroupSectionLogout,
+				PostLogoutRedirectURIs: []string{"https://z.example.com/bye"},
+				BackChannelLogoutURI:   "https://z.example.com/back",
+			},
+			check: func(t *testing.T, before, after model.ApplicationGroup) {
+				assert.Equal(t, []string{"https://z.example.com/bye"}, after.PostLogoutRedirectURIs)
+				assert.Equal(t, "https://z.example.com/back", after.BackChannelLogoutURI)
+				assert.Empty(t, after.FrontChannelLogoutURI, "a cleared field is cleared")
+				assert.Equal(t, before.RedirectURIs, after.RedirectURIs)
+			},
+		},
+		{
+			name: "scopes",
+			patch: port.PatchGroupCommand{
+				Section:       port.GroupSectionScopes,
+				AllowedScopes: []string{"openid", "profile"},
+				DefaultScopes: []string{"profile"},
+			},
+			check: func(t *testing.T, before, after model.ApplicationGroup) {
+				assert.Equal(t, []string{"openid", "profile"}, after.AllowedScopes)
+				assert.Equal(t, []string{"profile"}, after.DefaultScopes)
+				assert.Empty(t, after.AllowedAudiences, "an empty audience list clears the audiences")
+				assert.Equal(t, before.RedirectURIs, after.RedirectURIs)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAppServiceFixture(t)
+			before := storedGroup(ssoID)
+			f.stubGroup(before)
+			f.stubProviders(model.IdentityProvider{ID: ssoID, IDPType: model.OpenIDConnectIDPType})
+
+			var after model.ApplicationGroup
+			f.admin.UpdateApplicationGroupMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, g model.ApplicationGroup) error {
+				after = g
+				return nil
+			})
+
+			tt.patch.TenantID, tt.patch.ID = f.tenantID, before.ID
+			require.NoError(t, f.svc.PatchGroup(context.Background(), tt.patch))
+			tt.check(t, before, after)
+			assert.Equal(t, []uuid.UUID{ssoID}, after.AllowedIDPIDs, "the sign-in methods are never touched by other sections")
+		})
+	}
+}
+
+func TestApplicationService_PatchGroup_ValidatesLikeAFullSave(t *testing.T) {
+	f := newAppServiceFixture(t)
+	before := storedGroup(uuid.New())
+	f.stubGroup(before)
+	f.admin.UpdateApplicationGroupMock.Optional().Set(func(ctx context.Context, tenantUUID uuid.UUID, g model.ApplicationGroup) error {
+		t.Error("an invalid section must not be stored")
+		return nil
+	})
+
+	err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{
+		TenantID: f.tenantID, ID: before.ID, Section: port.GroupSectionRedirects,
+		RedirectURIs: []string{"http://insecure.example.com/cb"},
+	})
+
+	var verr *port.ValidationError
+	require.ErrorAs(t, err, &verr)
+	assert.Contains(t, verr.Fields, "redirect_uris")
+}
+
+func TestApplicationService_PatchGroup_SystemGroupsOnlyAcceptSignIn(t *testing.T) {
+	ssoID, newSSO := uuid.New(), uuid.New()
+	f := newAppServiceFixture(t)
+	system := storedGroup(ssoID)
+	system.IsSystem = true
+	system.GroupName = model.AdminUIGroupName
+	f.stubGroup(system)
+	f.stubProviders(
+		model.IdentityProvider{ID: ssoID, IDPType: model.OpenIDConnectIDPType},
+		model.IdentityProvider{ID: newSSO, IDPType: model.OpenIDConnectIDPType},
+	)
+
+	t.Run("other sections are refused", func(t *testing.T) {
+		err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{
+			TenantID: f.tenantID, ID: system.ID, Section: port.GroupSectionRedirects, RedirectURIs: []string{"https://evil.example/cb"},
+		})
+		assert.ErrorIs(t, err, port.ErrSystemManaged)
+	})
+
+	t.Run("sign-in is accepted", func(t *testing.T) {
+		f.admin.UpdateApplicationGroupMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, g model.ApplicationGroup) error {
+			assert.ElementsMatch(t, []uuid.UUID{ssoID, newSSO}, g.AllowedIDPIDs)
+			assert.Equal(t, system.RedirectURIs, g.RedirectURIs)
+			return nil
+		})
+		err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{
+			TenantID: f.tenantID, ID: system.ID, Section: port.GroupSectionSignIn,
+			AllowedIDPIDs: []uuid.UUID{ssoID, newSSO}, DefaultIDPID: &ssoID,
+		})
+		require.NoError(t, err)
+	})
+}
+
+func TestApplicationService_PatchGroup_UnknownSection(t *testing.T) {
+	f := newAppServiceFixture(t)
+	group := storedGroup(uuid.New())
+	f.stubGroup(group)
+
+	err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{TenantID: f.tenantID, ID: group.ID, Section: "bogus"})
+
+	var verr *port.ValidationError
+	require.ErrorAs(t, err, &verr)
+}
 
 func storedProfile() model.ApplicationProfile {
 	return model.ApplicationProfile{
