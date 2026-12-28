@@ -157,6 +157,63 @@ jobs:
           # An unknown host is a 404 that says nothing (blueprint 8.9.2).
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/.well-known/openid-configuration)" = "404"
 
+      # The master key runbook (architecture blueprint 8.11) on the image that ships, against the database the server just
+      # started on: a dry run writes nothing, the run with the previous key wraps the key of the tenant with the new one, the
+      # old key opens nothing after that, and a server that has only the new key still serves the same keys. The command
+      # shares the image with the server, so a build that broke it (a missing flag, a configuration it cannot read, a wrong
+      # exit code) would otherwise reach a release unseen.
+      - name: Rotate the master key with the image
+        run: |
+          # The key the server started with: the one in the environment of its container.
+          OLD="$(docker inspect sprezz --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^SPREZZ_MASTER_KEY=//p')"
+          test -n "$OLD"
+          NEW="hex:$(openssl rand -hex 32)"
+          # A tenant gets its keys the first time something asks for them: asking for the keys of the administrative tenant
+          # is what gives the command something to wrap. Without it the run would find no keys and "nothing to do" for the
+          # wrong reason.
+          curl -fsS -H "Host: admin.example.com" http://localhost:8080/.well-known/jwks.json | grep -q '"keys"'
+          DB="-e POSTGRES_HOST=localhost -e POSTGRES_PORT=5432 -e POSTGRES_USER=it -e POSTGRES_PASSWORD=it -e POSTGRES_DB=it -e ADMIN_TENANT_DOMAIN=admin.example.com"
+
+          echo "::group::dry run with the key the server runs on: nothing to do"
+          docker run --rm --network host $DB -e SPREZZ_MASTER_KEY="$OLD" sprezz-identity:ci rekey | tee /tmp/rekey.out
+          grep -q "dry run" /tmp/rekey.out
+          grep -q "nothing to do" /tmp/rekey.out
+          echo "::endgroup::"
+
+          echo "::group::dry run with the new key and the old one as previous: it would wrap"
+          docker run --rm --network host $DB -e SPREZZ_MASTER_KEY="$NEW" -e SPREZZ_MASTER_KEY_PREVIOUS="$OLD" sprezz-identity:ci rekey | tee /tmp/rekey.out
+          grep -q "would wrap the data encryption key" /tmp/rekey.out
+          echo "::endgroup::"
+
+          echo "::group::a key that opens nothing is a failure, not a skip"
+          if docker run --rm --network host $DB -e SPREZZ_MASTER_KEY="hex:$(openssl rand -hex 32)" sprezz-identity:ci rekey; then
+            echo "::error::rekey exited 0 with a key that opens nothing"; exit 1
+          fi
+          echo "::endgroup::"
+
+          echo "::group::apply"
+          docker run --rm --network host $DB -e SPREZZ_MASTER_KEY="$NEW" -e SPREZZ_MASTER_KEY_PREVIOUS="$OLD" sprezz-identity:ci rekey --apply | tee /tmp/rekey.out
+          grep -q "remove SPREZZ_MASTER_KEY_PREVIOUS" /tmp/rekey.out
+          echo "::endgroup::"
+
+          echo "::group::the old key opens nothing now"
+          if docker run --rm --network host $DB -e SPREZZ_MASTER_KEY="$OLD" sprezz-identity:ci rekey; then
+            echo "::error::the old master key still opens the data encryption key"; exit 1
+          fi
+          echo "::endgroup::"
+
+          echo "::group::a server with the new key alone serves the keys"
+          docker rm -f sprezz-rekeyed > /dev/null 2>&1 || true
+          docker run -d --name sprezz-rekeyed --network host $DB -e SPREZZ_MASTER_KEY="$NEW" -e PORT=8081 sprezz-identity:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8081/healthz > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS -H "Host: admin.example.com" http://localhost:8081/.well-known/jwks.json | grep -q '"keys"'
+          echo "::endgroup::"
+
       - name: The container log, when something failed
         if: failure()
-        run: docker logs sprezz
+        run: |
+          docker logs sprezz
+          docker logs sprezz-rekeyed || true
