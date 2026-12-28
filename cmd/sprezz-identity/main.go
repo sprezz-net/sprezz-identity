@@ -237,7 +237,7 @@ func initDependencies(ctx context.Context, cfg *config.Config) *dependencies {
 
 	// 8. Instantiate core domain use cases
 	userProfileUseCase := service.NewUserProfileService(storage, storage, cryptoSigner, sysClock)
-	userRegistrationUseCase := service.NewUserRegistrationService(storage, userProfileUseCase, sysClock)
+	userRegistrationUseCase := service.NewUserRegistrationService(storage, storage, userProfileUseCase, sysClock)
 
 	ssoService := service.NewSSOSessionService(storage, cryptoSigner, sysClock, cfg.AppEnv, service.SSOSessionPolicy{
 		AbsoluteLifetime:      cfg.IdentityServer.SessionAbsoluteLifetime,

@@ -64,7 +64,7 @@ func newInactiveEnv(t *testing.T) *inactiveEnv {
 	e.fed = NewFederationService(storage, nil, crypto, clock, e.idp, nil)
 	e.local = NewLocalAuthService(storage, crypto, clock)
 	e.profiles = NewUserProfileService(storage, admin, crypto, clock)
-	e.reg = NewUserRegistrationService(storage, e.profiles, clock)
+	e.reg = NewUserRegistrationService(storage, admin, e.profiles, clock)
 	e.sso = NewSSOSessionService(storage, sessionCrypto(t), clock, "unittest", SSOSessionPolicy{})
 	e.assure = NewAssuranceService(storage)
 	e.adminLog = NewAdminLogonService(storage, admin, nil, crypto, nil, nil, clock, "unittest", "off.example.com")

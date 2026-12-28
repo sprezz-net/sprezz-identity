@@ -17,20 +17,35 @@ var strictUsernameFilter = regexp.MustCompile(`^[a-zA-Z0-9_\-\.\@]+$`)
 
 type UserRegistrationService struct {
 	storage            port.Storage
+	adminStorage       port.AdminStorage
 	userProfileUseCase port.UserProfileUseCase
 	clock              port.Clock
 }
 
-func NewUserRegistrationService(s port.Storage, upuc port.UserProfileUseCase, cl port.Clock) *UserRegistrationService {
+func NewUserRegistrationService(s port.Storage, as port.AdminStorage, upuc port.UserProfileUseCase, cl port.Clock) *UserRegistrationService {
 	return &UserRegistrationService{
 		storage:            s,
+		adminStorage:       as,
 		userProfileUseCase: upuc,
 		clock:              cl,
 	}
 }
 
+// requireOpenSignup is the gate of self-service registration: a tenant that has closed registration (the lockdown of
+// the administrative tenant is this switch) takes no new account through the sign-up form or by posting to it.
+func (s *UserRegistrationService) requireOpenSignup(ctx context.Context, tenantID uuid.UUID) error {
+	tenant, err := ensureTenantActive(ctx, s.storage, tenantID)
+	if err != nil {
+		return err
+	}
+	if !tenant.Config.AllowSignup {
+		return port.ErrRegistrationDisabled
+	}
+	return nil
+}
+
 func (s *UserRegistrationService) RegisterUser(ctx context.Context, cmd port.RegisterUserCommand) (*model.UserProfile, error) {
-	if _, err := ensureTenantActive(ctx, s.storage, cmd.TenantID); err != nil {
+	if err := s.requireOpenSignup(ctx, cmd.TenantID); err != nil {
 		return nil, err
 	}
 
@@ -130,8 +145,9 @@ func (s *UserRegistrationService) ApproveUserRequest(ctx context.Context, cmd po
 	profile.LifecycleState = model.LifecycleActivated
 	profile.UpdatedAt = s.clock.Now()
 
-	// 3. Save the modified profile back to the partition table
-	if err := s.storage.SaveUserProfile(ctx, cmd.TenantID, cmd.PartitionID, *profile); err != nil {
+	// 3. Save the modified profile back to the partition table. It is an update: saving an existing profile as a new
+	// one is refused as a taken username.
+	if err := s.adminStorage.UpdateUserProfile(ctx, cmd.TenantID, cmd.PartitionID, *profile); err != nil {
 		return fmt.Errorf("approval: failed committing profile activation state: %w", err)
 	}
 
@@ -139,7 +155,7 @@ func (s *UserRegistrationService) ApproveUserRequest(ctx context.Context, cmd po
 }
 
 func (s *UserRegistrationService) GetSignupContext(ctx context.Context, cmd port.GetSignupContextCommand) (*port.SignupContextResponse, error) {
-	if _, err := ensureTenantActive(ctx, s.storage, cmd.TenantID); err != nil {
+	if err := s.requireOpenSignup(ctx, cmd.TenantID); err != nil {
 		return nil, err
 	}
 
