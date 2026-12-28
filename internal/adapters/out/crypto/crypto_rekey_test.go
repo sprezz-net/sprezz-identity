@@ -42,8 +42,6 @@ func newRekeyWorld(t *testing.T) *rekeyWorld {
 	w.oldNode = w.node(testMasterKey, "")
 	_, err := w.oldNode.JWKSForTenant(context.Background(), rekeyDomain, "https")
 	require.NoError(t, err)
-	// key IDs carry the time of their creation, so keys made later must be made later
-	w.clock.Advance(time.Second)
 	w.rekeyer = NewRekeyer(w.node(rekeyNewKey, testMasterKey), w.store)
 	return w
 }

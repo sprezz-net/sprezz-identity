@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -44,15 +45,29 @@ func (k keySet) jwks() []map[string]any {
 }
 
 // generateKeySet creates the signing keys of a tenant, one per supported algorithm: the key IDs are derived from the
-// issuer and the clock, the private keys are sealed with the tenant's DEK and the public parts are built as JWKs. It
-// is what both a tenant's first keys and every rotation use.
+// issuer, the algorithm and a random suffix, the private keys are sealed with the tenant's DEK and the public parts are
+// built as JWKs. It is what both a tenant's first keys and every rotation use.
 func (s *JWTSigner) generateKeySet(issuer string, dek tenantKey) (keySet, error) {
 	return s.generateKeysFor(issuer, model.SupportedSignatureAlgorithms(), dek)
 }
 
+// keySuffix is what tells the key IDs of two key sets of a tenant apart: 8 random bytes. It is not the time. The clock
+// of the server truncates to whole seconds, as the dates of a JWT are, so a suffix made of it repeated within a second and
+// the second set was refused by the one row per key ID of a tenant. Nothing reads a key ID but by comparing it whole.
+func keySuffix() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate a key id suffix: %w", err)
+	}
+	return "-" + hex.EncodeToString(b), nil
+}
+
 // generateKeysFor creates a key of each of the given algorithms, sealed with the tenant's DEK.
 func (s *JWTSigner) generateKeysFor(issuer string, algs []model.SignatureAlgorithm, dek tenantKey) (keySet, error) {
-	suffix := fmt.Sprintf("-%d", s.clock.Now().UnixNano())
+	suffix, err := keySuffix()
+	if err != nil {
+		return keySet{}, err
+	}
 	var set keySet
 	for _, alg := range algs {
 		key, err := s.generateKey(issuer, alg, suffix)

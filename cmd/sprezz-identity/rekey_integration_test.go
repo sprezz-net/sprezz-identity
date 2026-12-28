@@ -160,11 +160,6 @@ func TestIntegration_RekeyWithAKeyThatOpensNothingFailsTheTenantAndChangesNothin
 func TestIntegration_RekeyRotatesTheDataEncryptionKeyAndStagesNewSigningKeys(t *testing.T) {
 	db := newRekeyDB(t)
 	before, keysBefore := db.nonce(t), db.keyCount(t)
-	// A key ID carries the time its keys were made at, to the second (the system clock truncates), and a tenant has one
-	// row per key ID: keys staged in the second the first ones were made in would be refused. An operator never runs the
-	// command that fast; the test does, so it waits (prio.md, "Key IDs repeat within a second").
-	time.Sleep(1100 * time.Millisecond)
-
 	code, stdout, stderr := run(t, db.config(oldMasterKey, ""), "-apply", "-rotate-deks", "-rotate-signing-keys")
 
 	assert.Equal(t, exitOK, code, stderr)

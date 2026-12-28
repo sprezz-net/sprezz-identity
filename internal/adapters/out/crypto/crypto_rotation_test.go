@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -446,4 +447,44 @@ func getKidByKty(jwks []map[string]any, kty string) string {
 		}
 	}
 	return ""
+}
+
+// The key IDs of two key sets of a tenant have to differ even when the clock reads the same moment: the clock truncates to
+// whole seconds, as the dates of a JWT are, and a tenant has one row per key ID. The first version of the suffix was the
+// time and repeated within a second, so a rotation right after the first keys was refused.
+func TestKeySets_MadeAtTheSameMomentGetDifferentKeyIDs(t *testing.T) {
+	signer := newTestSigner(t)
+	dek := tenantKey{key: make([]byte, 32), nonce: []byte("nonce")}
+
+	first, err := signer.generateKeySet("https://id.example.com", dek)
+	require.NoError(t, err)
+	second, err := signer.generateKeySet("https://id.example.com", dek)
+	require.NoError(t, err)
+
+	require.Len(t, first.records, len(model.SupportedSignatureAlgorithms()))
+	seen := map[string]bool{}
+	for _, set := range [][]model.SigningKey{first.records, second.records} {
+		for _, key := range set {
+			assert.True(t, strings.HasPrefix(key.Kid, "kid-"+strings.ToLower(key.Algorithm)+"-"), "the kid still names its algorithm: %s", key.Kid)
+			assert.False(t, seen[key.Kid], "no key ID twice: %s", key.Kid)
+			seen[key.Kid] = true
+		}
+	}
+	assert.Len(t, seen, 2*len(model.SupportedSignatureAlgorithms()))
+}
+
+func TestKeySets_AllTheKeysOfOneSetShareOneSuffixAndAreToldApartByAlgorithm(t *testing.T) {
+	signer := newTestSigner(t)
+
+	set, err := signer.generateKeySet("https://id.example.com", tenantKey{key: make([]byte, 32), nonce: []byte("nonce")})
+	require.NoError(t, err)
+
+	suffixes := map[string]bool{}
+	for _, key := range set.records {
+		suffixes[key.Kid[strings.LastIndex(key.Kid, "-"):]] = true
+	}
+	assert.Len(t, suffixes, 1, "one suffix names the set")
+	for suffix := range suffixes {
+		assert.Len(t, suffix, 1+16, "a dash and 8 random bytes in hex")
+	}
 }
