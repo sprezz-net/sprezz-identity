@@ -63,9 +63,10 @@ An administrative tenant that exists already is repaired in place on every boot,
 - the tenant is flagged `is_system`, and reactivated when it was switched off (nothing in the console can do that, so it can only be a manual change, and it would lock every administrator out);
 - its redirect whitelist gets the console and federation callback URIs and the three console patterns back, and its default redirect is restored;
 - a missing default partition link is set, and a missing local account provider is created;
+- a missing `sprezz_admin` partition is created, and so is a missing `admin-sso` provider in it, the same one tenant creation makes. Without them the console cannot sign in at all. Every tenant created since creation became one transaction has both; the repair is for one whose creation stopped halfway before that, or whose provider was deleted by hand;
 - the profile, the two groups and the `admin_ui` client are created only when `admin_ui` is missing. An existing one is left as it is, because an administrator may have changed the federated sign-in methods of the admin group (architecture blueprint 2.4).
 
-The `sprezz_admin` partition and the `admin-sso` provider come from tenant creation and are not recreated by the bootstrap.
+The partition of a bootstrapped administrative tenant cannot be deleted from under it: the administrative groups point at the `admin-sso` provider in it, and the database refuses (`ON DELETE RESTRICT`).
 
 ### 2.2 Registration Lockdown Panel
 

@@ -90,15 +90,12 @@ func (s *TenantBootstrapService) bootstrapExistingTenant(ctx context.Context, te
 		}
 	}
 
-	if tenant.DefaultPartition == nil || *tenant.DefaultPartition == 0 {
-		parts, err := s.storage.GetPartitions(ctx, tenant.ID)
-		if err == nil && len(parts) > 0 {
-			partID := parts[0].ID
-			tenant.DefaultPartition = &partID
-			if err := s.adminStorage.CreateTenant(ctx, *tenant); err != nil {
-				return nil, err
-			}
-		}
+	if err := s.ensureDefaultPartitionLink(ctx, tenant); err != nil {
+		return nil, err
+	}
+
+	if err := s.ensureAdminPartition(ctx, tenant, domain); err != nil {
+		return nil, err
 	}
 
 	if err := s.ensureDefaultIdentityProvider(ctx, tenant.ID); err != nil {
@@ -110,6 +107,55 @@ func (s *TenantBootstrapService) bootstrapExistingTenant(ctx context.Context, te
 	}
 
 	return tenant, nil
+}
+
+// ensureDefaultPartitionLink sets the default partition of a tenant that has none, to the first partition it owns.
+func (s *TenantBootstrapService) ensureDefaultPartitionLink(ctx context.Context, tenant *model.Tenant) error {
+	if tenant.DefaultPartition != nil && *tenant.DefaultPartition != 0 {
+		return nil
+	}
+	parts, err := s.storage.GetPartitions(ctx, tenant.ID)
+	if err != nil || len(parts) == 0 {
+		return nil
+	}
+	partID := parts[0].ID
+	tenant.DefaultPartition = &partID
+	return s.adminStorage.CreateTenant(ctx, *tenant)
+}
+
+// ensureAdminPartition puts back what the creation of a tenant gives it for its console: the fixed sprezz_admin
+// partition and the admin-sso provider in it. Without them nobody can sign in to the console: the logon is refused at
+// its first step. They are missing in a tenant whose creation stopped halfway (before it ran in one transaction), and
+// when the provider was deleted by hand. The partition of a bootstrapped tenant cannot be deleted: the administrative
+// groups point at the provider in it, and the database refuses.
+func (s *TenantBootstrapService) ensureAdminPartition(ctx context.Context, tenant *model.Tenant, domain string) error {
+	partition, err := s.storage.GetPartitionByAlias(ctx, tenant.ID, model.AdminPartitionAliasName)
+	if errors.Is(err, port.ErrPartitionNotFound) {
+		slog.Warn("the administrative partition was missing; creating it", "tenant_id", tenant.ID)
+		partition, err = s.adminStorage.CreatePartition(ctx, tenant.ID, "Sprezz Admin", model.AdminPartitionAliasName)
+	}
+	if err != nil {
+		return fmt.Errorf("bootstrap: the administrative partition could not be ensured: %w", err)
+	}
+
+	_, err = s.storage.GetIdentityProviderByAlias(ctx, tenant.ID, model.AdminSSOAliasName)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, port.ErrIdentityProviderNotFound) {
+		return fmt.Errorf("bootstrap: the %s provider could not be looked up: %w", model.AdminSSOAliasName, err)
+	}
+
+	slog.Warn("the admin-sso provider was missing; creating it", "tenant_id", tenant.ID)
+	provider := adminSSOProviderOf(s.appEnv, domain, tenant.ID, partition.ID)
+	provider.ID = uuid.New()
+	provider.Config = withConfigDefaults(provider.IDPType, provider.Config)
+	provider.Config.Scopes = nonNilStrings(provider.Config.Scopes)
+	provider.Config.DomainAliases = nonNilStrings(provider.Config.DomainAliases)
+	if err := s.adminStorage.CreateIdentityProvider(ctx, tenant.ID, provider); err != nil {
+		return fmt.Errorf("bootstrap: the %s provider could not be created: %w", model.AdminSSOAliasName, err)
+	}
+	return nil
 }
 
 func (s *TenantBootstrapService) bootstrapNewTenant(ctx context.Context, domain string) (*model.Tenant, error) {

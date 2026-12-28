@@ -67,8 +67,13 @@ func (s *TenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantC
 
 // tenantScheme is the scheme the tenants of this installation are served on.
 func (s *TenantService) tenantScheme() string {
-	if s.appEnv == "local" {
-		// Allow to listen on localhost for local development on non-secure port
+	return schemeOf(s.appEnv)
+}
+
+// schemeOf is the scheme the tenants of an installation are served on: plain http only in the local profile, so a
+// developer can listen on localhost.
+func schemeOf(appEnv string) string {
+	if appEnv == "local" {
 		return model.SchemeHttp
 	}
 	return model.SchemeHttps
@@ -132,7 +137,13 @@ func (s *TenantService) provisionTenant(ctx context.Context, txRepo port.Storage
 
 // adminSSOProvider is the OIDC provider that links the admin partition of a tenant to the administrative tenant.
 func (s *TenantService) adminSSOProvider(tenantID uuid.UUID, partitionID int64) model.IdentityProvider {
-	adminIssuerURL := s.tenantScheme() + "://" + s.adminDomain
+	return adminSSOProviderOf(s.appEnv, s.adminDomain, tenantID, partitionID)
+}
+
+// adminSSOProviderOf builds the admin-sso provider of a tenant. The bootstrap of the administrative tenant uses it
+// too, to put the provider back, so a tenant created and a tenant repaired end up with the same one.
+func adminSSOProviderOf(appEnv, adminDomain string, tenantID uuid.UUID, partitionID int64) model.IdentityProvider {
+	adminIssuerURL := schemeOf(appEnv) + "://" + adminDomain
 
 	return model.IdentityProvider{
 		ID:          uuid.New(),
