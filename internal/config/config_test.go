@@ -553,19 +553,7 @@ func validEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("POSTGRES_PASSWORD", "secret")
 	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
-	t.Setenv("AUDIT_MAINTENANCE_URL", "postgres://maintenance@h/d")
-}
-
-func TestGetDSN_ARawURLWinsOverTheParts(t *testing.T) {
-	cfg := Config{DatabaseURL: "postgres://raw@host/db", Database: DatabaseConfig{User: "u", Password: "p", Host: "h", Port: "1", DBName: "d", SSLMode: "disable"}}
-
-	assert.Equal(t, "postgres://raw@host/db", cfg.GetDSN())
-}
-
-func TestGetDSN_IsBuiltFromTheParts(t *testing.T) {
-	cfg := Config{Database: DatabaseConfig{User: "sprezz", Password: "pw", Host: "db.internal", Port: "5432", DBName: "identity", SSLMode: "require"}}
-
-	assert.Equal(t, "postgres://sprezz:pw@db.internal:5432/identity?sslmode=require", cfg.GetDSN())
+	t.Setenv("POSTGRES_OWNER_USER", "sprezz_owner")
 }
 
 func TestLoadConfig_FromTheEnvironmentAloneItGivesTheDocumentedDefaults(t *testing.T) {
@@ -602,7 +590,7 @@ func TestLoadConfig_TheProfileComesFromTheFlagThenTheVariableThenProduction(t *t
 
 func TestLoadConfig_TheFileOfTheProfileIsReadAndTheEnvironmentOverridesIt(t *testing.T) {
 	dir := isolated(t)
-	yaml := "log_level: debug\ndatabase:\n  password: from-file\n  host: filehost\n  audit_maintenance_url: postgres://maintenance@filehost/d\nmaster_key: " + currentMasterKey + "\nidentity_server:\n  admin_tenant_domain: file.example.com\n"
+	yaml := "log_level: debug\ndatabase:\n  password: from-file\n  host: filehost\n  owner_user: owner-from-file\nmaster_key: " + currentMasterKey + "\nidentity_server:\n  admin_tenant_domain: file.example.com\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "staging.yaml"), []byte(yaml), 0o600))
 	t.Setenv("POSTGRES_HOST", "envhost")
 
@@ -614,7 +602,7 @@ func TestLoadConfig_TheFileOfTheProfileIsReadAndTheEnvironmentOverridesIt(t *tes
 	assert.Equal(t, "file.example.com", cfg.IdentityServer.AdminTenantDomain)
 	assert.Equal(t, "envhost", cfg.Database.Host, "the environment wins over the file")
 	assert.Equal(t, "staging", cfg.AppEnv)
-	assert.Equal(t, "postgres://maintenance@filehost/d", cfg.Database.AuditMaintenanceURL)
+	assert.Equal(t, "owner-from-file", cfg.Database.OwnerUser)
 }
 
 func TestLoadConfig_TheFileOfAnotherProfileIsNotRead(t *testing.T) {
@@ -667,10 +655,10 @@ func TestLoadConfig_RefusesWhatCannotStartAServer(t *testing.T) {
 		"a server timeout of zero": {setup: func(t *testing.T, _ string) {
 			t.Setenv("HTTP_READ_TIMEOUT", "0s")
 		}, message: "read_timeout"},
-		"no role to maintain the audit trail": {setup: func(t *testing.T, _ string) {
-			t.Setenv("AUDIT_MAINTENANCE_URL", "")
-			require.NoError(t, os.Unsetenv("AUDIT_MAINTENANCE_URL"))
-		}, message: "audit_maintenance_url"},
+		"no owner connection": {setup: func(t *testing.T, _ string) {
+			t.Setenv("POSTGRES_OWNER_USER", "")
+			require.NoError(t, os.Unsetenv("POSTGRES_OWNER_USER"))
+		}, message: "owner connection"},
 		"an audit retention that is too short": {setup: func(t *testing.T, _ string) {
 			t.Setenv("AUDIT_RETENTION_NOISY", "24h")
 		}, message: "audit.retention_standard"},
@@ -708,12 +696,12 @@ func TestLoadConfig_ARawDatabaseURLNeedsNoPassword(t *testing.T) {
 	isolated(t)
 	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
 	t.Setenv("DATABASE_URL", "postgres://u:p@h:5432/d")
-	t.Setenv("AUDIT_MAINTENANCE_URL", "postgres://m@h:5432/d")
+	t.Setenv("DATABASE_OWNER_URL", "postgres://m@h:5432/d")
 
 	cfg, _, err := load(t)
 
 	require.NoError(t, err)
-	assert.Equal(t, "postgres://u:p@h:5432/d", cfg.GetDSN())
+	assert.Equal(t, "postgres://u:p@h:5432/d", cfg.Database.DSN())
 }
 
 // Neither a master key nor a previous one is ever part of what a refused configuration says.
@@ -751,5 +739,5 @@ func TestLoadConfig_TheLocalProfileNeedsNoMaintenanceRole(t *testing.T) {
 	cfg, _, err := load(t, "-env=local")
 
 	require.NoError(t, err)
-	assert.Empty(t, cfg.Database.AuditMaintenanceURL)
+	assert.False(t, cfg.Database.HasOwner())
 }

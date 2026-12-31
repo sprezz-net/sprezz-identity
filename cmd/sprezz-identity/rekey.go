@@ -115,7 +115,7 @@ func runRekey(args []string, cfg *config.Config, stdout, stderr io.Writer) int {
 
 // connectForCommand opens a small pool to the database of the configuration.
 func connectForCommand(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
-	dbConfig, err := pgxpool.ParseConfig(cfg.GetDSN())
+	dbConfig, err := pgxpool.ParseConfig(cfg.Database.DSN())
 	if err != nil {
 		return nil, fmt.Errorf("parse the postgres configuration: %w", err)
 	}

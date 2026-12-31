@@ -5,7 +5,8 @@
 --   psql -v database=sprezz -v owner_role=sprezz_owner -v owner_password="'...'" \
 --        -v server_role=sprezz_user -v server_password="'...'" -f docs/audit_roles.sql
 --
--- The server connects as the server role (DATABASE_URL or POSTGRES_*). The owner role is AUDIT_MAINTENANCE_URL: it owns
+-- The server connects as the server role (DATABASE_URL, or POSTGRES_HOST, _USER, _PASSWORD, ...). The owner role is
+-- DATABASE_OWNER_URL, or POSTGRES_OWNER_USER and POSTGRES_OWNER_PASSWORD on top of the server connection: it owns
 -- the tables, so the migrations run as it (at the start of every node), and it creates and drops the audit partitions.
 --
 -- What it achieves: the server role can add events to the audit trail and read them, and nothing else. It cannot update,

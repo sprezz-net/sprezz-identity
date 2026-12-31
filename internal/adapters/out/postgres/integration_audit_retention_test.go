@@ -33,7 +33,7 @@ func planAt(now time.Time, standard, noisy time.Duration) port.AuditMaintenanceP
 
 func partitionsOf(t *testing.T, s *PostgresStorage) []string {
 	t.Helper()
-	rows, err := s.pool.Query(context.Background(), `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname IN ('audit_event_log_standard', 'audit_event_log_noisy') ORDER BY 1`)
+	rows, err := s.pool.Query(context.Background(), `SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname IN ('audit_event_log_standard', 'audit_event_log_noisy') AND c.relnamespace = p.relnamespace AND p.relnamespace = current_schema()::regnamespace ORDER BY 1`)
 	require.NoError(t, err)
 	defer rows.Close()
 	var names []string

@@ -10,9 +10,13 @@ database:
   dbname: "sprezz_identity"
   sslmode: "disable"
   statement_timeout: "5s"
-  # The role that owns the audit trail and creates and drops its partitions. Required outside the local profile, where
-  # the one connection above does it all (docs/architecture_blueprint.md section 8.12.4, docs/audit_roles.sql).
-  # audit_maintenance_url: "postgres://sprezz_owner:...@localhost:5433/sprezz_identity?sslmode=disable"
+  # Each connection is one URL (url, owner_url) or its parts; the URL wins. The local profile needs no owner: the one
+  # connection above does everything. Elsewhere the owner is another database role (the one that runs the migrations and owns
+  # the audit trail, so the role of the server cannot erase it): docs/architecture_blueprint.md section 8.12.4, docs/audit_roles.sql.
+  # url: "postgres://sprezz_user:...@localhost:5433/sprezz_identity?sslmode=disable"
+  # owner_user: "sprezz_owner"
+  # owner_password: "..."
+  # owner_url: "postgres://sprezz_owner:...@localhost:5433/sprezz_identity?sslmode=disable"
 
 identity_server:
   admin_tenant_domain: "localhost:8100"

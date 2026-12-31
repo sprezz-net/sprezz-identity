@@ -12,20 +12,6 @@ import (
 	"github.com/ilyakaznacheev/cleanenv"
 )
 
-type DatabaseConfig struct {
-	Host             string        `yaml:"host" env:"POSTGRES_HOST" env-default:"localhost"`
-	Port             string        `yaml:"port" env:"POSTGRES_PORT" env-default:"5433"`
-	User             string        `yaml:"user" env:"POSTGRES_USER" env-default:"sprezz_user"`
-	Password         string        `yaml:"password" env:"POSTGRES_PASSWORD"`
-	DBName           string        `yaml:"dbname" env:"POSTGRES_DB" env-default:"sprezz"`
-	SSLMode          string        `yaml:"sslmode" env:"POSTGRES_SSLMODE" env-default:"disable"`
-	StatementTimeout time.Duration `yaml:"statement_timeout" env:"POSTGRES_STATEMENT_TIMEOUT" env-default:"5s"`
-	// AuditMaintenanceURL is the connection string of the database role that owns the audit trail and creates and drops its
-	// partitions. The role of the server cannot change the trail, so that a compromised server cannot erase its traces.
-	// Required outside the local profile; in the local profile the main connection is used.
-	AuditMaintenanceURL string `yaml:"audit_maintenance_url" env:"AUDIT_MAINTENANCE_URL"`
-}
-
 type IdentityServerConfig struct {
 	AdminTenantDomain    string        `yaml:"admin_tenant_domain" env:"ADMIN_TENANT_DOMAIN" env-default:"localhost:8100"`
 	TokenPruningInterval time.Duration `yaml:"token_pruning_interval" env:"TOKEN_PRUNING_INTERVAL" env-default:"15m"`
@@ -102,26 +88,10 @@ type Config struct {
 	Database       DatabaseConfig       `yaml:"database"`
 	IdentityServer IdentityServerConfig `yaml:"identity_server"`
 	Audit          AuditConfig          `yaml:"audit"`
-	DatabaseURL    string               `env:"DATABASE_URL"`
 	MasterKey      string               `yaml:"master_key" env:"SPREZZ_MASTER_KEY"`
 	// MasterKeyPrevious is the master key that SPREZZ_MASTER_KEY replaces. It is set only while the data encryption keys
 	// are being wrapped with the new key (the rekey command), and removed after. Same format as the master key.
 	MasterKeyPrevious string `yaml:"master_key_previous" env:"SPREZZ_MASTER_KEY_PREVIOUS"`
-}
-
-// GetDSN dynamically builds the connection string or prioritizes a raw DATABASE_URL override.
-func (c *Config) GetDSN() string {
-	if c.DatabaseURL != "" {
-		return c.DatabaseURL
-	}
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
-		c.Database.User,
-		c.Database.Password,
-		c.Database.Host,
-		c.Database.Port,
-		c.Database.DBName,
-		c.Database.SSLMode,
-	)
 }
 
 // DefaultProfile is what the server runs as when nothing says otherwise. It is production, so that a deployment which
@@ -182,8 +152,8 @@ func loadConfig(fs *flag.FlagSet, args []string) (*Config, error) {
 	cfg.AppEnv = targetEnv
 
 	// 4. Assert core cryptographic safety rules established in the Sprezz-IDP spec.
-	if cfg.Database.Password == "" && cfg.DatabaseURL == "" {
-		return nil, fmt.Errorf("invalid configuration: either POSTGRES_PASSWORD or DATABASE_URL must be explicitly set")
+	if err := cfg.Database.validate(cfg.AppEnv); err != nil {
+		return nil, err
 	}
 
 	if err := cfg.IdentityServer.validateKeyRetention(); err != nil {
@@ -251,8 +221,8 @@ func (c IdentityServerConfig) validateKeyLeadTime() error {
 // LocalProfile is the profile of a developer's machine, where the relaxed rules apply.
 const LocalProfile = "local"
 
-// validateAudit refuses a retention that keeps evidence too briefly, and a server that has no role to maintain the audit
-// trail with (outside the local profile): without it no partition is made, and the trail stops when the last one ends.
+// validateAudit refuses a retention that keeps evidence too briefly, and a maintenance that does not run. (That the owner
+// role is there, outside the local profile, is checked with the rest of the database settings.)
 func (c *Config) validateAudit() error {
 	a := c.Audit
 	if a.RetentionStandard < model.MinAuditRetention || a.RetentionNoisy < model.MinAuditRetention {
@@ -266,9 +236,6 @@ func (c *Config) validateAudit() error {
 	}
 	if a.PartitionsAhead < 1 {
 		return fmt.Errorf("invalid configuration: audit.partitions_ahead (%d) must be at least 1", a.PartitionsAhead)
-	}
-	if c.AppEnv != LocalProfile && c.Database.AuditMaintenanceURL == "" {
-		return fmt.Errorf("invalid configuration: database.audit_maintenance_url (AUDIT_MAINTENANCE_URL) must be set outside the local profile: it is the database role that creates and drops the partitions of the audit trail (docs/architecture_blueprint.md section 8.12)")
 	}
 	return nil
 }

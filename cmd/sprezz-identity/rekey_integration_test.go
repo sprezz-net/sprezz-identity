@@ -86,7 +86,7 @@ func newRekeyDB(t *testing.T) *rekeyDB {
 
 // config is what the command reads: the DSN, the master key and the one it replaces.
 func (db *rekeyDB) config(key, previous string) *config.Config {
-	cfg := &config.Config{AppEnv: "unittest", DatabaseURL: db.url, MasterKey: key, MasterKeyPrevious: previous}
+	cfg := &config.Config{AppEnv: "unittest", Database: config.DatabaseConfig{URL: db.url}, MasterKey: key, MasterKeyPrevious: previous}
 	cfg.IdentityServer.AdminTenantDomain = "admin.example.com"
 	cfg.IdentityServer.KeyLeadTime = 15 * time.Minute
 	return cfg
@@ -185,7 +185,7 @@ func TestIntegration_RekeyCannotRunWithoutADatabaseOrWithAMasterKeyThatIsNotOne(
 
 	t.Run("an unreachable database", func(t *testing.T) {
 		cfg := db.config(newMasterKey, "")
-		cfg.DatabaseURL = "postgres://it:it@127.0.0.1:1/none?sslmode=disable"
+		cfg.Database.URL = "postgres://it:it@127.0.0.1:1/none?sslmode=disable"
 
 		code, stdout, stderr := run(t, cfg)
 
@@ -195,7 +195,7 @@ func TestIntegration_RekeyCannotRunWithoutADatabaseOrWithAMasterKeyThatIsNotOne(
 	})
 	t.Run("a DSN that cannot be read", func(t *testing.T) {
 		cfg := db.config(newMasterKey, "")
-		cfg.DatabaseURL = "postgres://it:it@localhost:notaport/none"
+		cfg.Database.URL = "postgres://it:it@localhost:notaport/none"
 
 		code, _, stderr := run(t, cfg)
 

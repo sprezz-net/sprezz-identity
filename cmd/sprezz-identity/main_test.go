@@ -279,7 +279,7 @@ func TestIntegration_TheBodyLimitsOfTheConfigurationAreTheOnesTheServerEnforces(
 func TestIntegration_TheServerIsNotReadyWhenItsDatabaseGoesAwayAndStaysAlive(t *testing.T) {
 	captureLog(t)
 	w := newServerWorld(t)
-	pool, err := pgxpool.New(context.Background(), w.cfg.GetDSN())
+	pool, err := pgxpool.New(context.Background(), w.cfg.Database.DSN())
 	require.NoError(t, err)
 	deps, err := wireDependencies(context.Background(), w.cfg, pool, nil)
 	require.NoError(t, err)
@@ -363,9 +363,9 @@ func TestIntegration_TheServerRefusesToStartAndSaysWhy(t *testing.T) {
 		message string
 	}{
 		"a database it cannot reach": {func(w *serverWorld) {
-			w.cfg.DatabaseURL = "postgres://it:it@127.0.0.1:1/none?sslmode=disable&connect_timeout=2"
+			w.cfg.Database.URL = "postgres://it:it@127.0.0.1:1/none?sslmode=disable&connect_timeout=2"
 		}, "postgres"},
-		"a DSN it cannot read":         {func(w *serverWorld) { w.cfg.DatabaseURL = "postgres://it:it@localhost:notaport/none" }, "parse the postgres configuration"},
+		"a DSN it cannot read":         {func(w *serverWorld) { w.cfg.Database.URL = "postgres://it:it@localhost:notaport/none" }, "parse the postgres configuration"},
 		"a master key that is not one": {func(w *serverWorld) { w.cfg.MasterKey = "not-a-key" }, "cryptographic boundaries"},
 		"a rate limit that cannot work": {func(w *serverWorld) {
 			w.cfg.IdentityServer.RateLimit.Login = config.RateRuleConfig{Requests: 5}

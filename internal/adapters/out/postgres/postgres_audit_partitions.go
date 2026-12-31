@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// listAuditPartitions reads the monthly partitions from the catalogue, by their names.
+// listAuditPartitions reads the monthly partitions from the catalogue, by their names. It looks in the current schema only:
+// a table of another schema that happens to be named like a partition is never listed, and so never dropped.
 func listAuditPartitions(ctx context.Context, tx pgx.Tx) ([]auditPartition, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT c.relname
@@ -20,7 +21,8 @@ func listAuditPartitions(ctx context.Context, tx pgx.Tx) ([]auditPartition, erro
 		JOIN pg_class c ON c.oid = i.inhrelid
 		JOIN pg_class p ON p.oid = i.inhparent
 		WHERE p.relname IN ('audit_event_log_standard', 'audit_event_log_noisy')
-		  AND c.relnamespace = p.relnamespace`)
+		  AND c.relnamespace = p.relnamespace
+		  AND p.relnamespace = current_schema()::regnamespace`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: failed to list the audit partitions: %w", err)
 	}

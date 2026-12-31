@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -193,7 +194,7 @@ func configureLogging(cfg *config.Config) {
 // the use cases. A step that fails is returned, with the connections that were opened closed again.
 func initDependencies(ctx context.Context, cfg *config.Config) (*dependencies, error) {
 	// 3. Establish connection pool properties for PostgreSQL
-	dbConfig, err := pgxpool.ParseConfig(cfg.GetDSN())
+	dbConfig, err := pgxpool.ParseConfig(cfg.Database.DSN())
 	if err != nil {
 		return nil, fmt.Errorf("parse the postgres configuration: %w", err)
 	}
@@ -211,52 +212,60 @@ func initDependencies(ctx context.Context, cfg *config.Config) (*dependencies, e
 	if err != nil {
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	maintenance, err := openAuditMaintenancePool(ctx, cfg)
+	owner, err := openOwnerPool(ctx, cfg)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	deps, err := wireDependencies(ctx, cfg, db, maintenance)
+	deps, err := wireDependencies(ctx, cfg, db, owner)
 	if err != nil {
-		closeBoth(db, maintenance)
+		closeBoth(db, owner)
 		return nil, err
 	}
-	deps.closeDatabase = func() { closeBoth(db, maintenance) }
+	deps.closeDatabase = func() { closeBoth(db, owner) }
 	return deps, nil
 }
 
-// closeBoth gives back the connections of the server and, when it has one, those of the maintenance role.
-func closeBoth(db, maintenance *pgxpool.Pool) {
+// closeBoth gives back the connections of the server and, when it has one, those of the owner role.
+func closeBoth(db, owner *pgxpool.Pool) {
 	db.Close()
-	if maintenance != nil && maintenance != db {
-		maintenance.Close()
+	if owner != nil && owner != db {
+		owner.Close()
 	}
 }
 
-// openAuditMaintenancePool connects as the database role that owns the audit trail: it creates and drops the partitions,
-// and runs the migrations, which the role of the server may not (docs/architecture_blueprint.md section 8.12). Without a
-// URL it is nil, which only the local profile allows: there the one connection does everything.
-func openAuditMaintenancePool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
-	if cfg.Database.AuditMaintenanceURL == "" {
+// openOwnerPool connects as the database role that owns the tables: it runs the migrations and creates and drops the
+// partitions of the audit trail, which the role of the server may not (docs/architecture_blueprint.md section 8.12.4).
+// Without an owner connection it is nil, which only the local profile allows: there the one connection does everything.
+//
+// The pool is small, because it does little, and has no statement timeout, because creating partitions and dropping a month
+// can take longer than the one of the server.
+func openOwnerPool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
+	dsn, ok := cfg.Database.OwnerDSN()
+	if !ok {
+		return nil, errors.New("derive the owner connection: the main connection cannot be read")
+	}
+	if dsn == "" {
 		return nil, nil
 	}
-	maintenanceConfig, err := pgxpool.ParseConfig(cfg.Database.AuditMaintenanceURL)
+	ownerConfig, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse the audit maintenance configuration: %w", err)
+		// pgx puts the connection string in its errors, and it may hold the password: say what failed, not the string.
+		return nil, errors.New("parse the owner connection configuration: the connection string is not valid")
 	}
-	// It does little: a few statements every few hours, and the migrations at start.
-	maintenanceConfig.MaxConns = 2
-	maintenanceConfig.MinConns = 0
-	maintenanceConfig.MaxConnLifetime = 5 * time.Minute
-	pool, err := pgxpool.NewWithConfig(ctx, maintenanceConfig)
+	ownerConfig.MaxConns = 2
+	ownerConfig.MinConns = 0
+	ownerConfig.MaxConnLifetime = 5 * time.Minute
+	delete(ownerConfig.ConnConfig.RuntimeParams, "statement_timeout")
+	pool, err := pgxpool.NewWithConfig(ctx, ownerConfig)
 	if err != nil {
-		return nil, fmt.Errorf("connect to postgres as the audit maintenance role: %w", err)
+		return nil, fmt.Errorf("connect to postgres as the owner role: %w", err)
 	}
 	return pool, nil
 }
 
 // wireDependencies is initDependencies on a pool that is open: it migrates, bootstraps and builds what the server runs on.
-func wireDependencies(ctx context.Context, cfg *config.Config, db, maintenance *pgxpool.Pool) (*dependencies, error) {
+func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpool.Pool) (*dependencies, error) {
 	sysClock := clock.NewSystemClock()
 	if err := db.Ping(ctx); err != nil {
 		return nil, fmt.Errorf("ping postgres: %w", err)
@@ -265,10 +274,10 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, maintenance *
 	// 4. Run database migrations to ensure table schemas match perfectly
 	log.Println("Executing database schema migration hooks...")
 	migrator := db
-	if maintenance != nil {
-		migrator = maintenance // the owner of the tables: the role of the server cannot create or alter them
-		if err := maintenance.Ping(ctx); err != nil {
-			return nil, fmt.Errorf("ping postgres as the audit maintenance role: %w", err)
+	if owner != nil {
+		migrator = owner // the owner of the tables: the role of the server cannot create or alter them
+		if err := owner.Ping(ctx); err != nil {
+			return nil, fmt.Errorf("ping postgres as the owner role: %w", err)
 		}
 	}
 	if err := postgres.RunDatabaseMigrations(ctx, migrator); err != nil {
@@ -324,7 +333,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, maintenance *
 
 	// 7. Start the continuous asynchronous background loop worker instances
 	startTokenPruningWorker(ctx, storage, cfg.IdentityServer.TokenPruningInterval)
-	startAuditRetention(ctx, cfg, storage, maintenance, db, audit, sysClock)
+	startAuditRetention(ctx, cfg, storage, owner, db, audit, sysClock)
 	startKeyMaintenanceWorker(ctx, cryptoSigner, port.KeyPolicy{
 		RotationInterval: cfg.IdentityServer.KeyRotationInterval,
 		LeadTime:         cfg.IdentityServer.KeyLeadTime,
@@ -486,13 +495,13 @@ type auditMaintenanceRunner interface {
 }
 
 // startAuditRetention warns when the role of the server could change the audit trail, and keeps the partitions of the trail:
-// once right away and then on every tick. The maintenance pool is the owner role; in the local profile (no URL) the main
+// once right away and then on every tick. The pool is the owner role; in the local profile (no owner connection) the main
 // pool is used.
-func startAuditRetention(ctx context.Context, cfg *config.Config, storage port.Storage, maintenance, db *pgxpool.Pool, audit port.Event, clk port.Clock) {
+func startAuditRetention(ctx context.Context, cfg *config.Config, storage port.Storage, owner, db *pgxpool.Pool, audit port.Event, clk port.Clock) {
 	if protection, ok := storage.(port.AuditProtection); ok && cfg.AppEnv != config.LocalProfile {
 		service.WarnIfExposed(ctx, protection)
 	}
-	pool := maintenance
+	pool := owner
 	if pool == nil {
 		pool = db
 	}

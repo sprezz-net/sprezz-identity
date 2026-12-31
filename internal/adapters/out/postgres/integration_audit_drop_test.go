@@ -138,3 +138,22 @@ func TestIntegration_AnOwnerRoleIsReportedAsAbleToChangeTheTrail(t *testing.T) {
 	assert.Contains(t, exposures, "truncate")
 	assert.Contains(t, exposures, "owns the table")
 }
+
+// What is dropped is found by name in the catalogue, so a schema next to the one of the server must never be reached.
+func TestIntegration_MaintenanceNeverTouchesThePartitionsOfAnotherSchema(t *testing.T) {
+	ctx := context.Background()
+	url := integrationURL(t)
+	mine := newIntegrationStorage(t)
+	theirs := newIntegrationStorage(t) // a second migrated schema in the same database
+	tenant := seedTenant(t, theirs, "other.schema.example.com", false)
+	aMonthOfEvents(t, theirs, tenant, monthsAgo(6), model.RateLimitExceededEvent)
+	_ = url
+
+	result, err := maintenance(mine).MaintainAuditPartitions(ctx, planAt(time.Now().UTC(), 400*24*time.Hour, 90*24*time.Hour))
+
+	require.NoError(t, err)
+	assert.Zero(t, result.PartitionsDropped, "nothing expired in this schema")
+	left, err := theirs.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id})
+	require.NoError(t, err)
+	assert.Len(t, left, 1, "the events of the other schema are still there")
+}
