@@ -1,0 +1,126 @@
+package postgres
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"sprezz-identity/internal/domain/model"
+	"sprezz-identity/internal/domain/port"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func auditEventFor(tenant seededTenant, kind model.AuditEventType, at time.Time) port.AuditEvent {
+	return port.AuditEvent{
+		EventID: uuid.New(), TenantID: tenant.id, TenantDomain: "audit.example.com", Type: kind, OccurredAt: at,
+		Outcome: model.AuditOutcomeDenied, Severity: model.AuditSeverityWarning,
+		Actor:    port.AuditActor{Kind: model.AuditActorClient, ID: "client-1"},
+		ClientID: "client-1", Source: port.RequestSource{IP: "203.0.113.7", UserAgent: "ua", RequestID: "r1"},
+		AAL: 2, IAL: 1, ACR: "urn:acr:2", Reason: "bad_secret",
+		Changes: []model.AttributeChange{{Attribute: "email", Old: "a@example.com", New: "b@example.com"}},
+		Details: map[string]string{"limit": "client_auth_failure"},
+	}
+}
+
+func TestIntegration_AnAuditEventIsStoredWithEveryFieldAndReadBack(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "audit.example.com", false)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	event := auditEventFor(tenant, model.ClientAuthenticationFailedEvent, at)
+
+	require.NoError(t, s.AppendAuditEvent(ctx, event))
+
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, event.EventID, got[0].EventID)
+	assert.Equal(t, event.Type, got[0].Type)
+	assert.Equal(t, at, got[0].OccurredAt.UTC())
+	assert.Equal(t, event.Actor, got[0].Actor)
+	assert.Equal(t, event.Source, got[0].Source)
+	assert.Equal(t, 2, got[0].AAL)
+	assert.Equal(t, event.Changes, got[0].Changes)
+	assert.Equal(t, event.Details, got[0].Details)
+	assert.Equal(t, "audit.example.com", got[0].TenantDomain)
+}
+
+func TestIntegration_TheAuditTrailIsReadPerTenantAndFiltered(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	a := seedTenant(t, s, "a.audit.example.com", false)
+	b := seedTenant(t, s, "b.audit.example.com", false)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(a, model.SignOnFailedEvent, now.Add(-2*time.Minute))))
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(a, model.AccountLockedEvent, now.Add(-time.Minute))))
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(b, model.SignOnFailedEvent, now)))
+
+	all, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: a.id})
+	require.NoError(t, err)
+	require.Len(t, all, 2, "the events of another tenant are never returned")
+	assert.Equal(t, model.AccountLockedEvent, all[0].Type, "newest first")
+
+	locked, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: a.id, Type: model.AccountLockedEvent})
+	require.NoError(t, err)
+	assert.Len(t, locked, 1)
+
+	older, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: a.id, Before: now.Add(-90 * time.Second)})
+	require.NoError(t, err)
+	require.Len(t, older, 1)
+	assert.Equal(t, model.SignOnFailedEvent, older[0].Type)
+}
+
+func TestIntegration_TheAuditTrailCannotBeChangedOrDeleted(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "append.audit.example.com", false)
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, model.SignOnFailedEvent, time.Now().UTC())))
+
+	_, err := s.pool.Exec(ctx, `UPDATE audit_event_log SET outcome = 'success'`)
+	assert.ErrorContains(t, err, "append-only")
+	_, err = s.pool.Exec(ctx, `DELETE FROM audit_event_log`)
+	assert.ErrorContains(t, err, "append-only")
+
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id})
+	require.NoError(t, err)
+	assert.Len(t, got, 1)
+}
+
+// The trail must outlive the tenant it is about, and must not stand in the way of deleting it.
+func TestIntegration_DeletingATenantKeepsItsAuditTrail(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "gone.audit.example.com", false)
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, model.SignOnFailedEvent, time.Now().UTC())))
+
+	require.NoError(t, s.DeleteTenant(ctx, tenant.id), "the trail does not block the deletion")
+
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id})
+	require.NoError(t, err)
+	require.Len(t, got, 1, "and the deletion does not take the trail with it")
+	assert.Equal(t, "audit.example.com", got[0].TenantDomain, "the row still says what tenant it was about")
+
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, model.TenantDeletedEvent, time.Now().UTC())),
+		"the last event, about the deletion itself, can still be written")
+}
+
+func TestIntegration_AnAuditEventIsPartOfTheTransactionOfTheChange(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "tx.audit.example.com", false)
+
+	err := s.InTransaction(ctx, func(tx port.Storage) error {
+		store, ok := tx.(port.AuditStore)
+		require.True(t, ok)
+		require.NoError(t, store.AppendAuditEvent(ctx, auditEventFor(tenant, model.TenantUpdatedEvent, time.Now().UTC())))
+		return assert.AnError
+	})
+
+	require.ErrorIs(t, err, assert.AnError)
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id})
+	require.NoError(t, err)
+	assert.Empty(t, got, "an event about a change that was rolled back is not left behind")
+}

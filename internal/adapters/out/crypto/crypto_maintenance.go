@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"sprezz-identity/internal/domain/model"
@@ -33,9 +35,11 @@ func (s *JWTSigner) MaintainKeys(ctx context.Context, policy port.KeyPolicy) (po
 	if done.Activated, err = s.storage.ActivateSigningKeys(ctx, now); err != nil {
 		errs = append(errs, fmt.Errorf("activate keys: %w", err))
 	}
+	s.auditKeyCount(ctx, model.SigningKeyActivatedEvent, done.Activated)
 	if done.Retired, err = s.storage.RetireSigningKeys(ctx, now.Add(-policy.Retention)); err != nil {
 		errs = append(errs, fmt.Errorf("retire keys: %w", err))
 	}
+	s.auditKeyCount(ctx, model.SigningKeyRetiredEvent, done.Retired)
 	if err := s.refreshKeyrings(ctx); err != nil {
 		errs = append(errs, err)
 	}
@@ -90,6 +94,7 @@ func (s *JWTSigner) stageTenantKeys(ctx context.Context, tenantID uuid.UUID, act
 		}
 		return false, err
 	}
+	s.auditKeysStaged(ctx, tenantModel, records, activatesAt)
 	return true, nil
 }
 
@@ -220,4 +225,43 @@ func (s *JWTSigner) keyringMatches(domain string, active, verification []model.S
 		}
 	}
 	return true
+}
+
+// auditKeysStaged publishes the next keys of a tenant, in the log of that tenant: the key ids and algorithms are public
+// (they are in the JWKS), and no key material is recorded.
+func (s *JWTSigner) auditKeysStaged(ctx context.Context, tenant *model.Tenant, keys []model.SigningKey, activatesAt time.Time) {
+	kids := make([]string, 0, len(keys))
+	for _, k := range keys {
+		kids = append(kids, k.Kid)
+	}
+	port.PublishAudit(ctx, s.event, port.AuditEvent{
+		TenantID:     tenant.ID,
+		TenantDomain: tenant.Domain,
+		Type:         model.SigningKeyStagedEvent,
+		Outcome:      model.AuditOutcomeSuccess,
+		Severity:     model.AuditSeverityNotice,
+		Actor:        port.AuditActor{Kind: model.AuditActorSystem, ID: "key-maintenance"},
+		Details:      map[string]string{"kids": strings.Join(kids, ","), "activates_at": activatesAt.UTC().Format(time.RFC3339)},
+	})
+}
+
+// auditKeyCount publishes keys that started signing or were retired. Storage does both for every tenant at once and
+// reports a count, so the event is one for the whole server and goes to the log of the administrative tenant.
+func (s *JWTSigner) auditKeyCount(ctx context.Context, kind model.AuditEventType, count int64) {
+	if count == 0 || s.event == nil {
+		return
+	}
+	admin, err := s.storage.ResolveTenantByDomain(ctx, s.adminDomain)
+	if err != nil {
+		return
+	}
+	port.PublishAudit(ctx, s.event, port.AuditEvent{
+		TenantID:     admin.ID,
+		TenantDomain: admin.Domain,
+		Type:         kind,
+		Outcome:      model.AuditOutcomeSuccess,
+		Severity:     model.AuditSeverityNotice,
+		Actor:        port.AuditActor{Kind: model.AuditActorSystem, ID: "key-maintenance"},
+		Details:      map[string]string{"keys": strconv.FormatInt(count, 10)},
+	})
 }

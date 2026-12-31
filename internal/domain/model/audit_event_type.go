@@ -1,0 +1,98 @@
+package model
+
+// AuditSchemaVersion is the version of the shape of an audit event. A collector reads it to know what to expect. It is
+// raised when a field changes meaning, never when one is added.
+const AuditSchemaVersion = 1
+
+// AuditEventType names what happened. The names are a registry: a name is never reused for something else and never
+// renamed, because collectors, alerts and stored rows refer to them. Every name ends in Event.
+type AuditEventType string
+
+// Authentication, sessions and the profile of a person.
+const (
+	SignOnEvent                     AuditEventType = "SignOnEvent"
+	SignOnFailedEvent               AuditEventType = "SignOnFailedEvent"
+	AccountLockedEvent              AuditEventType = "AccountLockedEvent"
+	AccountUnlockedEvent            AuditEventType = "AccountUnlockedEvent"
+	SignOffEvent                    AuditEventType = "SignOffEvent"
+	SessionExpiredEvent             AuditEventType = "SessionExpiredEvent"
+	SessionRevokedEvent             AuditEventType = "SessionRevokedEvent"
+	FederatedSignOnEvent            AuditEventType = "FederatedSignOnEvent"
+	FederatedSignOnFailedEvent      AuditEventType = "FederatedSignOnFailedEvent"
+	SignUpEvent                     AuditEventType = "SignUpEvent"
+	SignUpFailedEvent               AuditEventType = "SignUpFailedEvent"
+	StepUpAuthenticationEvent       AuditEventType = "StepUpAuthenticationEvent"
+	BackChannelLogoutSentEvent      AuditEventType = "BackChannelLogoutSentEvent"
+	FrontChannelLogoutEvent         AuditEventType = "FrontChannelLogoutEvent"
+	PasswordResetRequestedEvent     AuditEventType = "PasswordResetRequestedEvent"
+	ChangePasswordEvent             AuditEventType = "ChangePasswordEvent"
+	ChangeProfileAttributeEvent     AuditEventType = "ChangeProfileAttributeEvent"
+	ChangeEmailEvent                AuditEventType = "ChangeEmailEvent"
+	VerifyEmailEvent                AuditEventType = "VerifyEmailEvent"
+	LinkIdentityEvent               AuditEventType = "LinkIdentityEvent"
+	UnlinkIdentityEvent             AuditEventType = "UnlinkIdentityEvent"
+	UserBlockedEvent                AuditEventType = "UserBlockedEvent"
+	UserUnblockedEvent              AuditEventType = "UserUnblockedEvent"
+	UserDeletedEvent                AuditEventType = "UserDeletedEvent"
+	ConsentGrantedEvent             AuditEventType = "ConsentGrantedEvent"
+	ConsentRevokedEvent             AuditEventType = "ConsentRevokedEvent"
+	RequestAuthorizationCodeEvent   AuditEventType = "RequestAuthorizationCodeEvent"
+	AuthorizationDeniedEvent        AuditEventType = "AuthorizationDeniedEvent"
+	PushedAuthorizationRequestEvent AuditEventType = "PushedAuthorizationRequestEvent"
+)
+
+// OAuth 2.0 and OpenID Connect.
+const (
+	IssueTokenEvent                AuditEventType = "IssueTokenEvent"
+	RefreshTokenRotatedEvent       AuditEventType = "RefreshTokenRotatedEvent"
+	RefreshTokenReuseDetectedEvent AuditEventType = "RefreshTokenReuseDetectedEvent"
+	RevokeTokenEvent               AuditEventType = "RevokeTokenEvent"
+	IntrospectTokenEvent           AuditEventType = "IntrospectTokenEvent"
+	UserInfoRequestEvent           AuditEventType = "UserInfoRequestEvent"
+	TokenExchangeEvent             AuditEventType = "TokenExchangeEvent"
+	ClientCredentialsGrantEvent    AuditEventType = "ClientCredentialsGrantEvent"
+	DynamicClientRegisteredEvent   AuditEventType = "DynamicClientRegisteredEvent"
+)
+
+// Security signals: what an attacker or a broken client causes.
+const (
+	ClientAuthenticationFailedEvent AuditEventType = "ClientAuthenticationFailedEvent"
+	PublicClientWithoutPKCEEvent    AuditEventType = "PublicClientWithoutPKCEEvent"
+	PKCEValidationFailedEvent       AuditEventType = "PKCEValidationFailedEvent"
+	DPoPProofRejectedEvent          AuditEventType = "DPoPProofRejectedEvent"
+	RateLimitExceededEvent          AuditEventType = "RateLimitExceededEvent"
+	RedirectURIRejectedEvent        AuditEventType = "RedirectURIRejectedEvent"
+	UnknownHostRefusedEvent         AuditEventType = "UnknownHostRefusedEvent"
+	CrossSiteRequestRefusedEvent    AuditEventType = "CrossSiteRequestRefusedEvent"
+	OversizedRequestRefusedEvent    AuditEventType = "OversizedRequestRefusedEvent"
+)
+
+// Keys and cryptography.
+const (
+	SigningKeyStagedEvent    AuditEventType = "SigningKeyStagedEvent"
+	SigningKeyActivatedEvent AuditEventType = "SigningKeyActivatedEvent"
+	SigningKeyRetiredEvent   AuditEventType = "SigningKeyRetiredEvent"
+	RekeyStartedEvent        AuditEventType = "RekeyStartedEvent"
+	RekeyCompletedEvent      AuditEventType = "RekeyCompletedEvent"
+	RekeyFailedEvent         AuditEventType = "RekeyFailedEvent"
+)
+
+// noisyAuditEvents are the events an attacker can make as often as they like. They are written to the database
+// asynchronously and may be dropped under load (the copy in the log is always kept), so that they cannot be used to
+// slow the server down or to fill the table. Every other event is written before the caller goes on.
+var noisyAuditEvents = map[AuditEventType]struct{}{
+	RateLimitExceededEvent:          {},
+	ClientAuthenticationFailedEvent: {},
+	SignOnFailedEvent:               {},
+	DPoPProofRejectedEvent:          {},
+	PublicClientWithoutPKCEEvent:    {},
+	UnknownHostRefusedEvent:         {},
+	CrossSiteRequestRefusedEvent:    {},
+	OversizedRequestRefusedEvent:    {},
+}
+
+// Noisy reports whether the event is one that an attacker can repeat at will.
+func (t AuditEventType) Noisy() bool {
+	_, ok := noisyAuditEvents[t]
+	return ok
+}

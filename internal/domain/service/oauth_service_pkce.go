@@ -14,13 +14,33 @@ import (
 //
 // A public client that predates the rule (its profile has RequirePKCE off) is let through and the server says so in the
 // log, so an administrator knows which clients still run without it.
-func (s *OAuthService) checkPKCERequest(_ context.Context, tenant *model.Tenant, app *model.Application, profile *model.ApplicationProfile, challenge, method string) error {
+func (s *OAuthService) checkPKCERequest(ctx context.Context, tenant *model.Tenant, app *model.Application, profile *model.ApplicationProfile, challenge, method string) error {
 	required := profile != nil && profile.PKCERequired()
 	if err := pkceRequestError(model.CheckPKCEChallenge(challenge, method, required)); err != nil {
+		s.auditPKCE(ctx, tenant, app, model.PKCEValidationFailedEvent, model.AuditOutcomeDenied, err.Error())
 		return fmt.Errorf("%w: %w", port.ErrInvalidRequest, err)
 	}
-	warnUnprotected(tenant, app, profile, challenge)
+	if warnUnprotected(tenant, app, profile, challenge) {
+		s.auditPKCE(ctx, tenant, app, model.PublicClientWithoutPKCEEvent, model.AuditOutcomeSuccess, "pkce_not_required")
+	}
 	return nil
+}
+
+// auditPKCE records a refusal of an authorization request for its PKCE parameters, or the passing of a public client that
+// uses none. The reason is a fixed message of the model (it names the parameter and never a value).
+func (s *OAuthService) auditPKCE(ctx context.Context, tenant *model.Tenant, app *model.Application, kind model.AuditEventType, outcome model.AuditOutcome, reason string) {
+	event := auditTenant(tenant, port.AuditEvent{
+		Type:     kind,
+		Outcome:  outcome,
+		Severity: model.AuditSeverityWarning,
+		Actor:    port.AuditActor{Kind: model.AuditActorClient},
+		Reason:   reason,
+	})
+	if app != nil {
+		event.ClientID = app.ClientID
+		event.Actor.ID = app.ClientID
+	}
+	port.PublishAudit(ctx, s.event, event)
 }
 
 // checkPKCEVerifier is the check at the token endpoint, the one that actually protects a code. The stored challenge is
@@ -65,9 +85,11 @@ func pkceRequestError(kind model.PKCEErrorKind) error {
 
 // warnUnprotected logs a public client that is allowed to run without PKCE, once per authorization request that does not
 // use it. The administrator can switch the profile's setting on to close it.
-func warnUnprotected(tenant *model.Tenant, app *model.Application, profile *model.ApplicationProfile, challenge string) {
+//
+// It reports whether the request was one of those.
+func warnUnprotected(tenant *model.Tenant, app *model.Application, profile *model.ApplicationProfile, challenge string) bool {
 	if profile == nil || !profile.PKCEUnprotected() || challenge != "" {
-		return
+		return false
 	}
 	attrs := []any{"profile", profile.ProfileName}
 	if tenant != nil {
@@ -77,4 +99,5 @@ func warnUnprotected(tenant *model.Tenant, app *model.Application, profile *mode
 		attrs = append(attrs, "client_id", app.ClientID)
 	}
 	slog.Warn("a public client is using the authorization code flow without PKCE: its codes can be redeemed by whoever intercepts them; switch on require_pkce in its profile", attrs...)
+	return true
 }

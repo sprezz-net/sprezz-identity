@@ -25,6 +25,8 @@ type rateGate struct {
 	policy  port.RateLimitPolicy
 	// proxies says whose word about the address of a client is believed. It is the one of the adapter, shared.
 	proxies *proxyTrust
+	// audit is where refusals are published as events. Without one they are only logged.
+	audit port.Event
 }
 
 func newRateGate() *rateGate { return &rateGate{proxies: newProxyTrust()} }
@@ -63,7 +65,7 @@ func (g *rateGate) count(ctx context.Context, name, key string, rule port.RateRu
 	if !g.active() {
 		return true, 0
 	}
-	return g.decide(name, rule, func() (port.RateDecision, error) { return g.limiter.Allow(ctx, key, rule) })
+	return g.decide(ctx, name, func() (port.RateDecision, error) { return g.limiter.Allow(ctx, key, rule) })
 }
 
 // within asks whether the rule would allow one more, without spending anything. It is for limits on failures, which
@@ -72,19 +74,48 @@ func (g *rateGate) within(ctx context.Context, name, key string, rule port.RateR
 	if !g.active() {
 		return true, 0
 	}
-	return g.decide(name, rule, func() (port.RateDecision, error) { return g.limiter.Check(ctx, key, rule) })
+	return g.decide(ctx, name, func() (port.RateDecision, error) { return g.limiter.Check(ctx, key, rule) })
 }
 
-func (g *rateGate) decide(name string, _ port.RateRule, ask func() (port.RateDecision, error)) (bool, time.Duration) {
+func (g *rateGate) decide(ctx context.Context, name string, ask func() (port.RateDecision, error)) (bool, time.Duration) {
 	d, err := ask()
 	if err != nil {
 		slog.Error("rate limiter failed, request let through", "limit", name, "error", err)
 		return true, 0
 	}
 	if !d.Allowed {
-		slog.Warn("rate limit reached", "limit", name)
+		g.refused(ctx, name, d.RetryAfter)
 	}
 	return d.Allowed, d.RetryAfter
+}
+
+// refused publishes a RateLimitExceededEvent. The key of the limit is not recorded: it holds the address and often the
+// name of the client or account, and the address is already in the source of the event.
+func (g *rateGate) refused(ctx context.Context, name string, wait time.Duration) {
+	if g.audit == nil {
+		slog.Warn("rate limit reached", "limit", name)
+		return
+	}
+	event := port.AuditEvent{
+		Type:     model.RateLimitExceededEvent,
+		Outcome:  model.AuditOutcomeDenied,
+		Severity: model.AuditSeverityWarning,
+		Actor:    port.AuditActor{Kind: model.AuditActorAnonymous},
+		Reason:   "rate_limit",
+		Details:  map[string]string{"limit": name, "retry_after_seconds": retryAfterHeader(wait)},
+	}
+	g.publish(ctx, event)
+}
+
+// publish adds the tenant of the request, when it has one, and publishes the event. It does nothing without a sink.
+func (g *rateGate) publish(ctx context.Context, event port.AuditEvent) {
+	if g == nil || g.audit == nil {
+		return
+	}
+	if tenant, ok := TenantFromContext(ctx); ok && tenant != nil {
+		event.TenantID, event.TenantDomain = tenant.ID, tenant.Domain
+	}
+	port.PublishAudit(ctx, g.audit, event)
 }
 
 // retryAfterHeader is the whole seconds to wait, at least one.

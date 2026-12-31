@@ -16,7 +16,7 @@ func (s *OAuthService) confirmationFromProof(ctx context.Context, tenant *model.
 	}
 	proof, err := s.verifyDPoPProof(ctx, header, dpopTokenMethod, tenant.GetBaseURI()+port.RouteToken, "")
 	if err != nil {
-		return nil, err
+		return nil, s.auditDPoPRefusal(ctx, tenant.ID, tenant.Domain, err)
 	}
 	return &model.Confirmation{JKT: proof.JKT}, nil
 }
@@ -34,10 +34,10 @@ func (s *OAuthService) refreshConfirmation(ctx context.Context, tenant *model.Te
 		return nil, err
 	}
 	if confirmation == nil {
-		return nil, invalidDPoPProof("the refresh token is bound to a key: the proof is missing")
+		return nil, s.auditDPoPRefusal(ctx, tenant.ID, tenant.Domain, invalidDPoPProof("the refresh token is bound to a key: the proof is missing"))
 	}
 	if confirmation.JKT != boundJKT {
-		return nil, invalidDPoPProof("the refresh token is bound to another key")
+		return nil, s.auditDPoPRefusal(ctx, tenant.ID, tenant.Domain, invalidDPoPProof("the refresh token is bound to another key"))
 	}
 	return confirmation, nil
 }

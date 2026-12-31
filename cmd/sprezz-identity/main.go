@@ -15,6 +15,7 @@ import (
 	"time"
 
 	httpadapter "sprezz-identity/internal/adapters/in/http"
+	auditpublisher "sprezz-identity/internal/adapters/out/audit"
 	"sprezz-identity/internal/adapters/out/clock"
 	"sprezz-identity/internal/adapters/out/crypto"
 	"sprezz-identity/internal/adapters/out/federation"
@@ -48,6 +49,7 @@ type dependencies struct {
 	adminUserUseCase        port.AdminUserUseCase
 	adminTenantUseCase      port.AdminTenantUseCase
 	identityProviderUseCase port.IdentityProviderUseCase
+	audit                   port.Event
 
 	// closeDatabase gives the connections back when the server has stopped.
 	closeDatabase func()
@@ -152,6 +154,7 @@ func buildHandler(deps *dependencies) (builtHandler, int, error) {
 		return builtHandler{}, 0, fmt.Errorf("trusted proxy configuration: %w", err)
 	}
 	adapter.WithRateLimiter(memory.NewRateLimiter(deps.sysClock, 0), ratePolicy)
+	adapter.WithAudit(deps.audit)
 	adapter.WithBodyLimits(deps.cfg.HTTPServer.BodyLimits())
 	adapter.WithTrustedProxies(proxies).WithTransportSecurity(deps.cfg.HTTPServer.HSTSHeader())
 	adapter.WithReadiness(deps.readiness)
@@ -233,6 +236,14 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool)
 
 	storage := postgres.NewPostgresStorage(db, cfg.AppEnv)
 
+	// Audit events go to the log, for a collector, and to the audit table. The events that an attacker can repeat at will
+	// are written to the table in the background and may be dropped under load; the others are written before the
+	// caller goes on.
+	audit := auditpublisher.NewCompositePublisher(
+		auditpublisher.NewSlogPublisher(slog.Default(), sysClock),
+		auditpublisher.NewStorePublisher(ctx, storage, sysClock, auditpublisher.DefaultQueueSize),
+	)
+
 	httpClient := &http.Client{
 		Timeout: 10 * time.Second,
 	}
@@ -246,6 +257,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool)
 		cfg.IdentityServer.AdminTenantDomain,
 		cfg.AppEnv,
 		crypto.WithPreviousMasterKey(cfg.MasterKeyPrevious),
+		crypto.WithAudit(audit),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("initialize the cryptographic boundaries: %w", err)
@@ -302,14 +314,14 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool)
 	authUseCase := service.NewOAuthService(
 		storage,
 		cryptoSigner,
-		nil,
+		audit,
 		notifier,
 		sysClock,
 		ssoSessionUseCase,
 		validator,
 	)
 
-	localAuthUseCase := service.NewLocalAuthService(storage, cryptoSigner, sysClock)
+	localAuthUseCase := service.NewLocalAuthService(storage, cryptoSigner, sysClock).WithEvent(audit)
 	adminApplicationUseCase := service.NewApplicationService(storage, storage, sysClock, cryptoSigner)
 
 	adminLogonUseCase := service.NewAdminLogonService(
@@ -330,6 +342,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool)
 		storage:                 storage,
 		adminStorage:            storage,
 		crypto:                  cryptoSigner,
+		audit:                   audit,
 		sysClock:                sysClock,
 		tenantUseCase:           tenantUseCase,
 		authUseCase:             authUseCase,

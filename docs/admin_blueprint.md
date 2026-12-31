@@ -458,7 +458,7 @@ Rules, enforced in `AdminTenantService`:
 - The administrative tenant may manage every tenant. Any other tenant may only see and edit itself; creating or deleting tenants is refused. A foreign or unknown ID is answered with "not allowed", never "not found".
 - A section save re-reads the tenant and overlays only that section, so assurance levels, ACR mapping, DCR settings and encrypted secrets that no card shows survive every save.
 - The administrative tenant's domain is fixed, and its redirect list must keep the console and federation callback URIs.
-- Deletion is a hard cascade (migration 00028). It is refused for system tenants, for the tenant of the signed-in session and for a wrong confirmation, and it writes a final record to the application log because the database audit trail is deleted with the tenant.
+- Deletion is a hard cascade (migration 00028). It is refused for system tenants, for the tenant of the signed-in session and for a wrong confirmation, and it writes a final record to the application log. The audit trail of the tenant is kept (see the architecture blueprint, section 8.12).
 
 ### Switching a tenant off
 

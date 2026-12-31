@@ -121,11 +121,11 @@ Internally a tenant is represented by an integer, externally (inside tokens for 
 
 Hard-deleting a tenant removes everything that belongs to it. Database-level referential integrity is configured accordingly:
 
-- **Cascading Deletes**: `audit_event_log`, `tenant_signing_keys`, `outbound_handshake_sessions` and `federated_sessions` reference their tenant (or partition) with `ON DELETE CASCADE`. Deleting a tenant permanently deletes its audit trail together with the rest of its data.
-- **Deliberate Decision**: An earlier revision used `ON DELETE RESTRICT` on `audit_event_log` so that history could never be purged as a side effect. That safeguard was intentionally relaxed: tenant deletion is an explicit, privileged administrative action, and it must be able to remove all tenant-owned data.
+- **Cascading Deletes**: `tenant_signing_keys`, `outbound_handshake_sessions` and `federated_sessions` reference their tenant (or partition) with `ON DELETE CASCADE`.
+- **The Audit Trail Is Not Deleted**: `audit_event_log.tenant_id` has no foreign key (migration 00042). Deleting a tenant neither deletes its audit trail nor is blocked by it; rows name the tenant by `tenant_uuid` and `tenant_domain`, which stay meaningful afterwards. The trail is removed only by retention (section 8.12).
 - **System Tenant Protection**: The administrative tenant is flagged `is_system` by the bootstrap service and can never be deleted, by any caller. Enforcement lives in the domain service layer, not only in the UI.
-- **Typed Confirmation**: Deleting any other tenant requires the administrator to type the tenant's domain name. The domain service verifies the confirmation, so every caller is covered. The confirmation dialog states that audit logs, signing keys, sessions, applications, identity providers and users are deleted with the tenant.
-- **Final Record**: Because the database audit trail is removed with the tenant, the service writes a final structured log record (tenant ID, name, domain, acting administrator) before the delete executes.
+- **Typed Confirmation**: Deleting any other tenant requires the administrator to type the tenant's domain name. The domain service verifies the confirmation, so every caller is covered. The confirmation dialog states that signing keys, sessions, applications, identity providers and users are deleted with the tenant, and that its audit trail is kept.
+- **Final Record**: The service writes a final structured log record (tenant ID, name, domain, acting administrator) before the delete executes. Publishing it as a `TenantDeletedEvent` is planned (section 8.12).
 - **Soft-Deletion**: Deactivation by setting `is_active = FALSE` remains available and preserves all data, client records and blacklists.
 
 ### 2.4 System-Managed Objects
@@ -1238,3 +1238,111 @@ No key rotation is needed: the private signing keys are encrypted, and the key t
 - **Losing the master key loses every tenant's signing keys.** The wrapped DEKs cannot be read, so nothing can be signed or verified. Recovery is to restore the key from wherever it was kept, or to create new keys for every tenant, which invalidates every token. Keep an offline copy of the current key, and of the previous one until step 4 is done.
 - **Old backups keep what they held.** A backup from before a rotation holds the old wrapped DEKs and the old signing keys, readable with the old master key. Rotation protects the live data. Destroy or re-encrypt the old backups when the old key was exposed.
 - **A DEK that neither key opens** is reported by `rekey` for the tenant it belongs to. It means the tenant was wrapped with a key that is neither `SPREZZ_MASTER_KEY` nor `SPREZZ_MASTER_KEY_PREVIOUS`; find that key before anything else is done to the tenant.
+
+### 8.12 Audit Events
+
+An incident has to leave something to investigate. Every event worth investigating is published through the `port.Event` port (`internal/domain/port/event.go`) as a `port.AuditEvent`, and goes to two places. The event types are the constants of `internal/domain/model/audit_event_type*.go`; every name ends in `Event`.
+
+#### 8.12.1 Where events go
+
+| Sink | Role |
+| --- | --- |
+| Table `audit_event_log` (append-only) | The record that can be queried. Read per tenant by the console. |
+| Structured JSON on stdout (`slog`) | The copy for the log collector and alerting. It survives the loss of the database and of a tenant. |
+
+`audit.CompositePublisher` writes to both, the log first, so an event is on record even when the database fails.
+
+**Which events block.** An event an attacker can repeat at will (`model.AuditEventType.Noisy()`: rate-limit refusals,
+failed client authentication, failed sign-ons, DPoP refusals, public client without PKCE, unknown host, cross-site and
+oversized requests) is written to the table in the background through a bounded queue and is dropped, and counted
+(`StorePublisher.Dropped()`), when the queue is full. The log copy is never dropped. Every other event is written before
+the caller goes on, in the transaction of the caller when the storage is one, and a failure is returned.
+
+**The table is append-only.** A trigger (migration 00042) refuses `UPDATE` and `DELETE`. Retention is the one
+exception and has to set `sprezz.audit_purge = 'on'` in its transaction.
+
+**The trail outlives the tenant.** `tenant_id` has no foreign key, so deleting a tenant neither deletes its trail nor is
+blocked by it. Rows name the tenant by `tenant_uuid` and `tenant_domain`, which stay meaningful afterwards. Nothing in
+the console can show the trail of a deleted tenant (there is no tenant to sign in to); the log and the database still
+hold it until retention removes it.
+
+**Reading is per tenant.** `AuditStore.ListAuditEvents` always takes one tenant, from the session of the person who
+reads; there is no query across tenants. To investigate tenant X, sign in to tenant X. The admin tenant shows only the
+events of the admin tenant. Events about the whole server (key activation and retirement, which storage does for every
+tenant at once) are written to the admin tenant.
+
+#### 8.12.2 The shape of an event
+
+Generic metadata, on every event: `event_id`, `schema_version`, `type`, `occurred_at` (from `port.Clock`, UTC), `tenant`
+(id and domain), `outcome` (`success`, `failure`, `denied`), `severity`, `actor` (kind and id), `target` (kind and id),
+`client_id`, source (`ip`, `user_agent`, `request_id`), `aal`, `ial`, `acr`, `reason` (a code).
+
+Event-specific metadata: `changes` (attribute, old, new) and `details` (a small map, for example the name of a limit or
+the key ids of a rotation). Both live in the `payload` column. `hash` and `prev_hash` are reserved for a hash chain
+(phase 2: it makes a deleted row detectable).
+
+The address of the client comes from the HTTP adapter (`WithAudit`), which puts a `port.RequestSource` on the context
+with the same trusted-proxy logic as the rate limits; services read it through `port.PublishAudit`.
+
+#### 8.12.3 What is never logged
+
+`AuditEvent.Sanitized()` is applied by every publisher, so a publisher that forgets cannot leak:
+
+- details with a key that names a credential (`password`, `secret`, `authorization`, `cookie`, `verifier`, `token`,
+  `refresh_token`, `code`, `proof`, `dpop`, `request_uri`, `state`, `nonce`, `key`, ...) are dropped;
+- a value that looks like a JWT is replaced (a whole token is never kept);
+- the old and new value of a sensitive attribute (`password`, `secret`, `mfa`, `totp`, `recovery`, ...) are not kept, only
+  the fact that it changed;
+- control characters are removed (no forged log line) and every value is cut at 256 characters; an event keeps at most 32
+  details and 32 changes.
+
+Beyond that, by rule of the publisher: no private keys, key material or DEKs (only `kid`), no request bodies, no
+redirect URIs with their query. **The name typed on a failed sign-on is not recorded** (it is often a password typed in
+the wrong box): the event names the account when there is one, and the sign-on handler no longer logs it.
+
+#### 8.12.4 Retention
+
+Not implemented yet. Intended: 400 days for security events and 30 to 90 days for the noisy ones, configurable, removed
+by dropping monthly partitions or by a job that sets `sprezz.audit_purge`; a legal hold per tenant; and the job itself
+publishes an `AuditRetentionPurgedEvent`.
+
+#### 8.12.5 Event types
+
+Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is never renamed or reused.
+
+**Published now:** `SignOnEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`, `account_locked`,
+`account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
+`ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
+client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`.
+
+**Defined, to be published:**
+
+- Sessions and profile: `SignOffEvent`, `SessionExpiredEvent`, `SessionRevokedEvent`, `FederatedSignOnEvent`,
+  `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `StepUpAuthenticationEvent`,
+  `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
+  `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
+  `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
+- OAuth: `RequestAuthorizationCodeEvent`, `AuthorizationDeniedEvent`, `PushedAuthorizationRequestEvent`,
+  `ConsentGrantedEvent`, `ConsentRevokedEvent`, `IssueTokenEvent`, `RefreshTokenRotatedEvent`,
+  `RefreshTokenReuseDetectedEvent` (critical), `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
+  `TokenExchangeEvent`, `ClientCredentialsGrantEvent`, `DynamicClientRegisteredEvent`.
+- Other refusals: `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent`,
+  `OversizedRequestRefusedEvent`.
+- Keys: `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent`.
+- Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
+  console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
+  `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,
+  `ApplicationGroup{Created,Updated,Deleted}Event`, `IdentityProvider{Created,Updated,Deleted}Event`,
+  `AdminUser{Created,Updated,Blocked,Deleted}Event`, `AdminPasswordResetEvent`, `AuditLogViewedEvent`,
+  `AuditLogExportedEvent`, `AuditRetentionPurgedEvent`. Admin events are to be written in the transaction of the change.
+
+#### 8.12.6 Requirements for the events of an identity provider
+
+Actor and target are separate (an administrator blocking a user is administrator to user). Every event carries a request
+id, so a sign-on, a code and a token can be tied together. Time is from the server clock, in UTC. The address of a client
+is believed from `X-Forwarded-For` only from a trusted proxy. A token is traced by its `jti`, token family and `kid`,
+never by itself. Events that should raise an alarm: refresh token reuse, many lockouts, a burst of client authentication
+failures, a key rotation outside the schedule, an administrator created. Noisy events may be sampled or dropped; the
+others never. A failure to store an event is counted (`StorePublisher.Failed()`) and does not undo the action. The
+`schema_version` tells a collector what to expect.

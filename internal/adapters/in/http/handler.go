@@ -37,6 +37,7 @@ type HttpAdapter struct {
 	cryptoPort              port.Crypto
 	router                  chi.Router
 	rates                   *rateGate
+	audit                   port.Event
 	proxies                 *proxyTrust
 	bodies                  *bodyGate
 	appEnv                  string
@@ -64,6 +65,32 @@ func (h *HttpAdapter) WithAdminTenantUseCase(uc port.AdminTenantUseCase) *HttpAd
 func (h *HttpAdapter) WithRateLimiter(limiter port.RateLimiter, policy port.RateLimitPolicy) *HttpAdapter {
 	h.rates.configure(limiter, policy)
 	return h
+}
+
+// WithAudit gives the adapter the place where what it refuses (rate limits, failed client authentication) is published
+// as audit events, and has every request carry where it came from, so that the services can record it too. Call it
+// before Router is used.
+func (h *HttpAdapter) WithAudit(e port.Event) *HttpAdapter {
+	h.rates.audit = e
+	h.audit = e
+	return h
+}
+
+// requestSource puts the address, user agent and request id of the request on its context, for the audit events that
+// the services publish. The address is the one the rate limits use, so trusted proxies are taken into account.
+func (h *HttpAdapter) requestSource(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h.audit == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx := port.WithRequestSource(r.Context(), port.RequestSource{
+			IP:        h.proxies.clientAddress(r),
+			UserAgent: r.UserAgent(),
+			RequestID: r.Header.Get("X-Request-Id"),
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // WithTrustedProxies says which reverse proxies stand in front of the server, as networks. What a proxy says about a
@@ -125,6 +152,7 @@ func NewHttpAdapter(
 	// The probes are the first thing the router sees, ahead of every middleware: nothing that needs a tenant, a body or a
 	// header may stand between a load balancer and its answer.
 	h.router.Use(h.probes)
+	h.router.Use(h.requestSource)
 	// The body limit comes next: nothing, not the tenant lookup and not client authentication, reads a body before it is capped.
 	h.bodies.countRefusals(h.rates)
 	h.router.Use(h.bodies.middleware)

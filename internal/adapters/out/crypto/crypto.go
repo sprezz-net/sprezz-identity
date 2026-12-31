@@ -40,6 +40,8 @@ type JWTSigner struct {
 	previousWarned    sync.Once
 	adminDomain       string
 	appEnv            string
+	// event is where key rotations are published. Nil means they are not.
+	event port.Event
 
 	// dummyHash is made once, with the parameters of HashCredential, the first time it is needed.
 	dummyOnce sync.Once
@@ -72,6 +74,14 @@ var _ port.Crypto = (*JWTSigner)(nil)
 
 // Option changes how NewJWTSigner builds the signer.
 type Option func(*JWTSigner) error
+
+// WithAudit gives the signer the place where the rotation of signing keys is published as audit events.
+func WithAudit(e port.Event) Option {
+	return func(s *JWTSigner) error {
+		s.event = e
+		return nil
+	}
+}
 
 // WithPreviousMasterKey gives the signer the key that SPREZZ_MASTER_KEY replaces (SPREZZ_MASTER_KEY_PREVIOUS), in the
 // same format. A wrapped data encryption key that the master key does not open is tried with it, so nodes that run the

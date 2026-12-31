@@ -160,13 +160,30 @@ type ApplicationProfile struct {
 }
 
 type AuditEventLog struct {
-	EventID    pgtype.UUID        `json:"event_id"`
-	TenantID   int32              `json:"tenant_id"`
-	EventType  string             `json:"event_type"`
-	ClientID   string             `json:"client_id"`
-	Subject    string             `json:"subject"`
-	Payload    []byte             `json:"payload"`
-	OccurredAt pgtype.Timestamptz `json:"occurred_at"`
+	EventID       pgtype.UUID        `json:"event_id"`
+	TenantID      *int32             `json:"tenant_id"`
+	EventType     string             `json:"event_type"`
+	ClientID      string             `json:"client_id"`
+	Subject       string             `json:"subject"`
+	Payload       []byte             `json:"payload"`
+	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
+	TenantUuid    pgtype.UUID        `json:"tenant_uuid"`
+	TenantDomain  string             `json:"tenant_domain"`
+	SchemaVersion int16              `json:"schema_version"`
+	Outcome       string             `json:"outcome"`
+	Severity      string             `json:"severity"`
+	ActorKind     string             `json:"actor_kind"`
+	TargetKind    string             `json:"target_kind"`
+	TargetID      string             `json:"target_id"`
+	Ip            string             `json:"ip"`
+	UserAgent     string             `json:"user_agent"`
+	RequestID     string             `json:"request_id"`
+	Aal           int16              `json:"aal"`
+	Ial           int16              `json:"ial"`
+	Acr           string             `json:"acr"`
+	Reason        string             `json:"reason"`
+	PrevHash      []byte             `json:"prev_hash"`
+	Hash          []byte             `json:"hash"`
 }
 
 type AuthSession struct {

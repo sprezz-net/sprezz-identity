@@ -17,6 +17,36 @@ type LocalAuthService struct {
 	storage port.Storage
 	crypto  port.Crypto
 	clock   port.Clock
+	event   port.Event
+}
+
+// WithEvent gives the service the place where failed sign-ons and lockouts are published. Without one nothing is.
+func (s *LocalAuthService) WithEvent(e port.Event) *LocalAuthService {
+	s.event = e
+	return s
+}
+
+// auditSignOn publishes the result of a sign-on attempt. The subject is the profile when the account exists. The name
+// that was typed is never recorded: on a failed attempt it is often a password typed in the wrong box.
+func (s *LocalAuthService) auditSignOn(ctx context.Context, cmd port.LocalLoginCommand, kind model.AuditEventType, outcome model.AuditOutcome, severity model.AuditSeverity, subject, reason string) {
+	actor := port.AuditActor{Kind: model.AuditActorAnonymous}
+	if subject != "" {
+		actor = port.AuditActor{Kind: model.AuditActorUser, ID: subject}
+	}
+	port.PublishAudit(ctx, s.event, port.AuditEvent{
+		TenantID: cmd.TenantID,
+		Type:     kind,
+		Outcome:  outcome,
+		Severity: severity,
+		Actor:    actor,
+		Reason:   reason,
+		Details:  map[string]string{"provider_id": cmd.ProviderID.String(), "method": "password"},
+	})
+}
+
+// auditFailedSignOn publishes a SignOnFailedEvent.
+func (s *LocalAuthService) auditFailedSignOn(ctx context.Context, cmd port.LocalLoginCommand, subject, reason string) {
+	s.auditSignOn(ctx, cmd, model.SignOnFailedEvent, model.AuditOutcomeFailure, model.AuditSeverityNotice, subject, reason)
 }
 
 func NewLocalAuthService(s port.Storage, c port.Crypto, cl port.Clock) *LocalAuthService {
@@ -60,6 +90,7 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 	if err != nil {
 		// Defensive Timing Attack Mitigation: Run a dummy matching cycle
 		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
+		s.auditFailedSignOn(ctx, cmd, "", auditReasonUnknownAccount)
 		return nil, port.ErrInvalidCredentials
 	}
 
@@ -67,6 +98,7 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 	idp, err := s.storage.GetIdentityProviderByUUID(ctx, cmd.TenantID, cmd.ProviderID)
 	if err != nil {
 		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
+		s.auditFailedSignOn(ctx, cmd, "", auditReasonUnknownAccount)
 		return nil, port.ErrInvalidCredentials
 	}
 
@@ -74,6 +106,7 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 	passwordCred, err := s.storage.GetPasswordCredentialByProfileID(ctx, cmd.TenantID, cmd.PartitionID, identity.UserProfileID, cmd.ProviderID)
 	if err != nil {
 		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
+		s.auditFailedSignOn(ctx, cmd, identity.UserProfileID.String(), auditReasonUnknownAccount)
 		return nil, port.ErrInvalidCredentials
 	}
 
@@ -81,6 +114,7 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 	now := s.clock.Now()
 	if passwordCred.IsBlocked(now) {
 		s.crypto.CompareAgainstDummy(cmd.PlaintextPassword)
+		s.auditFailedSignOn(ctx, cmd, identity.UserProfileID.String(), auditReasonLocked)
 		return nil, port.ErrAccountTemporarilyLocked
 	}
 
@@ -99,7 +133,7 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 		return nil, port.ErrBusy
 	}
 	if err != nil || !match {
-		_ = s.handleFailedPasswordAttempt(ctx, cmd.TenantID, cmd.PartitionID, identity.UserProfileID, cmd.ProviderID, passwordCred, idp, now)
+		s.recordFailedPassword(ctx, cmd, identity.UserProfileID, passwordCred, idp, now)
 		return nil, port.ErrInvalidCredentials
 	}
 
@@ -114,8 +148,10 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 	if !allowed || loginErr != nil {
 		switch {
 		case errors.Is(loginErr, model.ErrAccountBlocked):
+			s.auditFailedSignOn(ctx, cmd, profile.ID.String(), auditReasonBlocked)
 			return nil, port.ErrAccountBlocked
 		case errors.Is(loginErr, model.ErrAccountNotActivated):
+			s.auditFailedSignOn(ctx, cmd, profile.ID.String(), auditReasonNotActivated)
 			return nil, port.ErrActivationRequired
 		default:
 			return nil, port.ErrInvalidCredentials
@@ -133,6 +169,8 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 		slog.Error("LocalAuthService: failed to execute unified login metrics tracking", "err", err)
 	}
 
+	s.auditSignOn(ctx, cmd, model.SignOnEvent, model.AuditOutcomeSuccess, model.AuditSeverityInfo, profile.ID.String(), "")
+
 	sessionID := uuid.New().String()
 
 	return &port.LocalLoginResponse{
@@ -141,6 +179,19 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 		SessionID:     sessionID,
 		Subject:       profile.ID.String(),
 	}, nil
+}
+
+// recordFailedPassword counts a wrong password toward the lockout and publishes what happened: the failed sign-on, and
+// when this attempt reached the limit, the lockout of the account.
+func (s *LocalAuthService) recordFailedPassword(ctx context.Context, cmd port.LocalLoginCommand, profileID uuid.UUID, cred *model.PasswordCredential, idp *model.IdentityProvider, now time.Time) {
+	locked, err := s.handleFailedPasswordAttempt(ctx, cmd.TenantID, cmd.PartitionID, profileID, cmd.ProviderID, cred, idp, now)
+	if err != nil {
+		slog.Error("LocalAuthService: failed to record a failed password attempt", "err", err)
+	}
+	s.auditFailedSignOn(ctx, cmd, profileID.String(), auditReasonBadPassword)
+	if locked {
+		s.auditSignOn(ctx, cmd, model.AccountLockedEvent, model.AuditOutcomeDenied, model.AuditSeverityWarning, profileID.String(), "too_many_failed_attempts")
+	}
 }
 
 // handleFailedPasswordAttempt increments thresholds and handles administrative blocking conditions.
@@ -153,7 +204,7 @@ func (s *LocalAuthService) handleFailedPasswordAttempt(
 	passwordCred *model.PasswordCredential,
 	idp *model.IdentityProvider,
 	now time.Time,
-) error {
+) (bool, error) {
 	nextFailureCount := passwordCred.FailedVerificationCount + 1
 	var blockedUntil *time.Time
 
@@ -165,9 +216,9 @@ func (s *LocalAuthService) handleFailedPasswordAttempt(
 
 	err := s.storage.UpdatePasswordLockoutState(ctx, tenantID, partitionID, userProfileID, providerID, nextFailureCount, &now, blockedUntil)
 	if err != nil {
-		return fmt.Errorf("auth_service: failed to commit security lockout metric state: %w", err)
+		return false, fmt.Errorf("auth_service: failed to commit security lockout metric state: %w", err)
 	}
-	return nil
+	return blockedUntil != nil, nil
 }
 
 func (s *LocalAuthService) GetLoginContext(ctx context.Context, cmd port.GetLoginContextCommand) (*port.LoginContextResponse, error) {

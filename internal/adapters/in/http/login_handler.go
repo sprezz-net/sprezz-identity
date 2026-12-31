@@ -202,11 +202,12 @@ func (h *LoginHandler) HandleLoginSubmit(w http.ResponseWriter, r *http.Request)
 		// This completely masks lockouts, administrative blocks, and non-existent users.
 		genericErrorMessage := "Invalid username or password"
 
-		// We log the forensic reason internally for audit trails but never leak it to the client viewport
+		// We log the forensic reason internally but never leak it to the client viewport. The name that was typed is not
+		// logged: on a failed sign-on it is often a password typed in the wrong box. The audit event (SignOnFailedEvent)
+		// names the account instead, when there is one.
 		slog.Warn("Local authentication checkpoint failed",
 			"error", err,
 			"tenant_id", tenantUUID,
-			"username", username,
 		)
 		h.renderInlineFormError(w, r, ctxResp, tx, map[string]string{
 			"username": genericErrorMessage,

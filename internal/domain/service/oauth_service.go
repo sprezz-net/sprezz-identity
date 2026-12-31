@@ -305,7 +305,7 @@ func (s *OAuthService) ProcessUserInfoRequest(ctx context.Context, cmd port.User
 
 	// 2. Sender-constrained tokens (RFC 9449): a token bound to a key is honoured only with a proof of that key
 	if err := s.checkDPoPAtResource(ctx, cmd, introspection, tokenStr, isDPoPHeaderProvided); err != nil {
-		return nil, err
+		return nil, s.auditDPoPRefusal(ctx, cmd.TenantID, "", err)
 	}
 
 	// 3. Resolve user identity profile from isolated multi-tenant partition bounds
