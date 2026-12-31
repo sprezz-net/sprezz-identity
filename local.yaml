@@ -10,6 +10,9 @@ database:
   dbname: "sprezz_identity"
   sslmode: "disable"
   statement_timeout: "5s"
+  # The role that owns the audit trail and creates and drops its partitions. Required outside the local profile, where
+  # the one connection above does it all (docs/architecture_blueprint.md section 8.12.4, docs/audit_roles.sql).
+  # audit_maintenance_url: "postgres://sprezz_owner:...@localhost:5433/sprezz_identity?sslmode=disable"
 
 identity_server:
   admin_tenant_domain: "localhost:8100"
@@ -38,3 +41,10 @@ identity_server:
 #   idle_timeout: 120s
 #   max_header_bytes: 65536
 #   shutdown_timeout: 15s
+
+# How long the audit trail is kept (section 8.12.4). Whole months are dropped, so an event can live up to a month longer.
+# audit:
+#   retention_standard: 9600h   # 400 days: administration, keys, lockouts, tokens
+#   retention_noisy: 2160h      # 90 days: refused requests, failed sign-ons; at least 30 days, not longer than standard
+#   maintain_interval: 6h
+#   partitions_ahead: 3

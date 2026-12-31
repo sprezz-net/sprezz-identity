@@ -2,6 +2,7 @@ package model
 
 import (
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -48,6 +49,9 @@ type AttributeChange struct {
 }
 
 const (
+	// MinAuditRetention is the shortest time any class of events may be kept. A shorter one is refused when the
+	// configuration is read: evidence that is gone before anybody looks for it is worth nothing.
+	MinAuditRetention = 30 * 24 * time.Hour
 	// MaxAuditValueLength is the longest value an event keeps. What is longer is cut: a field that the network controls
 	// must not be able to make a record large.
 	MaxAuditValueLength = 256

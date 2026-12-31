@@ -154,6 +154,7 @@ func newServerWorld(t *testing.T) *serverWorld {
 	cfg.IdentityServer.AdminSessionAbsoluteLifetime = 8 * time.Hour
 	cfg.IdentityServer.AdminSessionIdleTimeout = time.Hour
 	cfg.IdentityServer.RateLimit.Nodes = 1
+	cfg.Audit = config.AuditConfig{RetentionStandard: 400 * 24 * time.Hour, RetentionNoisy: 90 * 24 * time.Hour, MaintainInterval: time.Hour, PartitionsAhead: 3}
 	cfg.HTTPServer = config.HTTPServerConfig{
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: 5 * time.Second,
 		MaxHeaderBytes: 1 << 16, ShutdownTimeout: 5 * time.Second,
@@ -280,7 +281,7 @@ func TestIntegration_TheServerIsNotReadyWhenItsDatabaseGoesAwayAndStaysAlive(t *
 	w := newServerWorld(t)
 	pool, err := pgxpool.New(context.Background(), w.cfg.GetDSN())
 	require.NoError(t, err)
-	deps, err := wireDependencies(context.Background(), w.cfg, pool)
+	deps, err := wireDependencies(context.Background(), w.cfg, pool, nil)
 	require.NoError(t, err)
 	built, _, err := buildHandler(deps)
 	require.NoError(t, err)

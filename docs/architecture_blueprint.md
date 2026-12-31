@@ -122,7 +122,7 @@ Internally a tenant is represented by an integer, externally (inside tokens for 
 Hard-deleting a tenant removes everything that belongs to it. Database-level referential integrity is configured accordingly:
 
 - **Cascading Deletes**: `tenant_signing_keys`, `outbound_handshake_sessions` and `federated_sessions` reference their tenant (or partition) with `ON DELETE CASCADE`.
-- **The Audit Trail Is Not Deleted**: `audit_event_log.tenant_id` has no foreign key (migration 00042). Deleting a tenant neither deletes its audit trail nor is blocked by it; rows name the tenant by `tenant_uuid` and `tenant_domain`, which stay meaningful afterwards. The trail is removed only by retention (section 8.12).
+- **The Audit Trail Is Not Deleted**: `audit_event_log.tenant_id` has no foreign key (migration 00042). Deleting a tenant neither deletes its audit trail nor is blocked by it; rows name the tenant by `tenant_uuid` and `tenant_domain`, which stay meaningful afterwards. The trail is removed only by retention, a partition at a time (section 8.12.4).
 - **System Tenant Protection**: The administrative tenant is flagged `is_system` by the bootstrap service and can never be deleted, by any caller. Enforcement lives in the domain service layer, not only in the UI.
 - **Typed Confirmation**: Deleting any other tenant requires the administrator to type the tenant's domain name. The domain service verifies the confirmation, so every caller is covered. The confirmation dialog states that signing keys, sessions, applications, identity providers and users are deleted with the tenant, and that its audit trail is kept.
 - **Final Record**: The service writes a final structured log record (tenant ID, name, domain, acting administrator) before the delete executes. Publishing it as a `TenantDeletedEvent` is planned (section 8.12).
@@ -1300,11 +1300,22 @@ Beyond that, by rule of the publisher: no private keys, key material or DEKs (on
 redirect URIs with their query. **The name typed on a failed sign-on is not recorded** (it is often a password typed in
 the wrong box): the event names the account when there is one, and the sign-on handler no longer logs it.
 
-#### 8.12.4 Retention
+#### 8.12.4 Retention and the Protection of the Trail
 
-Not implemented yet. Intended: 400 days for security events and 30 to 90 days for the noisy ones, configurable, removed
-by dropping monthly partitions or by a job that sets `sprezz.audit_purge`; a legal hold per tenant; and the job itself
-publishes an `AuditRetentionPurgedEvent`.
+Retention is the dropping of whole partitions, never of rows.
+
+- **Two levels of partitions.** `audit_event_log` is partitioned by retention class (`standard`, `noisy`) and then by month on `occurred_at` (migration 00043). The class of an event is `AuditEventType.RetentionClass()`, so the list of noisy events (`Noisy()`) stays in one place. The primary key is `(event_id, retention_class, occurred_at)`; the indexes lead with `tenant_uuid`, because the trail is read per tenant.
+- **Retention per class.** `audit.retention_standard` (default 400 days) for administration, key, lockout and token events, and `audit.retention_noisy` (default 90 days) for what an attacker can repeat at will. Both must be at least 30 days (`model.MinAuditRetention`), and noisy must not be longer than standard; the server does not start otherwise.
+- **A month is dropped when all of it is past the cutoff of its class**, so an event is kept up to a month longer than configured. There is one policy for the server: no per-tenant retention and no legal hold, because a partition holds every tenant's events of a month.
+- **The maintenance run** (`AuditRetentionService.Maintain`, every `audit.maintain_interval`, default 6h, once at start) runs in one transaction under an advisory lock, so one node at a time does it and the others skip the run. It creates the partitions of this month and of `audit.partitions_ahead` (default 3) more for both classes, counts the events per tenant of each expired partition, drops it, and then publishes an `AuditRetentionPurgedEvent` in the trail of every tenant that lost events (the counts per class and the cutoffs are in `details`). What was dropped of tenants that no longer exist is published once, in the trail of the administrative tenant, with `scope=deleted_tenants`. An idle run publishes nothing. A failed run is logged and tried again at the next tick; the pre-created months give three months of room.
+- **A month without a partition refuses the event** instead of losing it silently: the caller hears of the failure, and the copy in the log exists.
+
+The trail is protected twice:
+
+- **The table refuses every change.** A trigger refuses `UPDATE`, `DELETE` and `TRUNCATE` for everybody, with no exception (the `sprezz.audit_purge` switch of migration 00042 is gone). Dropping a partition fires no row trigger, which is why retention can work.
+- **A role split** (`docs/audit_roles.sql`). The server connects as a role that can add events and read them, and has no right to update, delete or truncate them or to create or drop partitions. A second role, the owner of the tables, is `database.audit_maintenance_url` (`AUDIT_MAINTENANCE_URL`): the migrations run as it at the start of every node, and the maintenance run uses a small pool of its own on it. A compromised server therefore cannot erase the evidence of what it did. The setting is required outside the local profile (the server does not start without it); in the local profile the one connection does everything. At start, outside the local profile, the server asks the database what its role may do to the trail (`AuditProtection`) and logs a warning that names every right it should not have. After applying `docs/audit_roles.sql` and after the first migration, the owner runs `close_audit_trail('<server role>')` once; it revokes the rights on the table and on every partition that exist then, and the maintenance run does not know the server role, so run it again after a month changed (new partitions are made with the default privileges, which allow the server role to write to them by name; the server only ever names `audit_event_log`, whose rights are revoked).
+
+What this does not protect against: the owner role (keep its connection string away from the process that serves requests), a database superuser, and the loss of the database, for which the copy in the log of the process exists.
 
 #### 8.12.5 Event types
 
@@ -1314,7 +1325,7 @@ Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is
 `account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
-`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`.
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`.
 
 **Defined, to be published:**
 
@@ -1335,7 +1346,7 @@ client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationF
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,
   `ApplicationGroup{Created,Updated,Deleted}Event`, `IdentityProvider{Created,Updated,Deleted}Event`,
   `AdminUser{Created,Updated,Blocked,Deleted}Event`, `AdminPasswordResetEvent`, `AuditLogViewedEvent`,
-  `AuditLogExportedEvent`, `AuditRetentionPurgedEvent`. Admin events are to be written in the transaction of the change.
+  `AuditLogExportedEvent`. Admin events are to be written in the transaction of the change.
 
 #### 8.12.6 Requirements for the events of an identity provider
 

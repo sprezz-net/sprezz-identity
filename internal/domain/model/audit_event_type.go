@@ -96,3 +96,27 @@ func (t AuditEventType) Noisy() bool {
 	_, ok := noisyAuditEvents[t]
 	return ok
 }
+
+// AuditRetentionClass says how long an event is kept: events are stored in partitions per class, and a whole partition is
+// dropped when it has expired, so the class of an event is fixed when it is written.
+type AuditRetentionClass string
+
+const (
+	// AuditRetentionStandard is for everything that matters to an investigation: administration, keys, lockouts, tokens.
+	AuditRetentionStandard AuditRetentionClass = "standard"
+	// AuditRetentionNoisy is for what an attacker can repeat at will, which is kept for a shorter time.
+	AuditRetentionNoisy AuditRetentionClass = "noisy"
+)
+
+// AuditRetentionClasses lists every class.
+func AuditRetentionClasses() []AuditRetentionClass {
+	return []AuditRetentionClass{AuditRetentionStandard, AuditRetentionNoisy}
+}
+
+// RetentionClass is the class an event of this type is stored in.
+func (t AuditEventType) RetentionClass() AuditRetentionClass {
+	if t.Noisy() {
+		return AuditRetentionNoisy
+	}
+	return AuditRetentionStandard
+}

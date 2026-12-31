@@ -553,6 +553,7 @@ func validEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("POSTGRES_PASSWORD", "secret")
 	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
+	t.Setenv("AUDIT_MAINTENANCE_URL", "postgres://maintenance@h/d")
 }
 
 func TestGetDSN_ARawURLWinsOverTheParts(t *testing.T) {
@@ -601,7 +602,7 @@ func TestLoadConfig_TheProfileComesFromTheFlagThenTheVariableThenProduction(t *t
 
 func TestLoadConfig_TheFileOfTheProfileIsReadAndTheEnvironmentOverridesIt(t *testing.T) {
 	dir := isolated(t)
-	yaml := "log_level: debug\ndatabase:\n  password: from-file\n  host: filehost\nmaster_key: " + currentMasterKey + "\nidentity_server:\n  admin_tenant_domain: file.example.com\n"
+	yaml := "log_level: debug\ndatabase:\n  password: from-file\n  host: filehost\n  audit_maintenance_url: postgres://maintenance@filehost/d\nmaster_key: " + currentMasterKey + "\nidentity_server:\n  admin_tenant_domain: file.example.com\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "staging.yaml"), []byte(yaml), 0o600))
 	t.Setenv("POSTGRES_HOST", "envhost")
 
@@ -613,6 +614,7 @@ func TestLoadConfig_TheFileOfTheProfileIsReadAndTheEnvironmentOverridesIt(t *tes
 	assert.Equal(t, "file.example.com", cfg.IdentityServer.AdminTenantDomain)
 	assert.Equal(t, "envhost", cfg.Database.Host, "the environment wins over the file")
 	assert.Equal(t, "staging", cfg.AppEnv)
+	assert.Equal(t, "postgres://maintenance@filehost/d", cfg.Database.AuditMaintenanceURL)
 }
 
 func TestLoadConfig_TheFileOfAnotherProfileIsNotRead(t *testing.T) {
@@ -665,6 +667,22 @@ func TestLoadConfig_RefusesWhatCannotStartAServer(t *testing.T) {
 		"a server timeout of zero": {setup: func(t *testing.T, _ string) {
 			t.Setenv("HTTP_READ_TIMEOUT", "0s")
 		}, message: "read_timeout"},
+		"no role to maintain the audit trail": {setup: func(t *testing.T, _ string) {
+			t.Setenv("AUDIT_MAINTENANCE_URL", "")
+			require.NoError(t, os.Unsetenv("AUDIT_MAINTENANCE_URL"))
+		}, message: "audit_maintenance_url"},
+		"an audit retention that is too short": {setup: func(t *testing.T, _ string) {
+			t.Setenv("AUDIT_RETENTION_NOISY", "24h")
+		}, message: "audit.retention_standard"},
+		"noisy events kept longer than the others": {setup: func(t *testing.T, _ string) {
+			t.Setenv("AUDIT_RETENTION_NOISY", "20000h")
+		}, message: "must not be longer"},
+		"a maintenance that never runs": {setup: func(t *testing.T, _ string) {
+			t.Setenv("AUDIT_MAINTAIN_INTERVAL", "0s")
+		}, message: "audit.maintain_interval"},
+		"no partitions ahead": {setup: func(t *testing.T, _ string) {
+			t.Setenv("AUDIT_PARTITIONS_AHEAD", "0")
+		}, message: "audit.partitions_ahead"},
 		"a master key that is not one": {setup: func(t *testing.T, _ string) {
 			t.Setenv("SPREZZ_MASTER_KEY", "not-a-key")
 		}, message: "SPREZZ_MASTER_KEY"},
@@ -690,6 +708,7 @@ func TestLoadConfig_ARawDatabaseURLNeedsNoPassword(t *testing.T) {
 	isolated(t)
 	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
 	t.Setenv("DATABASE_URL", "postgres://u:p@h:5432/d")
+	t.Setenv("AUDIT_MAINTENANCE_URL", "postgres://m@h:5432/d")
 
 	cfg, _, err := load(t)
 
@@ -708,4 +727,29 @@ func TestLoadConfig_ARefusedMasterKeyIsNotPrintedByTheLoader(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), strings.Repeat("cd", 32))
 	assert.NotContains(t, err.Error(), currentMasterKey[4:])
+}
+
+func TestLoadConfig_TheAuditRetentionDefaultsToFourHundredAndNinetyDays(t *testing.T) {
+	isolated(t)
+	validEnvironment(t)
+
+	cfg, _, err := load(t)
+
+	require.NoError(t, err)
+	assert.Equal(t, 400*24*time.Hour, cfg.Audit.RetentionStandard)
+	assert.Equal(t, 90*24*time.Hour, cfg.Audit.RetentionNoisy)
+	assert.Equal(t, 6*time.Hour, cfg.Audit.MaintainInterval)
+	assert.Equal(t, 3, cfg.Audit.PartitionsAhead)
+}
+
+// A developer's machine has one database role, so the main connection maintains the trail there.
+func TestLoadConfig_TheLocalProfileNeedsNoMaintenanceRole(t *testing.T) {
+	isolated(t)
+	t.Setenv("POSTGRES_PASSWORD", "secret")
+	t.Setenv("SPREZZ_MASTER_KEY", currentMasterKey)
+
+	cfg, _, err := load(t, "-env=local")
+
+	require.NoError(t, err)
+	assert.Empty(t, cfg.Database.AuditMaintenanceURL)
 }

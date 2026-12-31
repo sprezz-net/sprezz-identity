@@ -211,17 +211,52 @@ func initDependencies(ctx context.Context, cfg *config.Config) (*dependencies, e
 	if err != nil {
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	deps, err := wireDependencies(ctx, cfg, db)
+	maintenance, err := openAuditMaintenancePool(ctx, cfg)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
-	deps.closeDatabase = db.Close
+	deps, err := wireDependencies(ctx, cfg, db, maintenance)
+	if err != nil {
+		closeBoth(db, maintenance)
+		return nil, err
+	}
+	deps.closeDatabase = func() { closeBoth(db, maintenance) }
 	return deps, nil
 }
 
+// closeBoth gives back the connections of the server and, when it has one, those of the maintenance role.
+func closeBoth(db, maintenance *pgxpool.Pool) {
+	db.Close()
+	if maintenance != nil && maintenance != db {
+		maintenance.Close()
+	}
+}
+
+// openAuditMaintenancePool connects as the database role that owns the audit trail: it creates and drops the partitions,
+// and runs the migrations, which the role of the server may not (docs/architecture_blueprint.md section 8.12). Without a
+// URL it is nil, which only the local profile allows: there the one connection does everything.
+func openAuditMaintenancePool(ctx context.Context, cfg *config.Config) (*pgxpool.Pool, error) {
+	if cfg.Database.AuditMaintenanceURL == "" {
+		return nil, nil
+	}
+	maintenanceConfig, err := pgxpool.ParseConfig(cfg.Database.AuditMaintenanceURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse the audit maintenance configuration: %w", err)
+	}
+	// It does little: a few statements every few hours, and the migrations at start.
+	maintenanceConfig.MaxConns = 2
+	maintenanceConfig.MinConns = 0
+	maintenanceConfig.MaxConnLifetime = 5 * time.Minute
+	pool, err := pgxpool.NewWithConfig(ctx, maintenanceConfig)
+	if err != nil {
+		return nil, fmt.Errorf("connect to postgres as the audit maintenance role: %w", err)
+	}
+	return pool, nil
+}
+
 // wireDependencies is initDependencies on a pool that is open: it migrates, bootstraps and builds what the server runs on.
-func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool) (*dependencies, error) {
+func wireDependencies(ctx context.Context, cfg *config.Config, db, maintenance *pgxpool.Pool) (*dependencies, error) {
 	sysClock := clock.NewSystemClock()
 	if err := db.Ping(ctx); err != nil {
 		return nil, fmt.Errorf("ping postgres: %w", err)
@@ -229,7 +264,14 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool)
 
 	// 4. Run database migrations to ensure table schemas match perfectly
 	log.Println("Executing database schema migration hooks...")
-	if err := postgres.RunDatabaseMigrations(ctx, db); err != nil {
+	migrator := db
+	if maintenance != nil {
+		migrator = maintenance // the owner of the tables: the role of the server cannot create or alter them
+		if err := maintenance.Ping(ctx); err != nil {
+			return nil, fmt.Errorf("ping postgres as the audit maintenance role: %w", err)
+		}
+	}
+	if err := postgres.RunDatabaseMigrations(ctx, migrator); err != nil {
 		return nil, fmt.Errorf("database schema migration: %w", err)
 	}
 	log.Println("Database schemas are synchronized and verified.")
@@ -282,6 +324,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db *pgxpool.Pool)
 
 	// 7. Start the continuous asynchronous background loop worker instances
 	startTokenPruningWorker(ctx, storage, cfg.IdentityServer.TokenPruningInterval)
+	startAuditRetention(ctx, cfg, storage, maintenance, db, audit, sysClock)
 	startKeyMaintenanceWorker(ctx, cryptoSigner, port.KeyPolicy{
 		RotationInterval: cfg.IdentityServer.KeyRotationInterval,
 		LeadTime:         cfg.IdentityServer.KeyLeadTime,
@@ -435,4 +478,61 @@ func logProxyTrust(appEnv string, proxies int) {
 	if proxies == 0 && appEnv != "local" {
 		log.Println("No reverse proxy is trusted: the address of the connection is used for the limits, and X-Forwarded-For and X-Forwarded-Proto are ignored. Behind a reverse proxy that address is the proxy's: set http_server.trusted_proxies.")
 	}
+}
+
+// auditMaintenanceRunner is what the worker of the audit trail needs of the service.
+type auditMaintenanceRunner interface {
+	Maintain(ctx context.Context) (port.AuditMaintenanceResult, error)
+}
+
+// startAuditRetention warns when the role of the server could change the audit trail, and keeps the partitions of the trail:
+// once right away and then on every tick. The maintenance pool is the owner role; in the local profile (no URL) the main
+// pool is used.
+func startAuditRetention(ctx context.Context, cfg *config.Config, storage port.Storage, maintenance, db *pgxpool.Pool, audit port.Event, clk port.Clock) {
+	if protection, ok := storage.(port.AuditProtection); ok && cfg.AppEnv != config.LocalProfile {
+		service.WarnIfExposed(ctx, protection)
+	}
+	pool := maintenance
+	if pool == nil {
+		pool = db
+	}
+	retention := service.NewAuditRetentionService(postgres.NewAuditMaintenance(pool), storage, audit, clk, service.AuditRetentionPolicy{
+		Standard:    cfg.Audit.RetentionStandard,
+		Noisy:       cfg.Audit.RetentionNoisy,
+		MonthsAhead: cfg.Audit.PartitionsAhead,
+	}, cfg.IdentityServer.AdminTenantDomain)
+	runAuditMaintenance(ctx, retention, cfg.Audit.MaintainInterval)
+}
+
+// runAuditMaintenance runs the maintenance once at start, so that the partitions exist before the first event, and then on
+// every tick until ctx is done. A run that fails is logged and tried again at the next tick.
+func runAuditMaintenance(ctx context.Context, runner auditMaintenanceRunner, interval time.Duration) {
+	maintain := func() {
+		result, err := runner.Maintain(ctx)
+		switch {
+		case err != nil:
+			log.Printf("Error during background audit trail maintenance: %v", err)
+		case result.PartitionsDropped > 0:
+			log.Printf("Audit trail: dropped %d expired partition(s).", result.PartitionsDropped)
+		}
+	}
+	maintain()
+
+	if interval <= 0 {
+		return // the configuration refuses this; a ticker would panic on it
+	}
+	ticker := time.NewTicker(interval)
+	go func() {
+		defer ticker.Stop()
+		log.Printf("Starting background audit trail maintenance worker (every %v)...", interval)
+		for {
+			select {
+			case <-ticker.C:
+				maintain()
+			case <-ctx.Done():
+				log.Println("Audit trail maintenance worker stopped.")
+				return
+			}
+		}
+	}()
 }

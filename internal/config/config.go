@@ -20,6 +20,10 @@ type DatabaseConfig struct {
 	DBName           string        `yaml:"dbname" env:"POSTGRES_DB" env-default:"sprezz"`
 	SSLMode          string        `yaml:"sslmode" env:"POSTGRES_SSLMODE" env-default:"disable"`
 	StatementTimeout time.Duration `yaml:"statement_timeout" env:"POSTGRES_STATEMENT_TIMEOUT" env-default:"5s"`
+	// AuditMaintenanceURL is the connection string of the database role that owns the audit trail and creates and drops its
+	// partitions. The role of the server cannot change the trail, so that a compromised server cannot erase its traces.
+	// Required outside the local profile; in the local profile the main connection is used.
+	AuditMaintenanceURL string `yaml:"audit_maintenance_url" env:"AUDIT_MAINTENANCE_URL"`
 }
 
 type IdentityServerConfig struct {
@@ -44,6 +48,20 @@ type IdentityServerConfig struct {
 	AdminSessionIdleTimeout      time.Duration `yaml:"admin_session_idle_timeout" env:"ADMIN_SESSION_IDLE_TIMEOUT" env-default:"1h"`
 
 	RateLimit RateLimitConfig `yaml:"rate_limit"`
+}
+
+// AuditConfig says how long the audit trail is kept (docs/architecture_blueprint.md section 8.12). Events are stored in
+// monthly partitions and a partition is dropped when all of it is older than the retention of its class, so an event is
+// kept up to a month longer than written here.
+type AuditConfig struct {
+	// RetentionStandard is how long administration, key, lockout and token events are kept.
+	RetentionStandard time.Duration `yaml:"retention_standard" env:"AUDIT_RETENTION_STANDARD" env-default:"9600h"` // 400 days
+	// RetentionNoisy is how long the events an attacker can repeat at will (refused requests, failed sign-ons) are kept.
+	RetentionNoisy time.Duration `yaml:"retention_noisy" env:"AUDIT_RETENTION_NOISY" env-default:"2160h"` // 90 days
+	// MaintainInterval is how often every node looks for partitions to create and to drop.
+	MaintainInterval time.Duration `yaml:"maintain_interval" env:"AUDIT_MAINTAIN_INTERVAL" env-default:"6h"`
+	// PartitionsAhead is how many months ahead the partitions are made, so that a few missed runs do not stop the trail.
+	PartitionsAhead int `yaml:"partitions_ahead" env:"AUDIT_PARTITIONS_AHEAD" env-default:"3"`
 }
 
 // RateLimitConfig sets the limits on what an attacker can try again and again. Rules read "requests per window"; leave
@@ -83,6 +101,7 @@ type Config struct {
 	HTTPServer     HTTPServerConfig     `yaml:"http_server"`
 	Database       DatabaseConfig       `yaml:"database"`
 	IdentityServer IdentityServerConfig `yaml:"identity_server"`
+	Audit          AuditConfig          `yaml:"audit"`
 	DatabaseURL    string               `env:"DATABASE_URL"`
 	MasterKey      string               `yaml:"master_key" env:"SPREZZ_MASTER_KEY"`
 	// MasterKeyPrevious is the master key that SPREZZ_MASTER_KEY replaces. It is set only while the data encryption keys
@@ -179,6 +198,9 @@ func loadConfig(fs *flag.FlagSet, args []string) (*Config, error) {
 	if err := cfg.HTTPServer.validate(); err != nil {
 		return nil, err
 	}
+	if err := cfg.validateAudit(); err != nil {
+		return nil, err
+	}
 
 	if err := cfg.validateMasterKeys(); err != nil {
 		return nil, err
@@ -222,6 +244,31 @@ func (c IdentityServerConfig) validateKeyLeadTime() error {
 	}
 	if c.KeyRotationInterval <= c.KeyLeadTime {
 		return fmt.Errorf("invalid configuration: key_rotation_interval (%s) must be longer than key_lead_time (%s)", c.KeyRotationInterval, c.KeyLeadTime)
+	}
+	return nil
+}
+
+// LocalProfile is the profile of a developer's machine, where the relaxed rules apply.
+const LocalProfile = "local"
+
+// validateAudit refuses a retention that keeps evidence too briefly, and a server that has no role to maintain the audit
+// trail with (outside the local profile): without it no partition is made, and the trail stops when the last one ends.
+func (c *Config) validateAudit() error {
+	a := c.Audit
+	if a.RetentionStandard < model.MinAuditRetention || a.RetentionNoisy < model.MinAuditRetention {
+		return fmt.Errorf("invalid configuration: audit.retention_standard (%s) and audit.retention_noisy (%s) must be at least %s", a.RetentionStandard, a.RetentionNoisy, model.MinAuditRetention)
+	}
+	if a.RetentionNoisy > a.RetentionStandard {
+		return fmt.Errorf("invalid configuration: audit.retention_noisy (%s) must not be longer than audit.retention_standard (%s)", a.RetentionNoisy, a.RetentionStandard)
+	}
+	if a.MaintainInterval <= 0 || a.MaintainInterval > 24*time.Hour {
+		return fmt.Errorf("invalid configuration: audit.maintain_interval (%s) must be positive and at most 24h", a.MaintainInterval)
+	}
+	if a.PartitionsAhead < 1 {
+		return fmt.Errorf("invalid configuration: audit.partitions_ahead (%d) must be at least 1", a.PartitionsAhead)
+	}
+	if c.AppEnv != LocalProfile && c.Database.AuditMaintenanceURL == "" {
+		return fmt.Errorf("invalid configuration: database.audit_maintenance_url (AUDIT_MAINTENANCE_URL) must be set outside the local profile: it is the database role that creates and drops the partitions of the audit trail (docs/architecture_blueprint.md section 8.12)")
 	}
 	return nil
 }

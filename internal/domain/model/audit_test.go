@@ -80,3 +80,30 @@ func TestAttributeChange_ATokenInAValueIsRedacted(t *testing.T) {
 	got := AttributeChange{Attribute: "note", New: "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln"}.Sanitized()
 	assert.Equal(t, "[redacted]", got.New)
 }
+
+func TestAuditEventTypes_TheRetentionClassFollowsTheNoisyEvents(t *testing.T) {
+	for _, kind := range AllAuditEventTypes() {
+		expected := AuditRetentionStandard
+		if kind.Noisy() {
+			expected = AuditRetentionNoisy
+		}
+		assert.Equal(t, expected, kind.RetentionClass(), kind)
+	}
+	assert.Equal(t, []AuditRetentionClass{AuditRetentionStandard, AuditRetentionNoisy}, AuditRetentionClasses())
+}
+
+// The migration that creates the partitions and copies old rows names the noisy events itself, in SQL. Nothing but this
+// test would notice the lists drifting apart, and an event in the wrong class is kept for the wrong time.
+func TestAuditEventTypes_TheNoisyClassIsTheOneTheDatabaseKnows(t *testing.T) {
+	noisy := 0
+	for _, kind := range AllAuditEventTypes() {
+		if kind.Noisy() {
+			noisy++
+		}
+	}
+	assert.Equal(t, 8, noisy, "a new noisy event type is kept for the noisy time from its first row: check the migrations that list them")
+}
+
+func TestMinAuditRetentionIsAMonth(t *testing.T) {
+	assert.Equal(t, 30*24, int(MinAuditRetention.Hours()))
+}

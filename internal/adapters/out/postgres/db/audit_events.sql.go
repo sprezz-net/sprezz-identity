@@ -13,41 +13,42 @@ import (
 
 const insertAuditEvent = `-- name: InsertAuditEvent :exec
 INSERT INTO audit_event_log (
-    event_id, tenant_id, tenant_uuid, tenant_domain, schema_version, event_type, outcome, severity,
+    event_id, tenant_id, tenant_uuid, tenant_domain, schema_version, event_type, retention_class, outcome, severity,
     actor_kind, subject, target_kind, target_id, client_id, ip, user_agent, request_id,
     aal, ial, acr, reason, payload, occurred_at
 ) VALUES (
     $1::uuid,
     (SELECT t.id FROM tenants t WHERE t.tenant_uuid = $2::uuid),
-    $2::uuid, $3::text, $4::smallint, $5::text, $6::text, $7::text,
-    $8::text, $9::text, $10::text, $11::text, $12::text, $13::text,
-    $14::text, $15::text, $16::smallint, $17::smallint, $18::text, $19::text,
-    $20::jsonb, $21::timestamptz
+    $2::uuid, $3::text, $4::smallint, $5::text, $6::text, $7::text, $8::text,
+    $9::text, $10::text, $11::text, $12::text, $13::text, $14::text,
+    $15::text, $16::text, $17::smallint, $18::smallint, $19::text, $20::text,
+    $21::jsonb, $22::timestamptz
 )
 `
 
 type InsertAuditEventParams struct {
-	EventID       pgtype.UUID        `json:"event_id"`
-	TenantUuid    pgtype.UUID        `json:"tenant_uuid"`
-	TenantDomain  string             `json:"tenant_domain"`
-	SchemaVersion int16              `json:"schema_version"`
-	EventType     string             `json:"event_type"`
-	Outcome       string             `json:"outcome"`
-	Severity      string             `json:"severity"`
-	ActorKind     string             `json:"actor_kind"`
-	Subject       string             `json:"subject"`
-	TargetKind    string             `json:"target_kind"`
-	TargetID      string             `json:"target_id"`
-	ClientID      string             `json:"client_id"`
-	Ip            string             `json:"ip"`
-	UserAgent     string             `json:"user_agent"`
-	RequestID     string             `json:"request_id"`
-	Aal           int16              `json:"aal"`
-	Ial           int16              `json:"ial"`
-	Acr           string             `json:"acr"`
-	Reason        string             `json:"reason"`
-	Payload       []byte             `json:"payload"`
-	OccurredAt    pgtype.Timestamptz `json:"occurred_at"`
+	EventID        pgtype.UUID        `json:"event_id"`
+	TenantUuid     pgtype.UUID        `json:"tenant_uuid"`
+	TenantDomain   string             `json:"tenant_domain"`
+	SchemaVersion  int16              `json:"schema_version"`
+	EventType      string             `json:"event_type"`
+	RetentionClass string             `json:"retention_class"`
+	Outcome        string             `json:"outcome"`
+	Severity       string             `json:"severity"`
+	ActorKind      string             `json:"actor_kind"`
+	Subject        string             `json:"subject"`
+	TargetKind     string             `json:"target_kind"`
+	TargetID       string             `json:"target_id"`
+	ClientID       string             `json:"client_id"`
+	Ip             string             `json:"ip"`
+	UserAgent      string             `json:"user_agent"`
+	RequestID      string             `json:"request_id"`
+	Aal            int16              `json:"aal"`
+	Ial            int16              `json:"ial"`
+	Acr            string             `json:"acr"`
+	Reason         string             `json:"reason"`
+	Payload        []byte             `json:"payload"`
+	OccurredAt     pgtype.Timestamptz `json:"occurred_at"`
 }
 
 // InsertAuditEvent appends one event to the audit trail. The tenant is named by its UUID, which stays valid when the
@@ -59,6 +60,7 @@ func (q *Queries) InsertAuditEvent(ctx context.Context, arg InsertAuditEventPara
 		arg.TenantDomain,
 		arg.SchemaVersion,
 		arg.EventType,
+		arg.RetentionClass,
 		arg.Outcome,
 		arg.Severity,
 		arg.ActorKind,
