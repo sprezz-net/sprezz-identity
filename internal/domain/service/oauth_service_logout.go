@@ -128,6 +128,32 @@ func (s *OAuthService) resolvePostLogoutURI(ctx context.Context, tenant *model.T
 	return cmd.PostLogoutRedirectURI
 }
 
+// endLoggedOutSession ends the server-side session of a sign-off, which is what makes the sign-out real: the cookie is
+// worthless afterwards. The sign-off is published either way. One that could not end the session is a failure with a
+// warning, because the person believes they are signed out.
+//
+// The client is named only when a verified id_token_hint says which it is: the client_id parameter is whatever the request
+// chose to send, and a sign-off is not recorded against a client on the word of the caller.
+func (s *OAuthService) endLoggedOutSession(ctx context.Context, tenant *model.Tenant, cmd port.LogoutRequestCommand, target logoutTarget) {
+	sessionUUID, parseErr := uuid.Parse(target.sessionID)
+	ended := parseErr == nil
+	if ended {
+		if err := s.ssoUseCase.RevokeSession(ctx, cmd.TenantID, sessionUUID); err != nil {
+			ended = false
+			slog.Error("ProcessLogoutRequest: failed to revoke SSO session", "session_id", target.sessionID, "err", err)
+		}
+	}
+	clientID := ""
+	if len(target.audiences) > 0 {
+		clientID = logoutClientID(cmd.ClientID, target.audiences)
+	}
+	port.PublishAudit(ctx, s.event, signOff{
+		tenant: tenant, tenantID: cmd.TenantID, subject: target.subjectID, sessionID: target.sessionID, clientID: clientID,
+		via: signOffViaEndSession, ended: ended,
+		details: map[string]string{"confirmed": confirmedDetail(cmd.Confirmed), "hint_owns_session": confirmedDetail(target.hintOwnsSession)},
+	}.event())
+}
+
 // ProcessLogoutRequest completely orchestrates specification-driven OIDC Single Sign-Out workflows,
 // invalidating native persistence sessions, querying active client session footprints,
 // and triggering non-blocking asynchronous backchannel logout propagations strictly to active apps.
@@ -150,12 +176,7 @@ func (s *OAuthService) ProcessLogoutRequest(ctx context.Context, cmd port.Logout
 
 	// 2. Perform targeted session teardown and trigger out-of-band fan-outs if the session is known
 	if subjectID != "" && targetSessionID != "" {
-		// Ending the server-side session is what makes the sign-out real: the cookie is worthless afterwards.
-		if sessionUUID, parseErr := uuid.Parse(targetSessionID); parseErr == nil {
-			if err := s.ssoUseCase.RevokeSession(ctx, cmd.TenantID, sessionUUID); err != nil {
-				slog.Error("ProcessLogoutRequest: failed to revoke SSO session", "session_id", targetSessionID, "err", err)
-			}
-		}
+		s.endLoggedOutSession(ctx, tenant, cmd, target)
 
 		// Targetted client sessions lookup: Fetch only client applications used during this specific lifecycle
 		applications, err := s.storage.GetApplicationsLogoutContextBySession(ctx, cmd.TenantID, targetSessionID)

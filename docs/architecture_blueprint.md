@@ -733,12 +733,13 @@ sequenceDiagram
 
     Admin->>Console: GET /admin/logout
     Console->>Console: Find the session behind spz_session_sprezz_admin
-    Console->>Core: InitiateAdminLogout(session)
+    Console->>Core: EndAdminSession(session)
     Note over Core: Read the stored upstream session (the ID token the provider issued)
     Core->>Core: Build the end_session_endpoint URL with id_token_hint and post_logout_redirect_uri
     Core->>Core: Delete the stored upstream session (on every path)
+    Core->>Core: End the console session, publish SignOffEvent
     Core-->>Console: Provider logout URL (or empty)
-    Console->>Console: Revoke the console session, expire the cookie (Max-Age -1)
+    Console->>Console: Expire the cookie (Max-Age -1)
     Console-->>Admin: 302 to the provider's end_session_endpoint
     Admin->>Provider: GET /oauth/logout?id_token_hint=...&post_logout_redirect_uri=.../admin
     Note over Provider: Verify the hint, end its session, notify the clients that took part (7.1, 7.2)
@@ -749,7 +750,7 @@ sequenceDiagram
 
 - **`/admin/logout` is outside the session guard on purpose.** The provider calls it from a hidden frame when its own session ends (front-channel logout, 7.1), and that request carries no administrator session worth checking. It only ends the session of the caller's own cookie. Its content security policy leaves out `frame-ancestors` for the same reason (admin blueprint 5.2).
 - **Two callers, two answers.** A request that is a frame (`state` is set, or `Sec-Fetch-Dest: iframe`) is answered `200 OK` and never redirected: a redirect would loop through the provider's own logout page. A person who clicks "Sign out" is sent to the provider's end-session endpoint, and when there is nothing to end there (single logout is off, no endpoint, no stored token) to `/admin`, which starts a new sign-in.
-- **`InitiateAdminLogout` (`port.AdminLogonUseCase`)** reads the upstream session stored for this console session (`federated_sessions`), loads the provider, and builds the URL from the provider's `end_session_endpoint` with the ID token the provider issued as `id_token_hint` and the console as `post_logout_redirect_uri`. It returns an empty URL when there is nothing to end. The stored upstream tokens are deleted on every path after they have been read, whether or not the URL could be built: the local session is revoked in the same request, so no retry could use them, and an ID token must not outlive its purpose. A failure never blocks the sign-out: the console session still ends and the reason goes to the log. It has no tenant gate, since signing out only reduces access.
+- **`EndAdminSession` (`port.AdminLogonUseCase`)** is the whole sign-out of the console, in the domain: the handler finds the session behind the cookie, calls it once, and clears the cookie. It first builds the provider step (below), then ends the console session, and publishes the sign-off (`SignOffEvent`, `via` = `console`, or `front_channel` when the provider itself called from its frame; a frame skips the provider step, so it can never loop). The person is sent on whatever happened: the URL is returned together with an error that the handler logs. The provider step reads the upstream session stored for this console session (`federated_sessions`), loads the provider, and builds the URL from the provider's `end_session_endpoint` with the ID token the provider issued as `id_token_hint` and the console as `post_logout_redirect_uri`. It returns an empty URL when there is nothing to end. The stored upstream tokens are forgotten on every path from there on.
 - **Provider settings.** `slo_enabled` switches the provider hop on and `end_session_endpoint` names where it goes. Both are set on the `admin-sso` provider when a tenant is created, and migration 00034 set them on the providers that existed (the endpoint is the `/oauth/logout` of the host the discovery document comes from). The endpoint must be an absolute `https` URL; plain `http` is accepted only in the `local` profile, because the browser carries the ID token to that address.
 - **The hint is checked like any other (7.1), with one allowance.** `Crypto.VerifyLogoutHint` accepts an expired ID token, because a user signs out hours after the token was issued: it waives `exp`, `nbf` and `iat` and nothing else. The signature, the algorithm and the key are verified as for any token, and the `typ` header must be `JWT`, so the access tokens (`at+jwt`) and logout tokens (`logout+jwt`) this server signs with the same keys are refused.
 - **Discovery.** Every OIDC tenant publishes `end_session_endpoint` (`/oauth/logout`) and says it supports front-channel logout with the `sid` parameter (5.1).
@@ -1341,7 +1342,7 @@ What this does not protect against: the owner role (keep its connection string a
 
 Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is never renamed or reused.
 
-**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
+**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `SignOffEvent`, `SessionRevokedEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
 `account_locked`, `account_blocked`, `account_not_activated`, `session_not_created`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
@@ -1380,6 +1381,21 @@ reported to the user as failed. `PromoteSessionCommand.Method` says how the user
 `SignOnEvent`, and the method is in the detail of both. A sign-in whose session could not be made is a `SignOnFailedEvent`
 with the reason `session_not_created`, naming the account, because the user was told it failed. The session ID is in the
 detail and ties the event to the tokens and the sign-off that follow; the secret of the cookie never is.
+
+**Sign-off and revoked sessions.** `SignOffEvent` is published when a person ends their session, by the end-session endpoint
+(`ProcessLogoutRequest`, `via` = `end_session`) and by the console (`AdminLogonService.EndAdminSession`, `via` = `console` or
+`front_channel`). It names the person, the tenant and the session ID, which ties it to the sign-on and the tokens of the same
+session. The client is named only when a verified `id_token_hint` says which it is: a `client_id` that the request sent is not
+recorded as the client that signed the person off. A sign-off that could not end the session is a failure with a warning and
+the reason `session_not_ended`: the person believes they are signed out. The answer to the browser does not change. A request
+that still has to be answered by the person ended nothing and is no sign-off, and neither is a logout without a session.
+Never the hint, the state or the cookie. `SessionRevokedEvent` is a session that the **server** ended, with a warning, the
+system as actor and the reason: today `token_reuse` (a refresh token of its family was used twice, published next to
+`RefreshTokenReuseDetectedEvent` and only when the session was really ended). `SessionExpiredEvent` is not published: a session
+ends by time in the query that looks it up and there is no process that notices it, and an expiry is nothing anyone acts on
+(a counter, like the one the introspection and userinfo successes might become, would fit it better). The revocation of every
+session of a user comes with the administration events, because it is done by an administrator and belongs in the same
+transaction as the change that causes it.
 
 **Federated sign-in and sign-up.** `FederatedSignOnFailedEvent` is published by the callback
 (`FederationService.ExecuteFederatedCallback`) for a sign-in that ended before any session: the success is the
@@ -1474,7 +1490,7 @@ the action without its event, and the log line is then the only record.
 
 **Defined, to be published:**
 
-- Sessions and profile: `SignOffEvent`, `SessionExpiredEvent`, `SessionRevokedEvent`, `StepUpAuthenticationEvent`,
+- Sessions and profile: `SessionExpiredEvent` (not emitted, see above), `StepUpAuthenticationEvent`,
   `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.

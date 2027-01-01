@@ -28,6 +28,7 @@ type AdminLogonService struct {
 	clock            port.Clock
 	appEnv           string
 	adminDomain      string
+	event            port.Event
 }
 
 // NewAdminLogonService binds domain port contracts cleanly into a unified use-case worker.
@@ -131,13 +132,60 @@ func (s *AdminLogonService) resolveAdminSSOProvider(ctx context.Context, tenantI
 	return provider, nil
 }
 
-// InitiateAdminLogout builds the URL that ends the session at the identity provider the console signed in through.
+// WithEvent gives the service the place where console sign-offs are published. Without one nothing is.
+func (s *AdminLogonService) WithEvent(e port.Event) *AdminLogonService {
+	s.event = e
+	return s
+}
+
+// EndAdminSession signs the console user out: the session at the identity provider is asked for first (its URL is built
+// from the tokens stored under the console session, which are forgotten from there on), then the console session is ended,
+// and the sign-off is published. Signing out only reduces access, so an inactive tenant can still do it: no tenant gate here.
+//
+// The provider's own front-channel call is a frame and is never sent on, or it would loop through the provider's logout.
+// A failure of either step is returned together with the URL, because the person is sent on whatever happened: the caller
+// logs the error. A console session that could not be ended is published as a failed sign-off.
+func (s *AdminLogonService) EndAdminSession(ctx context.Context, cmd port.AdminLogoutCommand) (string, error) {
+	var target string
+	var providerErr error
+	if !cmd.FrontChannel {
+		target, providerErr = s.providerLogoutURL(ctx, cmd)
+	}
+	endErr := s.storage.DeleteSSOSession(ctx, cmd.TenantID, cmd.SessionID)
+	s.auditConsoleSignOff(ctx, cmd, endErr == nil)
+	if endErr != nil {
+		endErr = fmt.Errorf("admin_logon: failed to end the console session: %w", endErr)
+	}
+	return target, errors.Join(providerErr, endErr)
+}
+
+// auditConsoleSignOff publishes a console sign-off. The tenant is looked up for its domain only: an inactive or missing one
+// still gets its event, by id.
+func (s *AdminLogonService) auditConsoleSignOff(ctx context.Context, cmd port.AdminLogoutCommand, ended bool) {
+	if s.event == nil {
+		return
+	}
+	via := signOffViaConsole
+	if cmd.FrontChannel {
+		via = signOffViaFrontChannel
+	}
+	tenant, err := s.storage.ResolveTenantByUUID(ctx, cmd.TenantID)
+	if err != nil {
+		tenant = nil
+	}
+	port.PublishAudit(ctx, s.event, signOff{
+		tenant: tenant, tenantID: cmd.TenantID, subject: cmd.UserProfileID.String(), sessionID: cmd.SessionID.String(),
+		via: via, ended: ended,
+	}.event())
+}
+
+// providerLogoutURL builds the URL that ends the session at the identity provider the console signed in through.
 //
 // The console's own sign-out only ends its own session. The provider keeps the session it created when the user
 // signed in there, and it signs the browser straight back in the next time the console starts a sign-in (silent SSO),
 // so without this the user stays signed in after clicking sign out. The provider's end_session_endpoint ends its
 // session (and, through its front-channel logout, those of the applications that share it) and sends the browser back.
-func (s *AdminLogonService) InitiateAdminLogout(ctx context.Context, cmd port.AdminLogoutCommand) (string, error) {
+func (s *AdminLogonService) providerLogoutURL(ctx context.Context, cmd port.AdminLogoutCommand) (string, error) {
 	// Signing out only reduces access, so an inactive tenant can still do it: no tenant gate here.
 	federated, err := s.storage.GetFederatedSessionByLocalSessionID(ctx, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String())
 	if errors.Is(err, port.ErrSessionNotFound) {

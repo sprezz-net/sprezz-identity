@@ -131,12 +131,13 @@ func TestAudit_APostLogoutRedirectOfAnotherClientIsPublishedAsTheSameEventWithIt
 	assert.Equal(t, partnerURI, e.Details["redirect_uri"])
 }
 
-func TestAudit_AnAcceptedPostLogoutRedirectPublishesNothing(t *testing.T) {
+func TestAudit_AnAcceptedPostLogoutRedirectIsNotARejectedRedirect(t *testing.T) {
 	f := newPartnerFixture(t)
 	sink := &recordingEvent{}
 	f.svc.event = sink
 
 	f.logoutAs(t, "shop", port.LogoutRequestCommand{PostLogoutRedirectURI: shopURI})
 
-	assert.Empty(t, sink.types())
+	assert.Empty(t, sink.ofTypeIn(model.RedirectURIRejectedEvent))
+	assert.Equal(t, []model.AuditEventType{model.SignOffEvent}, sink.types(), "the sign-off itself is published")
 }

@@ -388,7 +388,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 		sysClock,
 		cfg.AppEnv,
 		cfg.IdentityServer.AdminTenantDomain,
-	)
+	).WithEvent(audit)
 
 	return &dependencies{
 		cfg:                     cfg,

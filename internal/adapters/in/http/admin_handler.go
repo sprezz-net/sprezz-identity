@@ -103,13 +103,11 @@ func (h *AdminHandler) HandleAdminLogoutRequest(w http.ResponseWriter, r *http.R
 
 	session, cookieName, isSecure := h.adminSessionToEnd(r)
 
-	// The provider's logout URL is built first: it needs the upstream tokens stored under this session.
+	// The domain ends the session at the identity provider and then the console session, and publishes the sign-off. It asks
+	// the provider first, because that URL is built from the tokens stored under this session.
 	providerLogout := ""
-	if session != nil && !framed {
-		providerLogout = h.providerLogoutURL(r, session)
-	}
 	if session != nil {
-		h.revokeSession(r, session)
+		providerLogout = h.endAdminSession(r, session, framed)
 	}
 
 	http.SetCookie(w, &http.Cookie{
@@ -137,22 +135,24 @@ func (h *AdminHandler) HandleAdminLogoutRequest(w http.ResponseWriter, r *http.R
 	http.Redirect(w, r, port.RouteAdmin, http.StatusFound)
 }
 
-// providerLogoutURL asks the domain where to send the browser to end the session at the identity provider. A failure
-// never blocks the sign-out: the console session still ends, and the operator sees the reason in the log.
-func (h *AdminHandler) providerLogoutURL(r *http.Request, session *model.SSOSession) string {
+// endAdminSession asks the domain to sign the console user out, and returns where to send the browser next: the end-session
+// URL of the identity provider, or an empty string. A failure never blocks the sign-out: the person is sent on, and the
+// operator sees the reason in the log.
+func (h *AdminHandler) endAdminSession(r *http.Request, session *model.SSOSession, framed bool) string {
 	tenant, ok := TenantFromContext(r.Context())
 	if !ok {
 		return ""
 	}
-	url, err := h.adminLogonUseCase.InitiateAdminLogout(r.Context(), port.AdminLogoutCommand{
+	url, err := h.adminLogonUseCase.EndAdminSession(r.Context(), port.AdminLogoutCommand{
 		TenantID:      tenant.ID,
 		PartitionID:   session.PartitionID,
 		SessionID:     session.ID,
+		UserProfileID: session.UserProfileID,
 		PostLogoutURI: tenant.GetBaseURI() + port.RouteAdmin,
+		FrontChannel:  framed,
 	})
 	if err != nil {
-		slog.Error("admin logout: the session at the identity provider could not be ended", "tenant_id", tenant.ID, "session_id", session.ID, "err", err)
-		return ""
+		slog.Error("admin logout: the session could not be ended completely", "tenant_id", tenant.ID, "session_id", session.ID, "err", err)
 	}
 	return url
 }
@@ -262,11 +262,4 @@ func (h *AdminHandler) adminSessionToEnd(r *http.Request) (*model.SSOSession, st
 	cookieName, isSecure = spec.CookieName, spec.Secure
 
 	return sessionFromCookie(r, h.ssoUseCase, tenant.ID, cookieName), cookieName, isSecure
-}
-
-// revokeSession ends the server-side session, so the cookie is worthless afterwards.
-func (h *AdminHandler) revokeSession(r *http.Request, session *model.SSOSession) {
-	if err := h.ssoUseCase.RevokeSession(r.Context(), session.TenantID, session.ID); err != nil {
-		slog.Error("admin logout: failed to revoke the session", "session_id", session.ID, "err", err)
-	}
 }

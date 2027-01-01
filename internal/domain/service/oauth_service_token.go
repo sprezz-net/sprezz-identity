@@ -441,6 +441,7 @@ func (s *OAuthService) revokeCompromisedFamily(ctx context.Context, tenant *mode
 			slog.Error("RotateRefreshToken: failed to end the session of a compromised token family", "session_id", tokenRecord.SessionID, "err", err)
 		} else {
 			sessionEnded = true
+			port.PublishAudit(ctx, s.event, sessionRevokedEvent(tenant, tokenRecord.TenantID, tokenRecord.Subject, tokenRecord.SessionID, auditReasonTokenReuse))
 		}
 	}
 	s.auditRefreshTokenReuse(ctx, tenant, tokenRecord, how, revoked, sessionEnded)

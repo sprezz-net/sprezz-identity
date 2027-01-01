@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"strconv"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
+
+	"github.com/google/uuid"
 )
 
 // auditReasonSessionNotCreated is the reason of a sign-in that the credentials allowed and that still did not end in a
@@ -74,3 +77,73 @@ func (s *SSOSessionService) auditSignOnNotCompleted(ctx context.Context, cmd por
 		},
 	})
 }
+
+// Reasons and ways of a session ending. They are codes, and none of them holds anything a request sent.
+const (
+	// auditReasonSessionNotEnded is a sign-off that did not end the session: the person believes they are signed out, and the
+	// session is still there. It is a fault of the storage, so it is a failure and not a refusal.
+	auditReasonSessionNotEnded = "session_not_ended"
+	// auditReasonTokenReuse is a session ended because a refresh token of its family was used twice.
+	auditReasonTokenReuse = "token_reuse"
+
+	// How a sign-off reached the server: the end-session endpoint (RP-initiated logout), the sign-out of the console, or the
+	// identity provider telling the console that its own session ended (front-channel logout).
+	signOffViaEndSession   = "end_session"
+	signOffViaConsole      = "console"
+	signOffViaFrontChannel = "front_channel"
+)
+
+// signOff is a session that a person ended, or tried to.
+type signOff struct {
+	tenant    *model.Tenant // may be nil: the event then names the tenant by its id only
+	tenantID  uuid.UUID
+	subject   string // the user profile id
+	sessionID string
+	clientID  string // the client the request was made for, when it is known from a verified hint
+	via       string
+	ended     bool
+	details   map[string]string
+}
+
+// event is the SignOffEvent. A sign-off that could not end the session is a failure with a warning: the session is still
+// alive, and the person was not told. The cookie of the session is not recorded; its ID is, because it ties the sign-off to
+// the sign-on and the tokens of the same session.
+func (o signOff) event() port.AuditEvent {
+	outcome, severity, reason := model.AuditOutcomeSuccess, model.AuditSeverityInfo, ""
+	if !o.ended {
+		outcome, severity, reason = model.AuditOutcomeFailure, model.AuditSeverityWarning, auditReasonSessionNotEnded
+	}
+	details := map[string]string{"session_id": o.sessionID, "via": o.via}
+	for k, v := range o.details {
+		details[k] = v
+	}
+	event := port.AuditEvent{
+		TenantID: o.tenantID,
+		Type:     model.SignOffEvent,
+		Outcome:  outcome,
+		Severity: severity,
+		Actor:    port.AuditActor{Kind: model.AuditActorUser, ID: o.subject},
+		ClientID: o.clientID,
+		Reason:   reason,
+		Details:  details,
+	}
+	return auditTenant(o.tenant, event)
+}
+
+// sessionRevokedEvent is a session that was ended by the server and not by the person it belongs to. The reason says why.
+func sessionRevokedEvent(tenant *model.Tenant, tenantID uuid.UUID, subject, sessionID, reason string) port.AuditEvent {
+	event := port.AuditEvent{
+		TenantID: tenantID,
+		Type:     model.SessionRevokedEvent,
+		Outcome:  model.AuditOutcomeSuccess,
+		Severity: model.AuditSeverityWarning,
+		Actor:    port.AuditActor{Kind: model.AuditActorSystem},
+		Target:   port.AuditTarget{Kind: "user", ID: subject},
+		Reason:   reason,
+		Details:  map[string]string{"session_id": sessionID},
+	}
+	return auditTenant(tenant, event)
+}
+
+// confirmedDetail is the detail that says whether the person answered the question of the end-session page.
+func confirmedDetail(confirmed bool) string { return strconv.FormatBool(confirmed) }

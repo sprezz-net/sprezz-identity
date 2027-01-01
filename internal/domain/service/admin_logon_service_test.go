@@ -368,12 +368,12 @@ func adminSSOWith(id uuid.UUID, mutate func(*model.IdentityProvider)) *model.Ide
 	return p
 }
 
-func TestAdminLogonService_InitiateAdminLogout_BuildsTheEndSessionURLAndForgetsTheTokens(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_BuildsTheEndSessionURLAndForgetsTheTokens(t *testing.T) {
 	svc, storage, cmd, federated := newLogoutLookupFixture(t)
 	storage.GetIdentityProviderByUUIDMock.Return(adminSSOWith(federated.IdentityProviderID, nil), nil)
 	storage.DeleteFederatedSessionMock.Expect(minimock.AnyContext, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()).Return(nil)
 
-	target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+	target, err := svc.providerLogoutURL(context.Background(), cmd)
 
 	require.NoError(t, err)
 	parsed, err := url.Parse(target)
@@ -383,7 +383,7 @@ func TestAdminLogonService_InitiateAdminLogout_BuildsTheEndSessionURLAndForgetsT
 	assert.Equal(t, "https://tenant.example.com/admin", parsed.Query().Get("post_logout_redirect_uri"))
 }
 
-func TestAdminLogonService_InitiateAdminLogout_KeepsTheQueryOfTheEndpointAndEscapesTheValues(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_KeepsTheQueryOfTheEndpointAndEscapesTheValues(t *testing.T) {
 	svc, storage, cmd, federated := newLogoutLookupFixture(t)
 	storage.GetIdentityProviderByUUIDMock.Return(adminSSOWith(federated.IdentityProviderID, func(p *model.IdentityProvider) {
 		p.Config.EndSessionEndpoint = "https://admin.com/oauth/logout?tenant=a"
@@ -391,7 +391,7 @@ func TestAdminLogonService_InitiateAdminLogout_KeepsTheQueryOfTheEndpointAndEsca
 	storage.DeleteFederatedSessionMock.Return(nil)
 	cmd.PostLogoutURI = "https://tenant.example.com/admin?x=1&y=2"
 
-	target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+	target, err := svc.providerLogoutURL(context.Background(), cmd)
 
 	require.NoError(t, err)
 	parsed, _ := url.Parse(target)
@@ -399,7 +399,7 @@ func TestAdminLogonService_InitiateAdminLogout_KeepsTheQueryOfTheEndpointAndEsca
 	assert.Equal(t, "https://tenant.example.com/admin?x=1&y=2", parsed.Query().Get("post_logout_redirect_uri"), "survives as one value")
 }
 
-func TestAdminLogonService_InitiateAdminLogout_NothingToEndWithoutSingleLogout(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_NothingToEndWithoutSingleLogout(t *testing.T) {
 	for name, mutate := range map[string]func(*model.IdentityProvider){
 		"single logout is off":    func(p *model.IdentityProvider) { p.Config.SLOEnabled = false },
 		"no end-session endpoint": func(p *model.IdentityProvider) { p.Config.EndSessionEndpoint = "" },
@@ -409,7 +409,7 @@ func TestAdminLogonService_InitiateAdminLogout_NothingToEndWithoutSingleLogout(t
 			storage.GetIdentityProviderByUUIDMock.Return(adminSSOWith(federated.IdentityProviderID, mutate), nil)
 			storage.DeleteFederatedSessionMock.Expect(minimock.AnyContext, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()).Return(nil)
 
-			target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+			target, err := svc.providerLogoutURL(context.Background(), cmd)
 
 			require.NoError(t, err)
 			assert.Empty(t, target, "the console just ends its own session")
@@ -417,49 +417,49 @@ func TestAdminLogonService_InitiateAdminLogout_NothingToEndWithoutSingleLogout(t
 	}
 }
 
-func TestAdminLogonService_InitiateAdminLogout_NoStoredTokenMeansNoDetour(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_NoStoredTokenMeansNoDetour(t *testing.T) {
 	svc, storage, cmd, federated := newLogoutLookupFixture(t)
 	federated.UpstreamIDToken = ""
 	storage.GetIdentityProviderByUUIDMock.Return(adminSSOWith(federated.IdentityProviderID, nil), nil)
 	storage.DeleteFederatedSessionMock.Return(nil)
 
-	target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+	target, err := svc.providerLogoutURL(context.Background(), cmd)
 
 	require.NoError(t, err)
 	assert.Empty(t, target, "without the token the provider cannot tell which session to end")
 }
 
-func TestAdminLogonService_InitiateAdminLogout_ASessionWithoutUpstreamTokensIsNotAnError(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_ASessionWithoutUpstreamTokensIsNotAnError(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl)
 	svc := NewAdminLogonService(storage, nil, nil, nil, nil, nil, portmock.NewMockClock(time.Now()), "local", "admin.com")
 	storage.GetFederatedSessionByLocalSessionIDMock.Return(nil, port.ErrSessionNotFound)
 
-	target, err := svc.InitiateAdminLogout(context.Background(), port.AdminLogoutCommand{TenantID: uuid.New(), SessionID: uuid.New()})
+	target, err := svc.providerLogoutURL(context.Background(), port.AdminLogoutCommand{TenantID: uuid.New(), SessionID: uuid.New()})
 
 	require.NoError(t, err)
 	assert.Empty(t, target)
 }
 
-func TestAdminLogonService_InitiateAdminLogout_AStorageFailureIsReported(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_AStorageFailureIsReported(t *testing.T) {
 	ctrl := minimock.NewController(t)
 	storage := portmock.NewStorageMock(ctrl)
 	svc := NewAdminLogonService(storage, nil, nil, nil, nil, nil, portmock.NewMockClock(time.Now()), "local", "admin.com")
 	storage.GetFederatedSessionByLocalSessionIDMock.Return(nil, errors.New("db down"))
 
-	_, err := svc.InitiateAdminLogout(context.Background(), port.AdminLogoutCommand{TenantID: uuid.New(), SessionID: uuid.New()})
+	_, err := svc.providerLogoutURL(context.Background(), port.AdminLogoutCommand{TenantID: uuid.New(), SessionID: uuid.New()})
 
 	require.Error(t, err)
 }
 
-func TestAdminLogonService_InitiateAdminLogout_AnUnusableEndpointIsRefusedButTheTokensAreStillForgotten(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_AnUnusableEndpointIsRefusedButTheTokensAreStillForgotten(t *testing.T) {
 	for name, endpoint := range map[string]string{"javascript scheme": "javascript:alert(1)", "no host": "https:///logout", "not a url": "://"} {
 		t.Run(name, func(t *testing.T) {
 			svc, storage, cmd, federated := newLogoutLookupFixture(t)
 			storage.GetIdentityProviderByUUIDMock.Return(adminSSOWith(federated.IdentityProviderID, func(p *model.IdentityProvider) { p.Config.EndSessionEndpoint = endpoint }), nil)
 			storage.DeleteFederatedSessionMock.Expect(minimock.AnyContext, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()).Return(nil)
 
-			target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+			target, err := svc.providerLogoutURL(context.Background(), cmd)
 
 			require.ErrorIs(t, err, port.ErrInvalidRequest)
 			assert.Empty(t, target)
@@ -467,39 +467,39 @@ func TestAdminLogonService_InitiateAdminLogout_AnUnusableEndpointIsRefusedButThe
 	}
 }
 
-func TestAdminLogonService_InitiateAdminLogout_AnUnloadableProviderIsReportedAndTheTokensAreForgotten(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_AnUnloadableProviderIsReportedAndTheTokensAreForgotten(t *testing.T) {
 	svc, storage, cmd, _ := newLogoutLookupFixture(t)
 	storage.GetIdentityProviderByUUIDMock.Return(nil, port.ErrIdentityProviderNotFound)
 	storage.DeleteFederatedSessionMock.Return(nil)
 
-	_, err := svc.InitiateAdminLogout(context.Background(), cmd)
+	_, err := svc.providerLogoutURL(context.Background(), cmd)
 
 	require.ErrorIs(t, err, port.ErrIdentityProviderNotFound)
 }
 
-func TestAdminLogonService_InitiateAdminLogout_AProviderStorageFailureKeepsItsCause(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_AProviderStorageFailureKeepsItsCause(t *testing.T) {
 	svc, storage, cmd, _ := newLogoutLookupFixture(t)
 	dbDown := errors.New("db down")
 	storage.GetIdentityProviderByUUIDMock.Return(nil, dbDown)
 	storage.DeleteFederatedSessionMock.Return(nil)
 
-	_, err := svc.InitiateAdminLogout(context.Background(), cmd)
+	_, err := svc.providerLogoutURL(context.Background(), cmd)
 
 	require.ErrorIs(t, err, dbDown, "an outage must not be reported as a missing provider")
 	assert.NotErrorIs(t, err, port.ErrIdentityProviderNotFound)
 }
 
-func TestAdminLogonService_InitiateAdminLogout_AMissingProviderIsReportedAndTheTokensAreForgotten(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_AMissingProviderIsReportedAndTheTokensAreForgotten(t *testing.T) {
 	svc, storage, cmd, _ := newLogoutLookupFixture(t)
 	storage.GetIdentityProviderByUUIDMock.Return(nil, nil) // a misbehaving adapter must not cause a nil dereference
 	storage.DeleteFederatedSessionMock.Expect(minimock.AnyContext, cmd.TenantID, cmd.PartitionID, cmd.SessionID.String()).Return(nil)
 
-	_, err := svc.InitiateAdminLogout(context.Background(), cmd)
+	_, err := svc.providerLogoutURL(context.Background(), cmd)
 
 	require.ErrorIs(t, err, port.ErrIdentityProviderNotFound)
 }
 
-func TestAdminLogonService_InitiateAdminLogout_PlainHTTPIsLocalOnly(t *testing.T) {
+func TestAdminLogonService_ProviderLogoutURL_PlainHTTPIsLocalOnly(t *testing.T) {
 	for appEnv, wantErr := range map[string]bool{"local": false, "production": true} {
 		t.Run(appEnv, func(t *testing.T) {
 			svc, storage, cmd, federated := newLogoutLookupFixture(t)
@@ -509,7 +509,7 @@ func TestAdminLogonService_InitiateAdminLogout_PlainHTTPIsLocalOnly(t *testing.T
 			}), nil)
 			storage.DeleteFederatedSessionMock.Return(nil)
 
-			target, err := svc.InitiateAdminLogout(context.Background(), cmd)
+			target, err := svc.providerLogoutURL(context.Background(), cmd)
 
 			if wantErr {
 				require.ErrorIs(t, err, port.ErrInvalidRequest, "the ID token would travel in clear text")

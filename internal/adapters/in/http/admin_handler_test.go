@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -237,6 +238,7 @@ type adminSignInWorld struct {
 	adminPart *model.Partition
 	clock     *portmock.MockClock
 	upstream  *fakeUpstream
+	events    *recordingSink
 }
 
 func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
@@ -285,15 +287,16 @@ func newAdminSignInWorld(t *testing.T) *adminSignInWorld {
 	}
 
 	validator := service.NewOAuthValidatorService(idpService)
-	federation := service.NewFederationService(storage, fedClient, crypto, clock, idpService, validator)
-	adminLogon := service.NewAdminLogonService(storage, storage, nil, crypto, fedClient, federation, clock, "production", e2eAdminHost)
-	sso := service.NewSSOSessionService(storage, crypto, clock, "production", service.SSOSessionPolicy{})
+	events := &recordingSink{}
+	federation := service.NewFederationService(storage, fedClient, crypto, clock, idpService, validator).WithEvent(events)
+	adminLogon := service.NewAdminLogonService(storage, storage, nil, crypto, fedClient, federation, clock, "production", e2eAdminHost).WithEvent(events)
+	sso := service.NewSSOSessionService(storage, crypto, clock, "production", service.SSOSessionPolicy{}).WithEvent(events)
 
 	adapter := NewHttpAdapter(tenantService, portmock.NewAuthUseCaseMock(ctrl), federation, adminLogon, sso,
 		portmock.NewUserProfileUseCaseMock(ctrl), portmock.NewUserRegistrationUseCaseMock(ctrl), portmock.NewLocalAuthUseCaseMock(ctrl),
 		nil, storage, nil, storage, crypto, "production", e2eAdminHost)
 
-	return &adminSignInWorld{t: t, storage: storage, sso: sso, handler: adapter.Router(), tenant: tenant, adminPart: adminPart, clock: clock, upstream: &fakeUpstream{sessionOpen: true}}
+	return &adminSignInWorld{t: t, storage: storage, sso: sso, handler: adapter.Router(), tenant: tenant, adminPart: adminPart, clock: clock, upstream: &fakeUpstream{sessionOpen: true}, events: events}
 }
 
 // browser is a cookie jar that talks to the tenant host.
@@ -619,4 +622,70 @@ func TestAdminSignOut_WithoutSingleLogoutTheProviderWouldSignTheBrowserBackIn(t 
 	b.get("/admin")        // starts a new sign-in at the provider
 
 	assert.True(t, w.upstream.completesSilently(), "the provider still has its session and would sign the browser straight back in")
+}
+
+// recordingSink is the audit sink of the console end-to-end tests.
+type recordingSink struct {
+	mu     sync.Mutex
+	events []port.AuditEvent
+}
+
+func (r *recordingSink) Publish(_ context.Context, e port.AuditEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = append(r.events, e)
+	return nil
+}
+
+func (r *recordingSink) of(kind model.AuditEventType) []port.AuditEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []port.AuditEvent
+	for _, e := range r.events {
+		if e.Type == kind {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
+// The whole story of a console session is in the trail, and tied together by the session ID: the sign-in when the session
+// exists, and the sign-off when it is ended. The sign-off is published by the domain, through the handler.
+func TestAdminSignOut_TheSignInAndTheSignOffAreInTheTrailOfTheSameSession(t *testing.T) {
+	w := newAdminSignInWorld(t)
+	b := w.signedInBrowser()
+
+	b.get("/admin/logout")
+
+	signedOn := w.events.of(model.FederatedSignOnEvent)
+	signedOff := w.events.of(model.SignOffEvent)
+	require.Len(t, signedOn, 1, "the console signs in through the shared federation flow")
+	require.Len(t, signedOff, 1)
+	assert.Equal(t, signedOn[0].Details["session_id"], signedOff[0].Details["session_id"])
+	assert.Equal(t, signedOn[0].Actor.ID, signedOff[0].Actor.ID, "the same person")
+	assert.Equal(t, "console", signedOff[0].Details["via"])
+	assert.Equal(t, model.AuditOutcomeSuccess, signedOff[0].Outcome)
+}
+
+// The provider's own call from a hidden frame signs the console out too, and says so.
+func TestAdminSignOut_TheFrameOfTheProviderIsASignOffByFrontChannel(t *testing.T) {
+	w := newAdminSignInWorld(t)
+	b := w.signedInBrowser()
+
+	rec := b.get("/admin/logout?state=abc")
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	signedOff := w.events.of(model.SignOffEvent)
+	require.Len(t, signedOff, 1)
+	assert.Equal(t, "front_channel", signedOff[0].Details["via"])
+}
+
+// A browser that holds no session signs nobody off.
+func TestAdminSignOut_ABrowserWithoutASessionPublishesNoSignOff(t *testing.T) {
+	w := newAdminSignInWorld(t)
+	b := w.newBrowser()
+
+	b.get("/admin/logout")
+
+	assert.Empty(t, w.events.of(model.SignOffEvent))
 }
