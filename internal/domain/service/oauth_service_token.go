@@ -284,25 +284,9 @@ func (s *OAuthService) exchangeCodeForTokens(
 		}
 	}
 
-	// 7. Ensure returning interactive browser handshakes accurately increment the counter
-	// on the exact data shard index corresponding to the active login context partition.
-	parsedSubjectUUID, err := uuid.Parse(authSession.Subject)
-	if err == nil && authSession.IdentityProviderID != uuid.Nil {
-		if authSession.IdentityProviderType != model.UsernamePasswordIDPType {
-			errTrack := s.storage.TrackUserLogin(
-				ctx,
-				cmd.TenantID,
-				authSession.PartitionID,
-				parsedSubjectUUID,
-				authSession.IdentityProviderID,
-				authSession.Subject,
-				now,
-			)
-			if errTrack != nil {
-				slog.Error("ExchangeCodeForTokens: failed to increment login metrics", "err", errTrack)
-			}
-		}
-	}
+	// 7. The login is not counted here. A sign-in is counted once, when its session exists (SSOSessionService.PromoteSession); a
+	// code exchange is a client redeeming what that sign-in produced, and a session with several clients has several exchanges.
+	// Counting them made the login count of a user a number of token exchanges.
 
 	// 8. Invoke our consolidated token emission routine using the type-safe command structure [1.14]
 	// Sourced flatly out of your temporary database storage row object, carrying forward both ACR and AMR footprints.

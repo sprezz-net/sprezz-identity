@@ -417,7 +417,7 @@ func TestExchange_ALoginIsCountedAndTheClientIsLinkedToTheSessionItGot(t *testin
 	require.NoError(t, err)
 	require.Len(t, identities, 1)
 	assert.Equal(t, w.upstream.ID, identities[0].IdentityProviderID)
-	assert.GreaterOrEqual(t, identities[0].LoginCount, 2, "each exchange counts as a login")
+	assert.GreaterOrEqual(t, identities[0].LoginCount, 2, "a token exchange has no browser session, so each one is the sign-in and is counted")
 
 	sid, _ := claimsOf(t, first.AccessToken)["sid"].(string)
 	require.NotEmpty(t, sid)

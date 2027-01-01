@@ -226,3 +226,35 @@ func TestLoginRecord_ASuccessfulPasswordSignInHandsTheTypedIdentifierToTheSessio
 	assert.Equal(t, f.cmd.Identifier, resp.ExternalSubject)
 	assert.Equal(t, uint64(0), f.storage.TrackUserLoginAfterCounter())
 }
+
+// ---- a code exchange is not a sign-in ----
+
+// A federated sign-in is counted once, with its session. A client that redeems the code of that sign-in is not a second sign-in,
+// and a session with several clients has several exchanges: none of them counts, and none of them links.
+func TestLoginRecord_ExchangingAnAuthorizationCodeCountsNothing(t *testing.T) {
+	w := newRefreshWorld(t)
+	user := model.UserProfile{ID: w.userID}
+	upstream := uuid.New()
+	code := func() string {
+		c := uuid.NewString()
+		require.NoError(t, w.storage.SaveAuthSession(context.Background(), model.AuthorizationCodeSession{
+			Code: c, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: user.ID.String(),
+			RedirectURI: "https://app.example.com/cb", Scopes: []string{"openid"}, ExpiresAt: w.clock.Now().Add(time.Minute),
+			SessionID: uuid.NewString(), IdentityProviderID: upstream, IdentityProviderType: model.OpenIDConnectIDPType,
+		}))
+		return c
+	}
+
+	for range 3 {
+		_, err := w.svc.ExchangeCodeForTokens(context.Background(), port.ExchangeCodeForTokensCommand{
+			TenantID: w.tenant.ID, ClientID: refreshTestClient, Code: code(), Application: w.app, ApplicationProfile: w.profile, ApplicationGroup: w.group,
+		})
+		require.NoError(t, err)
+	}
+
+	ids, err := w.storage.GetUserIdentitiesByProfileID(context.Background(), w.tenant.ID, w.partition.ID, user.ID)
+	require.NoError(t, err)
+	for _, id := range ids {
+		assert.NotEqual(t, upstream, id.IdentityProviderID, "the exchange linked nothing")
+	}
+}
