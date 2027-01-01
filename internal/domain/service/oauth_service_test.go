@@ -168,6 +168,7 @@ func TestOAuthService_TokenIntrospection(t *testing.T) {
 		_, err := svc.ProcessTokenIntrospection(context.Background(), port.IntrospectTokenCommand{
 			TenantID:              tenantID,
 			IsClientAuthenticated: true,
+			ClientAuthMethod:      string(model.AuthMethodClientSecretBasic),
 			TargetTokenString:     "",
 		})
 		if err == nil {
@@ -186,6 +187,7 @@ func TestOAuthService_TokenIntrospection(t *testing.T) {
 		resp, err := svc.ProcessTokenIntrospection(context.Background(), port.IntrospectTokenCommand{
 			TenantID:              tenantID,
 			IsClientAuthenticated: true,
+			ClientAuthMethod:      string(model.AuthMethodClientSecretBasic),
 			TargetTokenString:     "invalid-token",
 		})
 		if err != nil {
@@ -210,6 +212,7 @@ func TestOAuthService_TokenIntrospection(t *testing.T) {
 		resp, err := svc.ProcessTokenIntrospection(context.Background(), port.IntrospectTokenCommand{
 			TenantID:              tenantID,
 			IsClientAuthenticated: true,
+			ClientAuthMethod:      string(model.AuthMethodClientSecretBasic),
 			TargetTokenString:     "cross-tenant-token",
 		})
 		if err != nil {
@@ -237,6 +240,7 @@ func TestOAuthService_TokenIntrospection(t *testing.T) {
 		resp, err := svc.ProcessTokenIntrospection(context.Background(), port.IntrospectTokenCommand{
 			TenantID:              tenantID,
 			IsClientAuthenticated: true,
+			ClientAuthMethod:      string(model.AuthMethodClientSecretBasic),
 			TargetTokenString:     "revoked-token",
 		})
 		if err != nil {

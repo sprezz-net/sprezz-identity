@@ -92,7 +92,10 @@ type IntrospectTokenCommand struct {
 	TenantID              uuid.UUID
 	ClientID              string
 	IsClientAuthenticated bool
-	TargetTokenString     string
+	// ClientAuthMethod is how the client of the profile authenticates (its token_endpoint_auth_method). Only a client that proves
+	// itself with a secret may introspect: a public client has nothing to prove, and an empty method is taken as public.
+	ClientAuthMethod  string
+	TargetTokenString string
 }
 
 // RevokeTokenCommand carries transport parameter blocks straight across the inbound perimeter.

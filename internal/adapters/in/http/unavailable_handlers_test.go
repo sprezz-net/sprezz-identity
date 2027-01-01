@@ -42,18 +42,6 @@ func TestIntrospectionHandler_AFaultOfTheServerIsNotAnAnswer(t *testing.T) {
 	assert.NotContains(t, rec.Body.String(), "10.0.0.5", "nothing of the cause is given to the client")
 }
 
-// What was a refusal before is still a 200 with active false.
-func TestIntrospectionHandler_ARefusalIsStillInactive(t *testing.T) {
-	auth := portmock.NewAuthUseCaseMock(minimock.NewController(t))
-	auth.ProcessTokenIntrospectionMock.Return(nil, port.ErrInvalidClient)
-	rec := httptest.NewRecorder()
-
-	NewIntrospectionHandler(auth).HandleIntrospectionRequest(rec, introspectionRequest("t"))
-
-	assert.Equal(t, http.StatusOK, rec.Code)
-	assert.JSONEq(t, `{"active":false}`, rec.Body.String())
-}
-
 func TestUserInfoHandler_AFaultOfTheServerIsNotTheRefusalOfAToken(t *testing.T) {
 	auth := portmock.NewAuthUseCaseMock(minimock.NewController(t))
 	auth.ProcessUserInfoRequestMock.Set(func(context.Context, port.UserInfoRequestCommand) (*model.OIDCTokenClaims, error) {

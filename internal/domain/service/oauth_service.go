@@ -154,6 +154,13 @@ func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.I
 		return nil, fmt.Errorf("%w: %w: introspection requests mandate client authentication", port.ErrInvalidClient, port.ErrClientNotAuthentic)
 	}
 
+	// Introspection tells what a token grants and to whom it was issued, so it is for the resource servers, which keep a secret. A
+	// public client proves nothing by being itself, and the perimeter calls it authenticated all the same.
+	if cmd.ClientAuthMethod == "" || cmd.ClientAuthMethod == string(model.AuthMethodNone) {
+		s.auditIntrospectionRefused(ctx, cmd, reasonPublicClient)
+		return nil, fmt.Errorf("%w: %w: introspection is for clients that authenticate with a secret", port.ErrInvalidClient, port.ErrClientNotAuthentic)
+	}
+
 	if cmd.TargetTokenString == "" {
 		s.auditIntrospectionRefused(ctx, cmd, reasonMissingToken)
 		return nil, fmt.Errorf("%w: missing mandatory token parameter", port.ErrInvalidRequest)

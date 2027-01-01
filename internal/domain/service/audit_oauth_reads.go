@@ -15,6 +15,7 @@ import (
 // client sent.
 const (
 	reasonMissingToken = "missing_token"
+	reasonPublicClient = "public_client"
 
 	userInfoNoCredentials     = "missing_credentials"
 	userInfoUnsupportedScheme = "unsupported_scheme"

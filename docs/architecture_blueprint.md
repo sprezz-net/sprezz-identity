@@ -602,6 +602,16 @@ Sprezz Identity exposes standard RFC 7662 Token Introspection at the POST endpoi
      yet activated or deleted: the same gate, `IsLoginAllowed`, as every other way in). A block ends the access tokens of the user
      at once for every resource server that introspects, and the tokens are the same ones again when the account is given back,
      because nothing was revoked. A token that is not a user's (client credentials) has no account to gate.
+- **Who may ask.** Introspection tells what a token grants and to whom it was issued, so it is for the resource servers, which keep a
+  secret: only a client that authenticates with a secret (`client_secret_basic` or `client_secret_post`) may introspect. A public client
+  (`none`) is let through the perimeter as authenticated, because there is nothing to compare, and is refused here all the same, and an
+  empty method counts as public. The answer is `401 invalid_client` with the `WWW-Authenticate: Basic` challenge of the token endpoint
+  (RFC 7662 section 2.3, RFC 6749 section 5.2), published as an `IntrospectTokenFailedEvent` with the reason `public_client` (or
+  `client_not_authenticated` when there were no credentials at all). It is decided before the token is looked at, so a refused client
+  learns nothing and the server reads nothing for it.
+- **What each answer means.** `200` with `active` is an answer about the token, and an inactive token is never an error. `401` is a
+  client that may not ask, `400` a request without a token, and `503` a server that could not tell. An error that nobody expected is a
+  `503` too, and never `active: false`.
 - **Fail closed.** What the server cannot read (the revocation list, the tenant, the user) is neither an answer of "active" nor of
   "inactive": introspection answers `503 temporarily_unavailable` (no `active` member, `Cache-Control: no-store`, nothing of the
   cause) and userinfo answers the same 503 without a challenge, since no token was refused. The revocation endpoint already answered

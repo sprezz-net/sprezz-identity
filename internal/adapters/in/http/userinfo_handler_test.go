@@ -157,6 +157,7 @@ type userinfoWorld struct {
 	tenant   *model.Tenant
 	subject  uuid.UUID
 	storage  *memory.Storage
+	crypto   *portmock.CryptoMock
 	profile  model.UserProfile
 	claimsOf func(tenantID uuid.UUID) map[string]any
 }
@@ -191,6 +192,7 @@ func newUserinfoWorld(t *testing.T) *userinfoWorld {
 			"jti": uuid.NewString(), "iss": tenant.GetBaseURI(), "client_id": "c1", "exp": clock.Now().Add(time.Hour).Unix(), "iat": clock.Now().Unix(),
 		}
 	}
+	w.crypto = crypto
 	crypto.VerifyTokenMock.Optional().Set(func(token string) (map[string]any, error) {
 		switch token {
 		case "token-of-this-tenant":

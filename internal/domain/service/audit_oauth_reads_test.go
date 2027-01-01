@@ -14,7 +14,7 @@ import (
 
 func (w *refreshWorld) introspect(token string, authenticated bool) (*model.IntrospectionResponse, error) {
 	return w.svc.ProcessTokenIntrospection(context.Background(), port.IntrospectTokenCommand{
-		TenantID: w.tenant.ID, ClientID: refreshTestClient, IsClientAuthenticated: authenticated, TargetTokenString: token,
+		TenantID: w.tenant.ID, ClientID: refreshTestClient, IsClientAuthenticated: authenticated, ClientAuthMethod: string(model.AuthMethodClientSecretBasic), TargetTokenString: token,
 	})
 }
 
@@ -135,7 +135,7 @@ func TestAudit_AnIntrospectionOfATokenOfAnotherTenantIsPublishedAndAnsweredAsIna
 	sink.events = nil
 
 	got, err := w.svc.ProcessTokenIntrospection(context.Background(), port.IntrospectTokenCommand{
-		TenantID: uuid.New(), ClientID: refreshTestClient, IsClientAuthenticated: true, TargetTokenString: tokens.AccessToken,
+		TenantID: uuid.New(), ClientID: refreshTestClient, IsClientAuthenticated: true, ClientAuthMethod: string(model.AuthMethodClientSecretBasic), TargetTokenString: tokens.AccessToken,
 	})
 
 	require.NoError(t, err)

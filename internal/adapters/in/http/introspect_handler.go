@@ -49,30 +49,24 @@ func (h *IntrospectionHandler) HandleIntrospectionRequest(w http.ResponseWriter,
 	tenantUUID := TenantIDFromContext(ctx)
 	clientID, _ := ClientIDFromContext(ctx)
 	isClientAuthenticated := IsClientAuthenticatedFromContext(ctx)
+	var authMethod string
+	if profile, ok := ProfileFromContext(ctx); ok {
+		authMethod = string(profile.TokenEndpointAuthMethod)
+	}
 
 	// 3. Map pure primitive fields directly into the Port Command envelope object
 	cmd := port.IntrospectTokenCommand{
 		TenantID:              tenantUUID,
 		ClientID:              clientID,
 		IsClientAuthenticated: isClientAuthenticated,
+		ClientAuthMethod:      authMethod,
 		TargetTokenString:     r.Form.Get("token"),
 	}
 
 	// 4. Pure Delegation: Fire use case execution across the driving perimeter
 	response, err := h.authUseCase.ProcessTokenIntrospection(r.Context(), cmd)
-	if errors.Is(err, port.ErrTemporarilyUnavailable) {
-		// The server could not tell whether the token is active. That is not an answer: a resource server that was told
-		// "inactive" would end a good session, and one that was told "active" would let a revoked token through.
-		slog.Error("token introspection failed", "err", err)
-		w.Header().Set("Cache-Control", "no-store")
-		h.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the server could not introspect the token, retry later")
-		return
-	}
 	if err != nil {
-		// RFC 7662: If the token is invalid, expired, or revoked, return active: false with a 200 OK
-		w.Header().Set(model.HeaderContentType, model.ContentTypeJSON)
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(model.IntrospectionResponse{Active: false})
+		h.writeFailure(w, err)
 		return
 	}
 
@@ -82,6 +76,25 @@ func (h *IntrospectionHandler) HandleIntrospectionRequest(w http.ResponseWriter,
 	w.Header().Set("Pragma", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+// writeFailure answers a request that the use case did not answer. An inactive token is an answer and is never an error, so what
+// comes here is a caller that may not ask (401 with the challenge, RFC 7662 section 2.3 and RFC 6749 section 5.2), a request that
+// is malformed (400), or a server that could not tell. The last is also what an error that nobody expected is taken for: a
+// resource server that was told "inactive" would end a good session, and one that was told "active" would let a revoked token
+// through.
+func (h *IntrospectionHandler) writeFailure(w http.ResponseWriter, err error) {
+	w.Header().Set("Cache-Control", "no-store")
+	switch {
+	case errors.Is(err, port.ErrInvalidClient), errors.Is(err, port.ErrClientNotAuthentic):
+		w.Header().Set("WWW-Authenticate", clientAuthChallenge)
+		h.writeJSONError(w, http.StatusUnauthorized, "invalid_client", clientAuthFailed)
+	case errors.Is(err, port.ErrInvalidRequest):
+		h.writeJSONError(w, http.StatusBadRequest, "invalid_request", "missing mandatory token parameter")
+	default:
+		slog.Error("token introspection failed", "err", err)
+		h.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the server could not introspect the token, retry later")
+	}
 }
 
 func (h *IntrospectionHandler) writeJSONError(w http.ResponseWriter, statusCode int, errCode, description string) {
