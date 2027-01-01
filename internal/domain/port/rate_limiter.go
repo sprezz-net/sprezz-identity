@@ -58,4 +58,12 @@ type RateLimitPolicy struct {
 	// UnknownHost limits requests whose host is no tenant of this server (or is not a host at all), by address. A client
 	// that keeps asking for hosts that do not exist is guessing tenants, or is behind a proxy that does not set Host.
 	UnknownHost RateRule
+	// Introspect and Revoke limit the calls of an authenticated client to the introspection and revocation endpoints, by tenant and
+	// client: a resource server is one client behind one gateway, so an address would count it with everything else behind it. Every
+	// call is counted, the good ones too, because an introspection costs reads of the storage whoever makes it.
+	Introspect RateRule
+	Revoke     RateRule
+	// UserInfo limits the calls to the userinfo endpoint, by tenant and address: its caller is the holder of an access token and is no
+	// client, and the token is not looked at before the limit is.
+	UserInfo RateRule
 }

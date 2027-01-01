@@ -71,6 +71,9 @@ type RateLimitConfig struct {
 	Password          RateRuleConfig `yaml:"password"`
 	Oversized         RateRuleConfig `yaml:"oversized_request"`
 	UnknownHost       RateRuleConfig `yaml:"unknown_host"`
+	Introspect        RateRuleConfig `yaml:"introspect"`
+	Revoke            RateRuleConfig `yaml:"revoke"`
+	UserInfo          RateRuleConfig `yaml:"userinfo"`
 }
 
 // RateRuleConfig is one rule as written in the configuration.

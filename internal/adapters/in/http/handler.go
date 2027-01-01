@@ -183,14 +183,14 @@ func (h *HttpAdapter) registerRoutes() {
 	profileHandler := NewProfileHandler(h.ssoUseCase, h.userProfileUseCase).WithRateGate(h.rates)
 	authorizeHandler := NewAuthorizeHandler(h.authUseCase, h.ssoUseCase).WithRateGate(h.rates)
 	callbackHandler := NewCallbackHandler(h.federatedUseCase, h.authUseCase, h.ssoUseCase)
-	userInfoHandler := NewUserInfoHandler(h.authUseCase)
+	userInfoHandler := NewUserInfoHandler(h.authUseCase).WithRateGate(h.rates)
 	registrationHandler := NewRegistrationHandler(h.authUseCase).WithRateGate(h.rates)
 	adminHandler := NewAdminHandler(h)
 
 	// Handlers that will be wired directly inside our protected client sub-router
 	tokenHandler := NewTokenHandler(h.authUseCase, h.cryptoPort, h.storagePort)
-	introspectionHandler := NewIntrospectionHandler(h.authUseCase)
-	revocationHandler := NewRevocationHandler(h.authUseCase)
+	introspectionHandler := NewIntrospectionHandler(h.authUseCase).WithRateGate(h.rates)
+	revocationHandler := NewRevocationHandler(h.authUseCase).WithRateGate(h.rates)
 	parHandler := NewPARHandler(h.authUseCase)
 
 	// 3. Mount standard public browser-facing routes and discovery endpoints

@@ -15,6 +15,7 @@ import (
 
 type IntrospectionHandler struct {
 	authUseCase port.AuthUseCase
+	rates       *rateGate
 }
 
 func NewIntrospectionHandler(auc port.AuthUseCase) *IntrospectionHandler {
@@ -23,8 +24,17 @@ func NewIntrospectionHandler(auc port.AuthUseCase) *IntrospectionHandler {
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds how often a client may introspect.
+func (h *IntrospectionHandler) WithRateGate(g *rateGate) *IntrospectionHandler {
+	h.rates = g
+	return h
+}
+
+// Routes mounts the endpoint. It is counted per client and after the client was authenticated, because an introspection costs reads
+// of the storage whoever asks, and a busy resource server is one client behind one gateway.
 func (h *IntrospectionHandler) Routes(r chi.Router) {
-	r.Post(port.RouteIntrospect, h.HandleIntrospectionRequest)
+	r.With(h.rates.limitClient("introspect", func(p port.RateLimitPolicy) port.RateRule { return p.Introspect })).
+		Post(port.RouteIntrospect, h.HandleIntrospectionRequest)
 }
 
 func (h *IntrospectionHandler) HandleIntrospectionRequest(w http.ResponseWriter, r *http.Request) {

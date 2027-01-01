@@ -930,7 +930,11 @@ Counted per client address, with a token bucket per key (`port.RateLimiter`, in-
 | `password` | tenant, user, address | password changes in the profile | 10 per 15 min |
 | `oversized_request` | address | a request the body gate refused (over its limit, multipart, too many fields) | 20 per 5 min |
 | `unknown_host` | address | a request whose host is no tenant, or is not a host name (section 8.9) | 30 per 5 min |
+| `introspect` | tenant, client ID | **every** call of an authenticated client to `/oauth/introspect`, the good ones too | 600 per minute |
+| `revoke` | tenant, client ID | every call of an authenticated client to `/oauth/revoke` | 120 per minute |
+| `userinfo` | tenant, address | every call to `/oauth/userinfo`, counted before the token is looked at | 120 per minute |
 
+- **Introspection, revocation and userinfo are counted per client, and every call**: An introspection costs up to three reads of the storage (tenant, revocation list, user) whoever asks, so the good calls are counted too. A resource server is one client behind one gateway, so the key is the tenant and the **authenticated client**, not the address: one busy resource server does not use the budget of another behind the same gateway, and a client cannot get more by calling from more addresses. The limit runs after client authentication, so somebody who guesses a client ID and fails to authenticate is refused by the perimeter (and counted by `client_auth_failure`) and does not spend the budget of that client. Userinfo has no client (its caller holds an access token), so it is counted by tenant and address, before the token is verified. Past a rule the answer is a `429` with `Retry-After`: it is no answer about a token, neither `active` nor inactive, so a resource server treats it as "try again" and not as a revocation. The refusal is published as a `RateLimitExceededEvent` with the limit and, for the two that count a client, the client, and never the key. The default for introspection is wide on purpose (it is there to stop a client that loops, not to meter a busy API) and the burst is the rule itself unless `burst` says otherwise; a resource server behind a gateway that sends a lot should set `introspect` higher. The token endpoint and PAR are not limited this way yet.
 - **Failures only where that matters**: A successful client authentication is never counted, so a busy client is not slowed by its own traffic. The limit is checked before the secret is compared, so a refused attacker costs no hashing. Unknown clients are counted too, or probing client IDs would be free. A request the node had no capacity for (`ErrBusy`) is not a failure and is not counted.
 - **Cookie-less requests only**: A request without a session cookie creates a session row. A browser that has a cookie reuses its session and is never held up, however often it reloads.
 - **Responses**: API endpoints answer `429` with `Retry-After` and a JSON error. Pages show "Too many attempts. Please wait a moment and try again." in the form, the same text for every limit. The limit is applied before the account is looked up, so it reveals nothing about accounts.
@@ -968,11 +972,14 @@ identity_server:
     unknown_host:        { requests: 30, window: 5m }
     password:            { requests: 10, window: 15m }
     oversized_request:   { requests: 20, window: 5m }
+    introspect:          { requests: 600, window: 1m }
+    revoke:              { requests: 120, window: 1m }
+    userinfo:            { requests: 120, window: 1m }
 ```
 
 A rule left out takes its default; a rule that is given needs both `requests` and `window`. The server refuses to start with a proxy that is not a network or an address, fewer than one node, or half a rule.
 
-**Not covered yet**: successful grants at the token endpoint, introspection and revocation beyond failed authentication, and the admin console after sign-in. An account can still be locked on purpose by someone who can fail logins for a known user; the per-address limit slows that down but does not remove it.
+**Not covered yet**: successful grants at the token endpoint (and PAR), and the admin console after sign-in. An account can still be locked on purpose by someone who can fail logins for a known user; the per-address limit slows that down but does not remove it.
 
 ### 8.6 HTTP Server Timeouts and Graceful Shutdown
 

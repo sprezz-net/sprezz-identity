@@ -15,6 +15,7 @@ import (
 
 type UserInfoHandler struct {
 	authUseCase port.AuthUseCase
+	rates       *rateGate
 }
 
 func NewUserInfoHandler(auc port.AuthUseCase) *UserInfoHandler {
@@ -23,9 +24,18 @@ func NewUserInfoHandler(auc port.AuthUseCase) *UserInfoHandler {
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds how often userinfo may be asked for.
+func (h *UserInfoHandler) WithRateGate(g *rateGate) *UserInfoHandler {
+	h.rates = g
+	return h
+}
+
+// Routes mounts the endpoint. Its caller is the holder of an access token and no client, so it is counted by tenant and address, before the
+// token is looked at: what the limit is for is the reads that looking costs.
 func (h *UserInfoHandler) Routes(r chi.Router) {
-	r.Get(port.RouteUserInfo, h.HandleUserInfoRequest)
-	r.Post(port.RouteUserInfo, h.HandleUserInfoRequest)
+	limit := h.rates.limitJSONPerTenant("userinfo", func(p port.RateLimitPolicy) port.RateRule { return p.UserInfo })
+	r.With(limit).Get(port.RouteUserInfo, h.HandleUserInfoRequest)
+	r.With(limit).Post(port.RouteUserInfo, h.HandleUserInfoRequest)
 }
 
 func (h *UserInfoHandler) HandleUserInfoRequest(w http.ResponseWriter, r *http.Request) {

@@ -159,6 +159,7 @@ type userinfoWorld struct {
 	storage  *memory.Storage
 	crypto   *portmock.CryptoMock
 	profile  model.UserProfile
+	adapter  *HttpAdapter
 	audience any // the aud claim of the tokens of the tenant: a string, a list, or nothing
 	claimsOf func(tenantID uuid.UUID) map[string]any
 }
@@ -209,6 +210,7 @@ func newUserinfoWorld(t *testing.T) *userinfoWorld {
 	adapter := NewHttpAdapter(tenantService, oauth, nil, nil, sso,
 		portmock.NewUserProfileUseCaseMock(ctrl), portmock.NewUserRegistrationUseCaseMock(ctrl), portmock.NewLocalAuthUseCaseMock(ctrl),
 		nil, storage, nil, storage, crypto, "production", "admin.example.com")
+	w.adapter = adapter
 	w.handler = adapter.Router()
 	return w
 }

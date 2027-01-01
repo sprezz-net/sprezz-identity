@@ -147,6 +147,43 @@ func TestRateLimit_ARuleNeverDropsBelowOneRequest(t *testing.T) {
 	assert.Equal(t, 1, p.Login.Burst)
 }
 
+// The calls of an authenticated client to introspection, revocation and userinfo are limited too, with a wide default for the one a
+// resource server calls for every request it serves.
+func TestRateLimit_TheEndpointsOfAClientHaveTheirOwnDefaults(t *testing.T) {
+	p := policyOf(t, RateLimitConfig{}, "production")
+
+	assert.Equal(t, port.RateRule{Requests: 600, Window: time.Minute}, p.Introspect)
+	assert.Equal(t, port.RateRule{Requests: 120, Window: time.Minute}, p.Revoke)
+	assert.Equal(t, port.RateRule{Requests: 120, Window: time.Minute}, p.UserInfo)
+}
+
+func TestRateLimit_TheEndpointsOfAClientCanBeSetAndAreDividedByTheNodes(t *testing.T) {
+	p := policyOf(t, RateLimitConfig{
+		Nodes:      4,
+		Introspect: RateRuleConfig{Requests: 1000, Window: time.Minute, Burst: 200},
+		Revoke:     RateRuleConfig{Requests: 40, Window: time.Hour},
+	}, "production")
+
+	assert.Equal(t, port.RateRule{Requests: 250, Window: time.Minute, Burst: 50}, p.Introspect)
+	assert.Equal(t, port.RateRule{Requests: 10, Window: time.Hour}, p.Revoke)
+	assert.Equal(t, 30, p.UserInfo.Requests, "and the one that is left out is its default, divided")
+}
+
+func TestRateLimit_AHalfWrittenRuleOfAnEndpointIsRefused(t *testing.T) {
+	for name, c := range map[string]RateLimitConfig{
+		"introspect": {Nodes: 1, Introspect: RateRuleConfig{Requests: 10}},
+		"revoke":     {Nodes: 1, Revoke: RateRuleConfig{Window: time.Minute}},
+		"userinfo":   {Nodes: 1, UserInfo: RateRuleConfig{Requests: 5, Window: time.Minute, Burst: -1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := c.Policy("production")
+
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), name)
+		})
+	}
+}
+
 // The proxies a reverse proxy is believed from live under http_server, because what it says is believed for more than the
 // address of a client.
 func TestHTTPServer_TrustedProxiesAreNetworksOrAddresses(t *testing.T) {

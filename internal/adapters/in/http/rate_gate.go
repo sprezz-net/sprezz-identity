@@ -80,15 +80,42 @@ func (g *rateGate) within(ctx context.Context, name, key string, rule port.RateR
 }
 
 func (g *rateGate) decide(ctx context.Context, name string, ask func() (port.RateDecision, error)) (bool, time.Duration) {
+	return g.decideFor(ctx, name, "", ask)
+}
+
+// decideFor is decide for a limit that counts a client, which the event then names (clientID is empty for the others).
+func (g *rateGate) decideFor(ctx context.Context, name, clientID string, ask func() (port.RateDecision, error)) (bool, time.Duration) {
 	d, err := ask()
 	if err != nil {
 		slog.Error("rate limiter failed, request let through", "limit", name, "error", err)
 		return true, 0
 	}
 	if !d.Allowed {
-		g.refused(ctx, name, d.RetryAfter)
+		if clientID == "" {
+			g.refused(ctx, name, d.RetryAfter)
+		} else {
+			g.refusedClient(ctx, name, clientID, d.RetryAfter)
+		}
 	}
 	return d.Allowed, d.RetryAfter
+}
+
+// refusedClient is refused for a limit that counts a client: the same event, and it names the client, because for these limits
+// that is who went over it (the key is not recorded, it is not needed).
+func (g *rateGate) refusedClient(ctx context.Context, name, clientID string, wait time.Duration) {
+	if g.audit == nil {
+		slog.Warn("rate limit reached", "limit", name, "client_id", clientID)
+		return
+	}
+	g.publish(ctx, port.AuditEvent{
+		Type:     model.RateLimitExceededEvent,
+		Outcome:  model.AuditOutcomeDenied,
+		Severity: model.AuditSeverityWarning,
+		Actor:    port.AuditActor{Kind: model.AuditActorClient, ID: clientID},
+		ClientID: clientID,
+		Reason:   "rate_limit",
+		Details:  map[string]string{"limit": name, "retry_after_seconds": retryAfterHeader(wait)},
+	})
 }
 
 // refused publishes a RateLimitExceededEvent. The key of the limit is not recorded: it holds the address and often the
@@ -163,6 +190,49 @@ func (g *rateGate) limitJSON(name string, pick func(port.RateLimitPolicy) port.R
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if ok, wait := g.count(r.Context(), name, keyOf(name, g.address(r)), pick(g.rules())); !ok {
+				refuseJSON(w, wait)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// limitJSONPerTenant is limitJSON for an endpoint that answers for a tenant: the address is counted once for each tenant it asks, so
+// a client that reads the userinfo of several tenants does not spend the budget of one of them on the others.
+func (g *rateGate) limitJSONPerTenant(name string, pick func(port.RateLimitPolicy) port.RateRule) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			key := keyOf(name, TenantIDFromContext(r.Context()).String(), g.address(r))
+			if ok, wait := g.count(r.Context(), name, key, pick(g.rules())); !ok {
+				refuseJSON(w, wait)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// limitClient counts every call of an authenticated client to an endpoint, by tenant and client, and refuses past the rule with a
+// 429. It runs after the client was authenticated, so what it counts is a client that proved who it is: the key cannot be made up
+// by somebody else, and a resource server behind a gateway is not counted with everything else behind the same address. A request
+// that reaches it without a client (which the perimeter does not let through) is counted by its address, so it is never free.
+func (g *rateGate) limitClient(name string, pick func(port.RateLimitPolicy) port.RateRule) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !g.active() {
+				next.ServeHTTP(w, r)
+				return
+			}
+			clientID, _ := ClientIDFromContext(r.Context())
+			key := keyOf(name, g.address(r))
+			if clientID != "" {
+				key = keyOf(name, TenantIDFromContext(r.Context()).String(), clientID)
+			}
+			ok, wait := g.decideFor(r.Context(), name, clientID, func() (port.RateDecision, error) {
+				return g.limiter.Allow(r.Context(), key, pick(g.rules()))
+			})
+			if !ok {
 				refuseJSON(w, wait)
 				return
 			}

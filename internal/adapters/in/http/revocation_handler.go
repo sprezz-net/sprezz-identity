@@ -15,6 +15,7 @@ import (
 
 type RevocationHandler struct {
 	authUseCase port.AuthUseCase
+	rates       *rateGate
 }
 
 func NewRevocationHandler(auc port.AuthUseCase) *RevocationHandler {
@@ -23,8 +24,16 @@ func NewRevocationHandler(auc port.AuthUseCase) *RevocationHandler {
 	}
 }
 
+// WithRateGate gives the handler the limiter that bounds how often a client may revoke.
+func (h *RevocationHandler) WithRateGate(g *rateGate) *RevocationHandler {
+	h.rates = g
+	return h
+}
+
+// Routes mounts the endpoint, counted per client and after the client was authenticated.
 func (h *RevocationHandler) Routes(r chi.Router) {
-	r.Post(port.RouteRevoke, h.HandleRevocationRequest)
+	r.With(h.rates.limitClient("revoke", func(p port.RateLimitPolicy) port.RateRule { return p.Revoke })).
+		Post(port.RouteRevoke, h.HandleRevocationRequest)
 }
 
 func (h *RevocationHandler) HandleRevocationRequest(w http.ResponseWriter, r *http.Request) {

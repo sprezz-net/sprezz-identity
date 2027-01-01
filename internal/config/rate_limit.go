@@ -17,8 +17,11 @@ const localProfile = "local"
 //   - Login by address is wide, because many people can share one address (an office, a mobile carrier); the lockout
 //     of the account is what stops guessing one account. By address and account it is tight.
 //   - Failed client authentication is limited, successful is not, so a busy client is never slowed by its own traffic.
+//   - Introspection is called by a resource server for every request it serves, so its default is wide: it is there to stop a client
+//     that loops, not to meter a busy API. Revocation is rare, and userinfo is read when a person's profile is.
 var defaultRateRules = struct {
 	Login, LoginAccount, Signup, Register, ClientAuthFailure, SessionStart, Password, Oversized, UnknownHost port.RateRule
+	Introspect, Revoke, UserInfo                                                                             port.RateRule
 }{
 	Login:             port.RateRule{Requests: 30, Window: 5 * time.Minute},
 	LoginAccount:      port.RateRule{Requests: 10, Window: 15 * time.Minute},
@@ -29,6 +32,9 @@ var defaultRateRules = struct {
 	Password:          port.RateRule{Requests: 10, Window: 15 * time.Minute},
 	Oversized:         port.RateRule{Requests: 20, Window: 5 * time.Minute},
 	UnknownHost:       port.RateRule{Requests: 30, Window: 5 * time.Minute},
+	Introspect:        port.RateRule{Requests: 600, Window: time.Minute},
+	Revoke:            port.RateRule{Requests: 120, Window: time.Minute},
+	UserInfo:          port.RateRule{Requests: 120, Window: time.Minute},
 }
 
 // validate refuses what cannot work: a node count below one, the proxy list under its old name, a rule with a part missing.
@@ -43,6 +49,7 @@ func (c RateLimitConfig) validate() error {
 		"login": c.Login, "login_account": c.LoginAccount, "signup": c.Signup, "register": c.Register,
 		"client_auth_failure": c.ClientAuthFailure, "session_start": c.SessionStart, "password": c.Password,
 		"oversized_request": c.Oversized, "unknown_host": c.UnknownHost,
+		"introspect": c.Introspect, "revoke": c.Revoke, "userinfo": c.UserInfo,
 	}
 	for name, r := range rules {
 		if err := r.validate(name); err != nil {
@@ -90,6 +97,9 @@ func (c RateLimitConfig) Policy(appEnv string) (port.RateLimitPolicy, error) {
 		Password:          rule(c.Password, defaultRateRules.Password),
 		Oversized:         rule(c.Oversized, defaultRateRules.Oversized),
 		UnknownHost:       rule(c.UnknownHost, defaultRateRules.UnknownHost),
+		Introspect:        rule(c.Introspect, defaultRateRules.Introspect),
+		Revoke:            rule(c.Revoke, defaultRateRules.Revoke),
+		UserInfo:          rule(c.UserInfo, defaultRateRules.UserInfo),
 	}, nil
 }
 
