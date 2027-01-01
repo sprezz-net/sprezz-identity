@@ -92,7 +92,8 @@ func TestTenantDetail_DangerZoneSaysWhatWouldBeRemoved(t *testing.T) {
 	body := f.do(http.MethodGet, tenantPath(acme), nil, nil).Body.String()
 	assert.Contains(t, body, "12 user(s)")
 	assert.Contains(t, body, "4 application(s)")
-	assert.Contains(t, body, "audit trail")
+	assert.Contains(t, body, "Its audit trail is kept", "the trail outlives the tenant (blueprint 8.12.4), and the dialog must not say it is deleted")
+	assert.NotContains(t, body, "together with its keys, sessions and audit trail")
 	assert.Contains(t, body, `hx-delete="`+tenantPath(acme)+`"`)
 }
 

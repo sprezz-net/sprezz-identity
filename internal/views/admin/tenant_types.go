@@ -75,7 +75,7 @@ func TenantDeleteProps(props TenantPageProps) ConfirmDeleteProps {
 		Noun:     "tenant",
 		Warning: "Deleting this tenant permanently removes " + itoa(u.Users) + " user(s), " + itoa(u.Applications) + " application(s), " +
 			itoa(u.Groups) + " group(s), " + itoa(u.Profiles) + " profile(s), " + itoa(u.Providers) + " identity provider(s) and " +
-			itoa(u.Partitions) + " partition(s), together with its keys, sessions and audit trail. It cannot be undone.",
+			itoa(u.Partitions) + " partition(s), together with its keys and sessions. Its audit trail is kept until retention removes it. It cannot be undone.",
 	}
 	if props.IsOwn() {
 		p.Blocked = "You are signed in to this tenant, so it cannot be deleted from here."
