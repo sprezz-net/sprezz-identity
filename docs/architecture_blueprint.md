@@ -1449,6 +1449,36 @@ these changes are **refused**: an administrator gets an error and can retry, and
 purpose. **After the change**: a new name, the scopes and audiences, registration, and the creation of a tenant, which has its own
 transaction; a failure to keep those is counted and reported (`AuditPublisherStatsEvent`) and does not undo them.
 
+**Ending a user's access.** `Storage.RevokeUserAccess` ends everything a user holds that lets them act as themselves: every
+browser session, every refresh token (the whole family of each) and every authorization code that was not exchanged yet, whatever
+provider they came through. It is called in the transaction of the change when a user is **blocked, deactivated or made unable to
+sign in, deleted, or has a password reset**. Access tokens that were already issued stay valid until they expire, because they are
+not stored. The refresh grant also looks at the user (`refuseUnusableUser`): a blocked, deactivated, not yet activated or deleted
+user gets no new tokens with a refresh token that is still there, and the refused request does not use the token, so it works again
+when the account is given back. A failure to read the user is a failure of the server and is not taken for a refusal.
+
+**User events.** `AdminUserCreatedEvent`, `AdminUserUpdatedEvent`, `AdminUserBlockedEvent`, `AdminUserUnblockedEvent` (a user who
+could not sign in and now can: unblocked, approved or activated), `AdminUserDeletedEvent`, `AdminPasswordResetEvent`,
+`AccountUnlockedEvent` and `UnlinkIdentityEvent` (when an administrator removes a sign-in method) are published by
+`AdminUserService`. A user is named in the event by their username, because they may be gone when it is read. **In the transaction:**
+block, unblock, any change of status, a change of the email address (a verified email is how accounts are found and linked), delete,
+a password reset and unlinking a sign-in method. A block, a delete and a reset are warnings and end the access of the user in the same
+transaction, so a user who is recorded as blocked has nothing left that works. **After the change:** a new user, the other changes of
+the profile, and an unlock. The "not your own account" rule compares the actor with the user (`AdminActor.IsUser`). The event says that
+a password was reset and by whom and never the password or its hash; a detail named after a secret is dropped by the sanitizer, so the
+events say `can_sign_in` and `confidential` and not `has_password` and `has_secret`.
+
+**Application, profile and group events.** `Application{Created,Updated,Deleted,SecretRotated}Event`,
+`ApplicationProfile{Created,Updated,Deleted}Event` and `ApplicationGroup{Created,Updated,Deleted}Event` are published by
+`ApplicationService`, with the attributes that changed and their old and new value. **In the transaction:** the creation of an
+application and the rotation of its secret (the record comes before the secret is shown, so an application or a secret that cannot be
+recorded is not handed out), the deletion of an application, a profile or a group, switching an application on or off, giving it
+another profile or group, what a profile decides for every application that uses it (how the client proves itself, the grant and
+response types, PKCE, refresh token rotation, the signing algorithm, switching it on or off), and what a group decides about where a
+user is sent and who may sign in: **the redirect and logout addresses, the sign-in methods and switching it on or off**. **After the
+change:** the other changes (names, scopes and audiences, lifetimes) and the creation of a profile or a group. Deleting is refused
+as before for a system object and for one that is in use, and a refusal is no event.
+
 **Sessions that ended by time.** Nobody ends such a session, so there is no actor and no single moment: the event is a count.
 `service.SessionJanitor` runs on the tick of the pruning worker. It asks the storage to remove the sessions past their
 absolute or idle deadline (`SweepExpiredSSOSessions`, one `DELETE ... RETURNING` grouped by tenant and kind) and publishes one
@@ -1572,16 +1602,18 @@ the action without its event, and the log line is then the only record.
 
 - Sessions and profile: `StepUpAuthenticationEvent`,
   `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
-  `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
-  `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
+  `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, and the ones of the user's own
+  side: `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent` (the administrator's side is published, as `AdminUser...`).
 - OAuth: `ConsentGrantedEvent` and `ConsentRevokedEvent` (nothing asks a user for consent yet, so there is nothing to
   publish; they come with a consent screen), the answered calls of introspection and userinfo are rollups (see "Rollups").
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,
-  `ApplicationGroup{Created,Updated,Deleted}Event`, `IdentityProvider{Created,Updated,Deleted}Event`,
-  `AdminUser{Created,Updated,Blocked,Deleted}Event`, `AdminPasswordResetEvent`, `AuditLogViewedEvent`,
-  `AuditLogExportedEvent`. Admin events are to be written in the transaction of the change.
+  `ApplicationGroup{Created,Updated,Deleted}Event`, `ApplicationProfile{Created,Updated,Deleted}Event`,
+  `IdentityProvider{Created,Updated,Deleted}Event`,
+  `AdminUser{Created,Updated,Blocked,Unblocked,Deleted}Event`, `AdminPasswordResetEvent`, `AuditLogViewedEvent`,
+  `AuditLogExportedEvent`. The admin events are published by the use cases (tenants, users, applications, profiles and groups
+  are done; identity providers are next), in the transaction of the change for the ones that must not go unrecorded.
 
 #### 8.12.6 Requirements for the events of an identity provider
 

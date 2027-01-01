@@ -33,7 +33,7 @@ func TestApplicationService_SystemProfile_IsProtected(t *testing.T) {
 		return &model.ApplicationProfile{ID: profileID, IsSystem: true}, nil
 	})
 
-	err := f.svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{TenantID: f.tenantID, ID: profileID})
+	err := f.svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: profileID})
 	assert.ErrorIs(t, err, port.ErrSystemManaged)
 }
 
@@ -50,7 +50,7 @@ func TestApplicationService_UpdateProfile_PreservesEnabledState(t *testing.T) {
 	})
 
 	err := f.svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{
-		TenantID:                f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ID:                      profileID,
 		ProfileName:             "web",
 		TokenEndpointAuthMethod: model.AuthMethodClientSecretPost,
@@ -68,7 +68,7 @@ func TestApplicationService_LocalAdminGroup_IsFullyLocked(t *testing.T) {
 	f.stubGroup(model.ApplicationGroup{ID: groupID, GroupName: model.LocalAdminUIGroupName, IsSystem: true})
 
 	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ID:            groupID,
 		AllowedIDPIDs: []uuid.UUID{uuid.New()},
 	})
@@ -106,7 +106,7 @@ func TestApplicationService_AdminGroup_AllowsOnlyFederatedIDPChanges(t *testing.
 	})
 
 	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ID:            groupID,
 		GroupName:     "attempted rename",
 		RedirectURIs:  []string{"https://evil.example/callback"},
@@ -142,7 +142,7 @@ func TestApplicationService_AdminGroup_RejectsLocalAndEmpty(t *testing.T) {
 			}
 
 			err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{
-				TenantID:      f.tenantID,
+				Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 				ID:            groupID,
 				AllowedIDPIDs: tt.allowed,
 			})
@@ -169,7 +169,7 @@ func TestApplicationService_CreateGroup_PersistsNormalizedContent(t *testing.T) 
 	})
 
 	_, err := f.svc.CreateGroup(context.Background(), port.CreateGroupCommand{
-		TenantID:              f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		GroupName:             "  partners ",
 		DefaultRedirectURI:    "https://b.example.com/cb",
 		RedirectURIs:          []string{"https://a.example.com/cb", "https://b.example.com/cb", "https://a.example.com/cb"},
@@ -187,7 +187,7 @@ func TestApplicationService_CreateGroup_RejectsInvalidContentBeforeStorage(t *te
 	})
 
 	_, err := f.svc.CreateGroup(context.Background(), port.CreateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		GroupName:     "bad",
 		RedirectURIs:  []string{"http://app.example.com/cb", "https://*.example.com/cb"},
 		AllowedIDPIDs: []uuid.UUID{uuid.New()},
@@ -212,7 +212,7 @@ func TestApplicationService_UpdateGroup_PersistsDefaultRedirect(t *testing.T) {
 	})
 
 	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ID:            groupID,
 		GroupName:     "partners",
 		RedirectURIs:  []string{"https://a.example.com/cb"},
@@ -229,7 +229,7 @@ func TestApplicationService_UpdateGroup_RejectsDefaultScopeOutsideAllowed(t *tes
 	f.stubGroup(model.ApplicationGroup{ID: groupID, GroupName: "partners"})
 
 	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ID:            groupID,
 		AllowedScopes: []string{"openid"},
 		DefaultScopes: []string{"email"},
@@ -260,7 +260,7 @@ func TestApplicationService_UpdateGroup_KeepsLocalIDPAndEnabledState(t *testing.
 	})
 
 	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ID:            groupID,
 		GroupName:     "partners",
 		AllowedIDPIDs: []uuid.UUID{localID, ssoID},
@@ -293,7 +293,7 @@ func TestApplicationService_CreateGroup_Validation(t *testing.T) {
 			}
 
 			_, err := f.svc.CreateGroup(context.Background(), port.CreateGroupCommand{
-				TenantID:      f.tenantID,
+				Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 				GroupName:     "new-group",
 				AllowedIDPIDs: tt.allowed,
 				DefaultIDPID:  tt.def,
@@ -318,7 +318,7 @@ func TestApplicationService_CreateGroup_NilUUIDDefaultIsDropped(t *testing.T) {
 	})
 
 	_, err := f.svc.CreateGroup(context.Background(), port.CreateGroupCommand{
-		TenantID:      f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		GroupName:     "new-group",
 		AllowedIDPIDs: []uuid.UUID{knownID},
 		DefaultIDPID:  &nilID,
@@ -332,6 +332,6 @@ func TestApplicationService_UpdateGroup_NotFound(t *testing.T) {
 		return nil, port.ErrGroupNotFound
 	})
 
-	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{TenantID: f.tenantID, ID: uuid.New()})
+	err := f.svc.UpdateGroup(context.Background(), port.UpdateGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: uuid.New()})
 	assert.ErrorIs(t, err, port.ErrGroupNotFound)
 }

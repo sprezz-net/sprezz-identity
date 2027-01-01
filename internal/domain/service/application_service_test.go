@@ -32,10 +32,10 @@ func TestApplicationService_CreateProfile_PublicEnforcement(t *testing.T) {
 		return nil
 	})
 
-	svc := service.NewApplicationService(storageMock, adminStorageMock, clockMock, cryptoMock)
+	svc, _ := newAppService(storageMock, adminStorageMock, clockMock, cryptoMock)
 
 	cmd := port.CreateProfileCommand{
-		TenantID:                tenantID,
+		Actor: actorOf(tenantID), TenantID: tenantID,
 		ProfileName:             "Test Public Profile",
 		TokenEndpointAuthMethod: model.AuthMethodNone,
 		EnforceRTR:              false, // Will be overridden to true
@@ -100,10 +100,10 @@ func TestApplicationService_CreateApplication_ConfidentialSecretGeneration(t *te
 		return nil
 	})
 
-	svc := service.NewApplicationService(storageMock, adminStorageMock, clockMock, cryptoMock)
+	svc, _ := newAppService(storageMock, adminStorageMock, clockMock, cryptoMock)
 
 	cmd := port.CreateApplicationCommand{
-		TenantID:        tenantID,
+		Actor: actorOf(tenantID), TenantID: tenantID,
 		ClientID:        "conf-app",
 		ApplicationName: "Confidential App",
 		ProfileID:       profileID,
@@ -128,8 +128,9 @@ func TestApplicationService_CreateApplication_ConfidentialSecretGeneration(t *te
 // =============================================================================
 
 func pkceProfileCommand(method model.TokenEndpointAuthMethod, requirePKCE bool) port.CreateProfileCommand {
+	tenantID := uuid.New()
 	return port.CreateProfileCommand{
-		TenantID: uuid.New(), ProfileName: "pkce profile", TokenEndpointAuthMethod: method, RequirePKCE: requirePKCE,
+		Actor: actorOf(tenantID), TenantID: tenantID, ProfileName: "pkce profile", TokenEndpointAuthMethod: method, RequirePKCE: requirePKCE,
 		SigningAlgorithm: model.AlgRS256, GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode},
 		ResponseTypes:       []model.ResponseType{model.ResponseTypeCode},
 		AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
@@ -145,7 +146,7 @@ func createdProfile(t *testing.T, cmd port.CreateProfileCommand) model.Applicati
 		stored = p
 		return nil
 	})
-	svc := service.NewApplicationService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
+	svc, _ := newAppService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
 
 	_, err := svc.CreateProfile(context.Background(), cmd)
 
@@ -179,10 +180,10 @@ func TestApplicationService_UpdateProfile_APublicClientCannotBeSavedWithoutPKCE(
 		saved = p
 		return nil
 	})
-	svc := service.NewApplicationService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
+	svc, _ := newAppService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
 
 	err := svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{
-		TenantID: tenantID, ID: profileID, ProfileName: "now public", TokenEndpointAuthMethod: model.AuthMethodNone, RequirePKCE: false,
+		Actor: actorOf(tenantID), TenantID: tenantID, ID: profileID, ProfileName: "now public", TokenEndpointAuthMethod: model.AuthMethodNone, RequirePKCE: false,
 		SigningAlgorithm: model.AlgRS256, GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode}, ResponseTypes: []model.ResponseType{model.ResponseTypeCode},
 		AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
 	})
@@ -201,10 +202,10 @@ func TestApplicationService_UpdateProfile_AConfidentialClientCanSwitchItOnAndOff
 			saved = p
 			return nil
 		})
-		svc := service.NewApplicationService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
+		svc, _ := newAppService(portmock.NewStorageMock(t), adminStorage, portmock.NewMockClock(time.Now()), portmock.NewCryptoMock(t))
 
 		err := svc.UpdateProfile(context.Background(), port.UpdateProfileCommand{
-			TenantID: tenantID, ID: profileID, ProfileName: "confidential", TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, RequirePKCE: want,
+			Actor: actorOf(tenantID), TenantID: tenantID, ID: profileID, ProfileName: "confidential", TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, RequirePKCE: want,
 			SigningAlgorithm: model.AlgRS256, GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode}, ResponseTypes: []model.ResponseType{model.ResponseTypeCode},
 			AccessTokenLifetime: 15 * time.Minute, IDTokenLifetime: 15 * time.Minute, RefreshTokenLifetime: 24 * time.Hour,
 		})
@@ -231,7 +232,7 @@ func newFailingApps(t *testing.T) *failingApps {
 	t.Helper()
 	storage, admin, crypto := portmock.NewStorageMock(t), portmock.NewAdminStorageMock(t), portmock.NewCryptoMock(t)
 	return &failingApps{
-		svc:     service.NewApplicationService(storage, admin, portmock.NewMockClock(time.Now()), crypto),
+		svc:     newAppServiceOnly(storage, admin, portmock.NewMockClock(time.Now()), crypto),
 		storage: storage, admin: admin, crypto: crypto, tenantID: uuid.New(),
 	}
 }
@@ -362,7 +363,7 @@ func TestApplicationService_TheReadsReportAFailureOfTheStorage(t *testing.T) {
 func TestApplicationService_CreateApplication_ReportsEachStepThatFails(t *testing.T) {
 	confidential := &model.ApplicationProfile{TokenEndpointAuthMethod: model.AuthMethodClientSecretPost}
 	cmd := func(f *failingApps) port.CreateApplicationCommand {
-		return port.CreateApplicationCommand{TenantID: f.tenantID, ClientID: "c", OnDelivery: func(string) error { return nil }}
+		return port.CreateApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c", OnDelivery: func(string) error { return nil }}
 	}
 	cases := []struct {
 		name    string
@@ -405,36 +406,36 @@ func TestApplicationService_TheChangesToAnApplicationReportEachStepThatFails(t *
 	t.Run("update: lookup", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
-		assert.ErrorContains(t, f.svc.UpdateApplication(bg, port.UpdateApplicationCommand{TenantID: f.tenantID, ClientID: "c"}), "locating existing application")
+		assert.ErrorContains(t, f.svc.UpdateApplication(bg, port.UpdateApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c"}), "locating existing application")
 	})
 	t.Run("update: saving", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.confidentialApp()
 		f.admin.UpdateApplicationMock.Return(errBoom)
-		assert.ErrorContains(t, f.svc.UpdateApplication(bg, port.UpdateApplicationCommand{TenantID: f.tenantID, ClientID: "c"}), "updating application")
+		assert.ErrorContains(t, f.svc.UpdateApplication(bg, port.UpdateApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c"}), "updating application")
 	})
 	t.Run("delete: lookup", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
-		assert.ErrorContains(t, f.svc.DeleteApplication(bg, f.tenantID, "c"), "locating application for removal")
+		assert.ErrorContains(t, f.svc.DeleteApplication(bg, port.DeleteApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c"}), "locating application for removal")
 	})
 	t.Run("delete: removing", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.confidentialApp()
 		f.admin.DeleteApplicationMock.Return(errBoom)
-		assert.ErrorContains(t, f.svc.DeleteApplication(bg, f.tenantID, "c"), "application removal")
+		assert.ErrorContains(t, f.svc.DeleteApplication(bg, port.DeleteApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c"}), "application removal")
 	})
 	t.Run("toggle: lookup", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.storage.GetApplicationByClientIDMock.Return(nil, nil, nil, errBoom)
-		_, err := f.svc.ToggleApplicationStatus(bg, f.tenantID, "c")
+		_, err := f.svc.ToggleApplicationStatus(bg, port.ToggleApplicationStatusCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c"})
 		assert.ErrorContains(t, err, "application for status toggle")
 	})
 	t.Run("toggle: saving", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.confidentialApp()
 		f.admin.UpdateApplicationMock.Return(errBoom)
-		_, err := f.svc.ToggleApplicationStatus(bg, f.tenantID, "c")
+		_, err := f.svc.ToggleApplicationStatus(bg, port.ToggleApplicationStatusCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c"})
 		assert.ErrorContains(t, err, "persisting application status toggle")
 	})
 }
@@ -442,7 +443,7 @@ func TestApplicationService_TheChangesToAnApplicationReportEachStepThatFails(t *
 func TestApplicationService_ResetApplicationSecret_ReportsEachStepThatFails(t *testing.T) {
 	bg := context.Background()
 	reset := func(f *failingApps) error {
-		return f.svc.ResetApplicationSecret(bg, port.ResetApplicationSecretCommand{TenantID: f.tenantID, ClientID: "c", OnDelivery: func(string) error { return nil }})
+		return f.svc.ResetApplicationSecret(bg, port.ResetApplicationSecretCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "c", OnDelivery: func(string) error { return nil }})
 	}
 
 	t.Run("hashing", func(t *testing.T) {
@@ -472,12 +473,12 @@ func TestApplicationService_TheProfilesAndGroupsReportEachStepThatFails(t *testi
 	bg := context.Background()
 	validProfile := func(f *failingApps) port.CreateProfileCommand {
 		cmd := pkceProfileCommand(model.AuthMethodClientSecretPost, false)
-		cmd.TenantID = f.tenantID
+		cmd.TenantID, cmd.Actor = f.tenantID, actorOf(f.tenantID)
 		return cmd
 	}
 	validGroup := func(f *failingApps) port.CreateGroupCommand {
 		return port.CreateGroupCommand{
-			TenantID: f.tenantID, GroupName: "g", RedirectURIs: []string{"https://app.example.com/cb"}, AllowedIDPIDs: []uuid.UUID{uuid.New()},
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, GroupName: "g", RedirectURIs: []string{"https://app.example.com/cb"}, AllowedIDPIDs: []uuid.UUID{uuid.New()},
 		}
 	}
 
@@ -500,7 +501,7 @@ func TestApplicationService_TheProfilesAndGroupsReportEachStepThatFails(t *testi
 	t.Run("update profile: lookup", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.admin.GetApplicationProfileByIDMock.Return(nil, errBoom)
-		err := f.svc.UpdateProfile(bg, port.UpdateProfileCommand{TenantID: f.tenantID, ID: uuid.New()})
+		err := f.svc.UpdateProfile(bg, port.UpdateProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: uuid.New()})
 		assert.ErrorContains(t, err, "locating existing profile")
 		assert.ErrorIs(t, err, errBoom)
 	})
@@ -520,7 +521,7 @@ func TestApplicationService_TheProfilesAndGroupsReportEachStepThatFails(t *testi
 		f.storage.GetIdentityProvidersByUUIDsMock.Return([]model.IdentityProvider{{ID: idp, IDPType: model.OpenIDConnectIDPType}}, nil)
 		f.admin.UpdateApplicationGroupMock.Return(errBoom)
 		err := f.svc.UpdateGroup(bg, port.UpdateGroupCommand{
-			TenantID: f.tenantID, ID: uuid.New(), GroupName: "g", RedirectURIs: []string{"https://app.example.com/cb"}, AllowedIDPIDs: []uuid.UUID{idp},
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: uuid.New(), GroupName: "g", RedirectURIs: []string{"https://app.example.com/cb"}, AllowedIDPIDs: []uuid.UUID{idp},
 		})
 		assert.ErrorIs(t, err, errBoom)
 	})
@@ -535,21 +536,21 @@ func TestApplicationService_TheProfilesAndGroupsReportEachStepThatFails(t *testi
 		f := newFailingApps(t)
 		f.admin.GetApplicationGroupByIDMock.Return(&model.ApplicationGroup{}, nil)
 		f.admin.GetApplicationsByGroupMock.Return(nil, errBoom)
-		err := f.svc.DeleteGroup(bg, f.tenantID, uuid.New())
+		err := f.svc.DeleteGroup(bg, port.DeleteGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: uuid.New()})
 		assert.ErrorContains(t, err, "checking group usage")
 		assert.ErrorIs(t, err, errBoom)
 	})
 	t.Run("delete profile: lookup", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.admin.GetApplicationProfileByIDMock.Return(nil, errBoom)
-		err := f.svc.DeleteProfile(bg, f.tenantID, uuid.New())
+		err := f.svc.DeleteProfile(bg, port.DeleteProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: uuid.New()})
 		assert.ErrorContains(t, err, "locating profile for removal")
 	})
 	t.Run("delete profile: usage check", func(t *testing.T) {
 		f := newFailingApps(t)
 		f.admin.GetApplicationProfileByIDMock.Return(&model.ApplicationProfile{}, nil)
 		f.admin.GetApplicationsByProfileMock.Return(nil, errBoom)
-		err := f.svc.DeleteProfile(bg, f.tenantID, uuid.New())
+		err := f.svc.DeleteProfile(bg, port.DeleteProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: uuid.New()})
 		assert.ErrorContains(t, err, "checking profile usage")
 		assert.ErrorIs(t, err, errBoom)
 	})

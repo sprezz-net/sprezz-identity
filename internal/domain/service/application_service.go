@@ -21,6 +21,7 @@ type ApplicationService struct {
 	adminStorage port.AdminStorage
 	clock        port.Clock
 	crypto       port.Crypto
+	event        port.Event
 }
 
 // NewApplicationService creates a new instance of ApplicationService
@@ -85,6 +86,10 @@ func (s *ApplicationService) CreateApplication(ctx context.Context, cmd port.Cre
 	if cmd.OnDelivery == nil {
 		return nil, errors.New("application_service: delivery callback is required for application creation")
 	}
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
 
 	profile, err := s.adminStorage.GetApplicationProfileByID(ctx, cmd.TenantID, cmd.ProfileID)
 	if err != nil {
@@ -123,6 +128,7 @@ func (s *ApplicationService) CreateApplication(ctx context.Context, cmd port.Cre
 	}
 
 	// Execute within a strict outbound database transaction closure boundary pattern
+	var stored port.AuditEvent
 	txErr := s.storage.InTransaction(ctx, func(txRepo port.Storage) error {
 		// Use the transaction-scoped repository to stage records securely before committing
 		txAdminStorage, ok := txRepo.(port.AdminStorage)
@@ -133,6 +139,15 @@ func (s *ApplicationService) CreateApplication(ctx context.Context, cmd port.Cre
 		if errSave := txAdminStorage.CreateApplication(ctx, cmd.TenantID, app); errSave != nil {
 			return fmt.Errorf("failed persisting application metadata: %w", errSave)
 		}
+		// The record comes before the secret is shown: an application whose credential cannot be recorded is not given one.
+		change := applicationChange(model.ApplicationCreatedEvent, tenant, cmd.Actor, app)
+		change.details["profile_id"], change.details["group_id"] = app.ProfileID.String(), app.GroupID.String()
+		change.details["confidential"] = flag(hashedSecret != nil) // that the client has a way to prove itself, never what it is
+		event, errEvent := appendAdminChange(ctx, txRepo, change)
+		if errEvent != nil {
+			return errEvent
+		}
+		stored = event
 
 		// Transfer control temporarily over to the inbound transport boundary.
 		// If socket stream delivery fails here, it returns an error and forces a hard DB ROLLBACK.
@@ -146,12 +161,17 @@ func (s *ApplicationService) CreateApplication(ctx context.Context, cmd port.Cre
 	if txErr != nil {
 		return nil, txErr
 	}
+	logAdminChange(ctx, s.event, stored)
 
 	return &app, nil
 }
 
 // UpdateApplication modifies standalone application metadata.
 func (s *ApplicationService) UpdateApplication(ctx context.Context, cmd port.UpdateApplicationCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
 	existingApp, _, _, err := s.storage.GetApplicationByClientID(ctx, cmd.TenantID, cmd.ClientID)
 	if err != nil {
 		return fmt.Errorf("failed locating existing application: %w", err)
@@ -179,16 +199,26 @@ func (s *ApplicationService) UpdateApplication(ctx context.Context, cmd port.Upd
 		UpdatedAt:        s.clock.Now(),
 	}
 
-	if err := s.adminStorage.UpdateApplication(ctx, cmd.TenantID, cmd.ClientID, app); err != nil {
-		return fmt.Errorf("failed updating application: %w", err)
-	}
-
-	return nil
+	change := applicationChange(model.ApplicationUpdatedEvent, tenant, cmd.Actor, app)
+	change.changes = applicationChanges(*existingApp, app)
+	// Disabling an application signs nobody out but stops it from getting tokens, and a new profile or group changes what it may do:
+	// both are written with the event.
+	strict := touches(change.changes, "enabled", "profile_id", "group_id")
+	return s.recordUpdate(ctx, change, strict, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		if err := adminStorage.UpdateApplication(ctx, cmd.TenantID, cmd.ClientID, app); err != nil {
+			return fmt.Errorf("failed updating application: %w", err)
+		}
+		return nil
+	})
 }
 
 // DeleteApplication deletes a standalone application.
-func (s *ApplicationService) DeleteApplication(ctx context.Context, tenantID uuid.UUID, clientID string) error {
-	app, _, _, err := s.storage.GetApplicationByClientID(ctx, tenantID, clientID)
+func (s *ApplicationService) DeleteApplication(ctx context.Context, cmd port.DeleteApplicationCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
+	app, _, _, err := s.storage.GetApplicationByClientID(ctx, cmd.TenantID, cmd.ClientID)
 	if err != nil {
 		return fmt.Errorf("failed locating application for removal: %w", err)
 	}
@@ -196,15 +226,25 @@ func (s *ApplicationService) DeleteApplication(ctx context.Context, tenantID uui
 		return port.ErrSystemManaged
 	}
 
-	if err := s.adminStorage.DeleteApplication(ctx, tenantID, clientID); err != nil {
-		return fmt.Errorf("failed executing application removal: %w", err)
-	}
-	return nil
+	change := applicationChange(model.ApplicationDeletedEvent, tenant, cmd.Actor, *app)
+	change.severity = model.AuditSeverityWarning
+	change.details["dynamic"] = flag(app.IsDynamic)
+	// A deleted application cannot be looked at again, so the record of it is written with the deletion.
+	return s.record(ctx, change, true, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		if err := adminStorage.DeleteApplication(ctx, cmd.TenantID, cmd.ClientID); err != nil {
+			return fmt.Errorf("failed executing application removal: %w", err)
+		}
+		return nil
+	})
 }
 
 // ToggleApplicationStatus toggles the IsEnabled state of an application.
-func (s *ApplicationService) ToggleApplicationStatus(ctx context.Context, tenantID uuid.UUID, clientID string) (*model.Application, error) {
-	app, _, _, err := s.storage.GetApplicationByClientID(ctx, tenantID, clientID)
+func (s *ApplicationService) ToggleApplicationStatus(ctx context.Context, cmd port.ToggleApplicationStatusCommand) (*model.Application, error) {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	app, _, _, err := s.storage.GetApplicationByClientID(ctx, cmd.TenantID, cmd.ClientID)
 	if err != nil {
 		return nil, fmt.Errorf("failed retrieving application for status toggle: %w", err)
 	}
@@ -212,13 +252,21 @@ func (s *ApplicationService) ToggleApplicationStatus(ctx context.Context, tenant
 		return nil, port.ErrSystemManaged
 	}
 
+	before := *app
 	app.IsEnabled = !app.IsEnabled
 	app.UpdatedAt = s.clock.Now()
 
-	if err := s.adminStorage.UpdateApplication(ctx, tenantID, clientID, *app); err != nil {
-		return nil, fmt.Errorf("failed persisting application status toggle: %w", err)
+	change := applicationChange(model.ApplicationUpdatedEvent, tenant, cmd.Actor, *app)
+	change.changes = applicationChanges(before, *app)
+	err = s.record(ctx, change, true, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		if err := adminStorage.UpdateApplication(ctx, cmd.TenantID, cmd.ClientID, *app); err != nil {
+			return fmt.Errorf("failed persisting application status toggle: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-
 	return app, nil
 }
 
@@ -226,6 +274,10 @@ func (s *ApplicationService) ToggleApplicationStatus(ctx context.Context, tenant
 func (s *ApplicationService) ResetApplicationSecret(ctx context.Context, cmd port.ResetApplicationSecretCommand) error {
 	if cmd.OnDelivery == nil {
 		return errors.New("application_service: delivery callback is required for secret rotation")
+	}
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
 	}
 
 	// 1. Interrogate core state records via the pre-compiled command properties
@@ -257,6 +309,7 @@ func (s *ApplicationService) ResetApplicationSecret(ctx context.Context, cmd por
 	app.UpdatedAt = s.clock.Now()
 
 	// 3. Transaction Boundary: Staging state records securely before committing
+	var stored port.AuditEvent
 	txErr := s.storage.InTransaction(ctx, func(txRepo port.Storage) error {
 		txAdminStorage, ok := txRepo.(port.AdminStorage)
 		if !ok {
@@ -266,6 +319,14 @@ func (s *ApplicationService) ResetApplicationSecret(ctx context.Context, cmd por
 		if errUpdate := txAdminStorage.UpdateApplication(ctx, cmd.TenantID, cmd.ClientID, *app); errUpdate != nil {
 			return fmt.Errorf("failed to persist updated application secret: %w", errUpdate)
 		}
+		// The record comes before the new secret is shown, and it says that a secret was rotated, never which.
+		change := applicationChange(model.ApplicationSecretRotatedEvent, tenant, cmd.Actor, *app)
+		change.severity = model.AuditSeverityWarning
+		event, errEvent := appendAdminChange(ctx, txRepo, change)
+		if errEvent != nil {
+			return errEvent
+		}
+		stored = event
 
 		// 4. THE HANDSHAKE HOOK: Transfer execution flow temporarily over to the HTTP writer pipe
 		if errDelivery := cmd.OnDelivery(plaintextSecret); errDelivery != nil {
@@ -278,6 +339,7 @@ func (s *ApplicationService) ResetApplicationSecret(ctx context.Context, cmd por
 	if txErr != nil {
 		return txErr
 	}
+	logAdminChange(ctx, s.event, stored)
 
 	return nil
 }
@@ -294,6 +356,10 @@ func (s *ApplicationService) GetProfile(ctx context.Context, tenantID uuid.UUID,
 
 // CreateProfile creates a standalone profile, programmatically enforcing RTR for public clients.
 func (s *ApplicationService) CreateProfile(ctx context.Context, cmd port.CreateProfileCommand) (*model.ApplicationProfile, error) {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	if verr := validateProfileCreate(cmd); verr.HasErrors() {
 		return nil, verr
 	}
@@ -326,11 +392,18 @@ func (s *ApplicationService) CreateProfile(ctx context.Context, cmd port.CreateP
 	if err := s.adminStorage.CreateApplicationProfile(ctx, cmd.TenantID, profile); err != nil {
 		return nil, err
 	}
+	change := profileChange(model.ApplicationProfileCreatedEvent, tenant, cmd.Actor, profile)
+	change.details["token_endpoint_auth_method"] = string(profile.TokenEndpointAuthMethod)
+	publishAdminChange(ctx, s.event, change)
 	return &profile, nil
 }
 
 // UpdateProfile updates an existing standalone profile, programmatically enforcing RTR for public clients.
 func (s *ApplicationService) UpdateProfile(ctx context.Context, cmd port.UpdateProfileCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
 	existing, err := s.adminStorage.GetApplicationProfileByID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating existing profile: %w", err)
@@ -367,7 +440,14 @@ func (s *ApplicationService) UpdateProfile(ctx context.Context, cmd port.UpdateP
 		UpdatedAt:               s.clock.Now(),
 	}
 
-	return s.adminStorage.UpdateApplicationProfile(ctx, cmd.TenantID, profile)
+	change := profileChange(model.ApplicationProfileUpdatedEvent, tenant, cmd.Actor, profile)
+	change.changes = profileChanges(*existing, profile)
+	// What a profile decides for every application that uses it (how the client proves itself, which grants it may use, whether PKCE
+	// and rotation are required, and whether it is on) is what a downgrade goes through, so a change of it is written with its event.
+	strict := touches(change.changes, "enabled", "token_endpoint_auth_method", "grant_types", "response_types", "enforce_rtr", "require_pkce", "signing_algorithm")
+	return s.recordUpdate(ctx, change, strict, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		return adminStorage.UpdateApplicationProfile(ctx, cmd.TenantID, profile)
+	})
 }
 
 // GetGroups lists standalone routing groups.
@@ -382,6 +462,10 @@ func (s *ApplicationService) GetGroup(ctx context.Context, tenantID uuid.UUID, i
 
 // CreateGroup creates a standalone routing group after validating its routing content and sign-in methods.
 func (s *ApplicationService) CreateGroup(ctx context.Context, cmd port.CreateGroupCommand) (*model.ApplicationGroup, error) {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	content, verr := normalizeGroupContent(groupContentFromCreate(cmd))
 	cmd.DefaultIDPID = normalizeDefaultIDP(cmd.DefaultIDPID)
 	if verr.HasErrors() {
@@ -413,6 +497,9 @@ func (s *ApplicationService) CreateGroup(ctx context.Context, cmd port.CreateGro
 	if err := s.adminStorage.CreateApplicationGroup(ctx, cmd.TenantID, group); err != nil {
 		return nil, err
 	}
+	change := groupChange(model.ApplicationGroupCreatedEvent, tenant, cmd.Actor, group)
+	change.details["redirect_uris"] = joinText(group.RedirectURIs)
+	publishAdminChange(ctx, s.event, change)
 	return &group, nil
 }
 
@@ -437,6 +524,10 @@ func groupContentFromUpdate(cmd port.UpdateGroupCommand) groupContentInput {
 // System-managed groups are read-only, except that the federated identity providers of the
 // admin UI group may be extended so external SSO can be granted administrative access.
 func (s *ApplicationService) UpdateGroup(ctx context.Context, cmd port.UpdateGroupCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
 	existing, err := s.adminStorage.GetApplicationGroupByID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating existing group: %w", err)
@@ -445,7 +536,7 @@ func (s *ApplicationService) UpdateGroup(ctx context.Context, cmd port.UpdateGro
 	cmd.DefaultIDPID = normalizeDefaultIDP(cmd.DefaultIDPID)
 
 	if existing.IsSystem {
-		return s.updateSystemGroupIDPs(ctx, existing, cmd)
+		return s.updateSystemGroupIDPs(ctx, tenant, existing, cmd)
 	}
 
 	content, verr := normalizeGroupContent(groupContentFromUpdate(cmd))
@@ -474,12 +565,24 @@ func (s *ApplicationService) UpdateGroup(ctx context.Context, cmd port.UpdateGro
 		UpdatedAt:              s.clock.Now(),
 	}
 
-	return s.adminStorage.UpdateApplicationGroup(ctx, cmd.TenantID, group)
+	return s.saveGroup(ctx, tenant, cmd.Actor, *existing, group)
+}
+
+// saveGroup saves a group and records the change. Where a user is sent back to after signing in or out (the redirect and logout
+// addresses) and who may sign in (the sign-in methods) are what a takeover of the flow goes through, so a change of either is
+// written in the transaction with its event.
+func (s *ApplicationService) saveGroup(ctx context.Context, tenant *model.Tenant, actor port.AdminActor, before, after model.ApplicationGroup) error {
+	change := groupChange(model.ApplicationGroupUpdatedEvent, tenant, actor, after)
+	change.changes = groupChanges(before, after)
+	strict := touches(change.changes, append([]string{"allowed_idps", "default_idp", "enabled"}, groupRoutingAttributes...)...)
+	return s.recordUpdate(ctx, change, strict, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		return adminStorage.UpdateApplicationGroup(ctx, after.TenantID, after)
+	})
 }
 
 // updateSystemGroupIDPs applies only the sign-in method changes to the admin UI group.
 // Every other system group (including the local break-glass group) stays fully locked.
-func (s *ApplicationService) updateSystemGroupIDPs(ctx context.Context, existing *model.ApplicationGroup, cmd port.UpdateGroupCommand) error {
+func (s *ApplicationService) updateSystemGroupIDPs(ctx context.Context, tenant *model.Tenant, existing *model.ApplicationGroup, cmd port.UpdateGroupCommand) error {
 	if existing.GroupName != model.AdminUIGroupName {
 		return port.ErrSystemManaged
 	}
@@ -494,7 +597,7 @@ func (s *ApplicationService) updateSystemGroupIDPs(ctx context.Context, existing
 	updated.DefaultIDPID = cmd.DefaultIDPID
 	updated.UpdatedAt = s.clock.Now()
 
-	return s.adminStorage.UpdateApplicationGroup(ctx, cmd.TenantID, updated)
+	return s.saveGroup(ctx, tenant, cmd.Actor, *existing, updated)
 }
 
 // normalizeDefaultIDP drops a nil-UUID default so an unset selection is never persisted as a bogus reference.
@@ -557,8 +660,12 @@ func (s *ApplicationService) GetApplication(ctx context.Context, tenantID uuid.U
 }
 
 // DeleteGroup removes a group. System groups and groups that applications still use cannot be removed.
-func (s *ApplicationService) DeleteGroup(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) error {
-	group, err := s.adminStorage.GetApplicationGroupByID(ctx, tenantID, id)
+func (s *ApplicationService) DeleteGroup(ctx context.Context, cmd port.DeleteGroupCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
+	group, err := s.adminStorage.GetApplicationGroupByID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating group for removal: %w", err)
 	}
@@ -566,7 +673,7 @@ func (s *ApplicationService) DeleteGroup(ctx context.Context, tenantID uuid.UUID
 		return port.ErrSystemManaged
 	}
 
-	users, err := s.adminStorage.GetApplicationsByGroup(ctx, tenantID, id)
+	users, err := s.adminStorage.GetApplicationsByGroup(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed checking group usage: %w", err)
 	}
@@ -575,12 +682,20 @@ func (s *ApplicationService) DeleteGroup(ctx context.Context, tenantID uuid.UUID
 	}
 
 	// The storage layer re-checks through the foreign key, which also covers an application bound after the check above.
-	return s.adminStorage.DeleteApplicationGroup(ctx, tenantID, id)
+	change := groupChange(model.ApplicationGroupDeletedEvent, tenant, cmd.Actor, *group)
+	change.severity = model.AuditSeverityWarning
+	return s.record(ctx, change, true, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		return adminStorage.DeleteApplicationGroup(ctx, cmd.TenantID, cmd.ID)
+	})
 }
 
 // DeleteProfile removes a profile with the same protections as DeleteGroup.
-func (s *ApplicationService) DeleteProfile(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) error {
-	profile, err := s.adminStorage.GetApplicationProfileByID(ctx, tenantID, id)
+func (s *ApplicationService) DeleteProfile(ctx context.Context, cmd port.DeleteProfileCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
+	profile, err := s.adminStorage.GetApplicationProfileByID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating profile for removal: %w", err)
 	}
@@ -588,7 +703,7 @@ func (s *ApplicationService) DeleteProfile(ctx context.Context, tenantID uuid.UU
 		return port.ErrSystemManaged
 	}
 
-	users, err := s.adminStorage.GetApplicationsByProfile(ctx, tenantID, id)
+	users, err := s.adminStorage.GetApplicationsByProfile(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed checking profile usage: %w", err)
 	}
@@ -596,7 +711,11 @@ func (s *ApplicationService) DeleteProfile(ctx context.Context, tenantID uuid.UU
 		return fmt.Errorf("profile is used by %d application(s): %w", len(users), port.ErrInUse)
 	}
 
-	return s.adminStorage.DeleteApplicationProfile(ctx, tenantID, id)
+	change := profileChange(model.ApplicationProfileDeletedEvent, tenant, cmd.Actor, *profile)
+	change.severity = model.AuditSeverityWarning
+	return s.record(ctx, change, true, func(_ port.Storage, adminStorage port.AdminStorage) error {
+		return adminStorage.DeleteApplicationProfile(ctx, cmd.TenantID, cmd.ID)
+	})
 }
 
 // ListApplicationsByGroup lists the applications bound to a group.

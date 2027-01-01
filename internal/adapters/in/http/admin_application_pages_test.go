@@ -321,8 +321,9 @@ func TestApplicationDelete_NeedsTheTypedClientIDAndShowsWhyItWasRefused(t *testi
 	f := newPagesFixture(t)
 	f.stubApplicationPage(testApplication(uuid.New(), uuid.New()))
 	deleted := 0
-	f.apps.DeleteApplicationMock.Optional().Set(func(ctx context.Context, tID uuid.UUID, clientID string) error {
-		assert.Equal(t, "shop", clientID)
+	f.apps.DeleteApplicationMock.Optional().Set(func(ctx context.Context, cmd port.DeleteApplicationCommand) error {
+		assert.Equal(t, "shop", cmd.ClientID)
+		assert.Equal(t, f.userID.String(), cmd.Actor.ID, "the signed-in administrator is the actor")
 		deleted++
 		return nil
 	})
@@ -354,7 +355,7 @@ func TestApplicationDelete_NeedsTheTypedClientIDAndShowsWhyItWasRefused(t *testi
 			port.ErrInUse:         port.ErrInUse.Error(),
 			errors.New("db down"): "an unexpected error occurred",
 		} {
-			f.apps.DeleteApplicationMock.Optional().Set(func(context.Context, uuid.UUID, string) error { return err })
+			f.apps.DeleteApplicationMock.Optional().Set(func(context.Context, port.DeleteApplicationCommand) error { return err })
 
 			rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {"shop"}}, htmx())
 
@@ -368,7 +369,7 @@ func TestApplicationDelete_NeedsTheTypedClientIDAndShowsWhyItWasRefused(t *testi
 func TestApplicationDelete_AnApplicationThatIsNotThereIsNotFound(t *testing.T) {
 	f := newPagesFixture(t)
 	f.apps.GetApplicationMock.Return(nil, port.ErrApplicationNotFound)
-	f.apps.DeleteApplicationMock.Optional().Set(func(context.Context, uuid.UUID, string) error {
+	f.apps.DeleteApplicationMock.Optional().Set(func(context.Context, port.DeleteApplicationCommand) error {
 		t.Error("nothing is deleted for an application that does not exist")
 		return nil
 	})

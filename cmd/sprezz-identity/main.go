@@ -382,7 +382,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 	)
 
 	localAuthUseCase := service.NewLocalAuthService(storage, cryptoSigner, sysClock).WithEvent(audit)
-	adminApplicationUseCase := service.NewApplicationService(storage, storage, sysClock, cryptoSigner)
+	adminApplicationUseCase := service.NewApplicationService(storage, storage, sysClock, cryptoSigner).WithEvent(audit)
 
 	adminLogonUseCase := service.NewAdminLogonService(
 		storage,

@@ -43,7 +43,7 @@ func newLiveApps(t *testing.T) *liveApps {
 
 	tenant := model.Tenant{ID: uuid.New(), Name: "Acme", Domain: "acme.example.com", IsActive: true}
 	require.NoError(t, storage.CreateTenant(ctx, tenant))
-	w := &liveApps{svc: service.NewApplicationService(storage, storage, clock, crypto), storage: storage, clock: clock, tenant: tenant.ID}
+	w := &liveApps{svc: newAppServiceOnly(storage, storage, clock, crypto), storage: storage, clock: clock, tenant: tenant.ID}
 	w.confidential = model.ApplicationProfile{ID: uuid.New(), TenantID: tenant.ID, ProfileName: "confidential", IsEnabled: true, TokenEndpointAuthMethod: model.AuthMethodClientSecretBasic}
 	w.public = model.ApplicationProfile{ID: uuid.New(), TenantID: tenant.ID, ProfileName: "public", IsEnabled: true, TokenEndpointAuthMethod: model.AuthMethodNone}
 	w.group = model.ApplicationGroup{ID: uuid.New(), TenantID: tenant.ID, GroupName: "web", IsEnabled: true, RedirectURIs: []string{"https://app.example.com/cb"}}
@@ -58,7 +58,7 @@ func (w *liveApps) create(t *testing.T, clientID string, profile model.Applicati
 	t.Helper()
 	var shown string
 	app, err := w.svc.CreateApplication(context.Background(), port.CreateApplicationCommand{
-		TenantID: w.tenant, ClientID: clientID, ApplicationName: "App " + clientID, ProfileID: profile.ID, GroupID: w.group.ID,
+		Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: clientID, ApplicationName: "App " + clientID, ProfileID: profile.ID, GroupID: w.group.ID,
 		OnDelivery: func(secret string) error { shown = secret; return nil },
 	})
 	require.NoError(t, err)
@@ -110,7 +110,7 @@ func TestApplicationService_CreateApplication_AFailedDeliveryLeavesNoClientBehin
 	w := newLiveApps(t)
 
 	app, err := w.svc.CreateApplication(context.Background(), port.CreateApplicationCommand{
-		TenantID: w.tenant, ClientID: "lost", ApplicationName: "Lost", ProfileID: w.confidential.ID, GroupID: w.group.ID,
+		Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "lost", ApplicationName: "Lost", ProfileID: w.confidential.ID, GroupID: w.group.ID,
 		OnDelivery: func(string) error { return errors.New("the browser went away") },
 	})
 
@@ -125,7 +125,7 @@ func TestApplicationService_CreateApplication_RefusesWhatTheStorageRefuses(t *te
 	w.create(t, "taken", w.confidential)
 	create := func(clientID string, profile, group uuid.UUID) error {
 		_, err := w.svc.CreateApplication(context.Background(), port.CreateApplicationCommand{
-			TenantID: w.tenant, ClientID: clientID, ApplicationName: "x", ProfileID: profile, GroupID: group,
+			Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: clientID, ApplicationName: "x", ProfileID: profile, GroupID: group,
 			OnDelivery: func(string) error { return nil },
 		})
 		return err
@@ -142,7 +142,7 @@ func TestApplicationService_ResetApplicationSecret_ReplacesTheStoredHashWithTheO
 
 	var shown string
 	err := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{
-		TenantID: w.tenant, ClientID: "billing", OnDelivery: func(secret string) error { shown = secret; return nil },
+		Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing", OnDelivery: func(secret string) error { shown = secret; return nil },
 	})
 
 	require.NoError(t, err)
@@ -159,7 +159,7 @@ func TestApplicationService_ResetApplicationSecret_AFailedDeliveryKeepsTheOldSec
 	created, _ := w.create(t, "billing", w.confidential)
 
 	err := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{
-		TenantID: w.tenant, ClientID: "billing", OnDelivery: func(string) error { return errors.New("the browser went away") },
+		Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing", OnDelivery: func(string) error { return errors.New("the browser went away") },
 	})
 
 	require.Error(t, err)
@@ -171,9 +171,9 @@ func TestApplicationService_ResetApplicationSecret_RefusesWhatHasNoSecretToReset
 	w.create(t, "spa", w.public)
 	deliver := func(string) error { t.Error("nothing was generated, so nothing is shown"); return nil }
 
-	publicErr := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{TenantID: w.tenant, ClientID: "spa", OnDelivery: deliver})
-	unknownErr := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{TenantID: w.tenant, ClientID: "ghost", OnDelivery: deliver})
-	noCallback := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{TenantID: w.tenant, ClientID: "spa"})
+	publicErr := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "spa", OnDelivery: deliver})
+	unknownErr := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "ghost", OnDelivery: deliver})
+	noCallback := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "spa"})
 
 	assert.ErrorContains(t, publicErr, "cannot reset secret of a public native application")
 	assert.ErrorIs(t, unknownErr, port.ErrApplicationNotFound)
@@ -184,12 +184,14 @@ func TestApplicationService_ResetApplicationSecret_RefusesWhatHasNoSecretToReset
 func TestApplicationService_ResetApplicationSecret_OnlyInTheTenantOfTheClient(t *testing.T) {
 	w := newLiveApps(t)
 	w.create(t, "billing", w.confidential)
+	other := model.Tenant{ID: uuid.New(), Name: "Other", Domain: "other.example.com", IsActive: true}
+	require.NoError(t, w.storage.CreateTenant(context.Background(), other))
 
 	err := w.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{
-		TenantID: uuid.New(), ClientID: "billing", OnDelivery: func(string) error { return nil },
+		Actor: actorOf(other.ID), TenantID: other.ID, ClientID: "billing", OnDelivery: func(string) error { return nil },
 	})
 
-	assert.ErrorIs(t, err, port.ErrApplicationNotFound)
+	assert.ErrorIs(t, err, port.ErrApplicationNotFound, "the client of another tenant is not found, so its secret is not touched")
 }
 
 func TestApplicationService_ToggleApplicationStatus_SwitchesBothWaysAndStampsTheChange(t *testing.T) {
@@ -197,10 +199,10 @@ func TestApplicationService_ToggleApplicationStatus_SwitchesBothWaysAndStampsThe
 	w.create(t, "billing", w.confidential)
 	w.clock.Advance(time.Hour)
 
-	off, err := w.svc.ToggleApplicationStatus(context.Background(), w.tenant, "billing")
+	off, err := w.svc.ToggleApplicationStatus(context.Background(), port.ToggleApplicationStatusCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing"})
 	require.NoError(t, err)
 	offStored := w.stored(t, "billing")
-	on, err := w.svc.ToggleApplicationStatus(context.Background(), w.tenant, "billing")
+	on, err := w.svc.ToggleApplicationStatus(context.Background(), port.ToggleApplicationStatusCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing"})
 	require.NoError(t, err)
 
 	assert.False(t, off.IsEnabled)
@@ -213,7 +215,7 @@ func TestApplicationService_ToggleApplicationStatus_SwitchesBothWaysAndStampsThe
 func TestApplicationService_ToggleApplicationStatus_RefusesAnUnknownClient(t *testing.T) {
 	w := newLiveApps(t)
 
-	_, err := w.svc.ToggleApplicationStatus(context.Background(), w.tenant, "ghost")
+	_, err := w.svc.ToggleApplicationStatus(context.Background(), port.ToggleApplicationStatusCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "ghost"})
 
 	assert.ErrorIs(t, err, port.ErrApplicationNotFound)
 }
@@ -225,7 +227,7 @@ func TestApplicationService_UpdateApplication_ChangesTheNameProfileAndGroupAndKe
 	require.NoError(t, w.storage.CreateApplicationGroup(context.Background(), w.tenant, other))
 
 	err := w.svc.UpdateApplication(context.Background(), port.UpdateApplicationCommand{
-		TenantID: w.tenant, ClientID: "billing", ApplicationName: "Renamed", ProfileID: w.public.ID, GroupID: other.ID,
+		Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing", ApplicationName: "Renamed", ProfileID: w.public.ID, GroupID: other.ID,
 	})
 
 	require.NoError(t, err)
@@ -243,7 +245,7 @@ func TestApplicationService_UpdateApplication_RefusesWhatTheStorageRefuses(t *te
 	w.create(t, "billing", w.confidential)
 	update := func(clientID string, profile, group uuid.UUID) error {
 		return w.svc.UpdateApplication(context.Background(), port.UpdateApplicationCommand{
-			TenantID: w.tenant, ClientID: clientID, ApplicationName: "x", ProfileID: profile, GroupID: group,
+			Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: clientID, ApplicationName: "x", ProfileID: profile, GroupID: group,
 		})
 	}
 
@@ -257,11 +259,11 @@ func TestApplicationService_DeleteApplication_RemovesItAndRefusesWhatIsNotThere(
 	w := newLiveApps(t)
 	w.create(t, "billing", w.confidential)
 
-	require.NoError(t, w.svc.DeleteApplication(context.Background(), w.tenant, "billing"))
+	require.NoError(t, w.svc.DeleteApplication(context.Background(), port.DeleteApplicationCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing"}))
 
 	_, _, _, gone := w.storage.GetApplicationByClientID(context.Background(), w.tenant, "billing")
 	assert.ErrorIs(t, gone, port.ErrApplicationNotFound)
-	assert.ErrorIs(t, w.svc.DeleteApplication(context.Background(), w.tenant, "billing"), port.ErrApplicationNotFound, "twice")
+	assert.ErrorIs(t, w.svc.DeleteApplication(context.Background(), port.DeleteApplicationCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "billing"}), port.ErrApplicationNotFound, "twice")
 }
 
 func TestApplicationService_TheSystemApplicationsAreReadOnlyEvenForTheRealStorage(t *testing.T) {
@@ -269,8 +271,8 @@ func TestApplicationService_TheSystemApplicationsAreReadOnlyEvenForTheRealStorag
 	system := model.Application{ID: uuid.New(), TenantID: w.tenant, ProfileID: w.confidential.ID, GroupID: w.group.ID, ClientID: "console", ApplicationName: "Console", IsEnabled: true, IsSystem: true}
 	require.NoError(t, w.storage.CreateApplication(context.Background(), w.tenant, system))
 
-	assert.ErrorIs(t, w.svc.DeleteApplication(context.Background(), w.tenant, "console"), port.ErrSystemManaged)
-	_, toggle := w.svc.ToggleApplicationStatus(context.Background(), w.tenant, "console")
+	assert.ErrorIs(t, w.svc.DeleteApplication(context.Background(), port.DeleteApplicationCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "console"}), port.ErrSystemManaged)
+	_, toggle := w.svc.ToggleApplicationStatus(context.Background(), port.ToggleApplicationStatusCommand{Actor: actorOf(w.tenant), TenantID: w.tenant, ClientID: "console"})
 	assert.ErrorIs(t, toggle, port.ErrSystemManaged)
 	assert.NoError(t, func() error {
 		_, _, _, err := w.storage.GetApplicationByClientID(context.Background(), w.tenant, "console")

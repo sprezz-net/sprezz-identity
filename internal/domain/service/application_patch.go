@@ -20,6 +20,9 @@ func enabledOrStored(explicit *bool, stored bool) bool {
 // and the result goes through the same validated update path as a full save, so system-object protection and
 // routing validation apply unchanged. A failing section never loses edits made to the others.
 func (s *ApplicationService) PatchGroup(ctx context.Context, cmd port.PatchGroupCommand) error {
+	if _, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID); err != nil {
+		return err
+	}
 	existing, err := s.adminStorage.GetApplicationGroupByID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating group: %w", err)
@@ -31,6 +34,8 @@ func (s *ApplicationService) PatchGroup(ctx context.Context, cmd port.PatchGroup
 	}
 
 	update := updateCommandFromGroup(existing)
+	// The tenant that was authorized is the one that is written to, whatever the stored row says.
+	update.Actor, update.TenantID = cmd.Actor, cmd.TenantID
 	if err := overlayGroupSection(&update, cmd); err != nil {
 		return err
 	}
@@ -88,6 +93,9 @@ func overlayGroupSection(update *port.UpdateGroupCommand, cmd port.PatchGroupCom
 
 // PatchProfile saves one section of a security profile with the same semantics as PatchGroup.
 func (s *ApplicationService) PatchProfile(ctx context.Context, cmd port.PatchProfileCommand) error {
+	if _, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID); err != nil {
+		return err
+	}
 	existing, err := s.adminStorage.GetApplicationProfileByID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating profile: %w", err)
@@ -97,6 +105,7 @@ func (s *ApplicationService) PatchProfile(ctx context.Context, cmd port.PatchPro
 	}
 
 	update := updateCommandFromProfile(existing)
+	update.Actor, update.TenantID = cmd.Actor, cmd.TenantID
 	if err := overlayProfileSection(&update, cmd); err != nil {
 		return err
 	}

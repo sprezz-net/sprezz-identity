@@ -42,23 +42,23 @@ type AdminApplicationUseCaseMock struct {
 	beforeCreateProfileCounter uint64
 	CreateProfileMock          mAdminApplicationUseCaseMockCreateProfile
 
-	funcDeleteApplication          func(ctx context.Context, tenantID uuid.UUID, clientID string) (err error)
+	funcDeleteApplication          func(ctx context.Context, cmd mm_port.DeleteApplicationCommand) (err error)
 	funcDeleteApplicationOrigin    string
-	inspectFuncDeleteApplication   func(ctx context.Context, tenantID uuid.UUID, clientID string)
+	inspectFuncDeleteApplication   func(ctx context.Context, cmd mm_port.DeleteApplicationCommand)
 	afterDeleteApplicationCounter  uint64
 	beforeDeleteApplicationCounter uint64
 	DeleteApplicationMock          mAdminApplicationUseCaseMockDeleteApplication
 
-	funcDeleteGroup          func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) (err error)
+	funcDeleteGroup          func(ctx context.Context, cmd mm_port.DeleteGroupCommand) (err error)
 	funcDeleteGroupOrigin    string
-	inspectFuncDeleteGroup   func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID)
+	inspectFuncDeleteGroup   func(ctx context.Context, cmd mm_port.DeleteGroupCommand)
 	afterDeleteGroupCounter  uint64
 	beforeDeleteGroupCounter uint64
 	DeleteGroupMock          mAdminApplicationUseCaseMockDeleteGroup
 
-	funcDeleteProfile          func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) (err error)
+	funcDeleteProfile          func(ctx context.Context, cmd mm_port.DeleteProfileCommand) (err error)
 	funcDeleteProfileOrigin    string
-	inspectFuncDeleteProfile   func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID)
+	inspectFuncDeleteProfile   func(ctx context.Context, cmd mm_port.DeleteProfileCommand)
 	afterDeleteProfileCounter  uint64
 	beforeDeleteProfileCounter uint64
 	DeleteProfileMock          mAdminApplicationUseCaseMockDeleteProfile
@@ -147,9 +147,9 @@ type AdminApplicationUseCaseMock struct {
 	beforeResetApplicationSecretCounter uint64
 	ResetApplicationSecretMock          mAdminApplicationUseCaseMockResetApplicationSecret
 
-	funcToggleApplicationStatus          func(ctx context.Context, tenantID uuid.UUID, clientID string) (ap1 *model.Application, err error)
+	funcToggleApplicationStatus          func(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand) (ap1 *model.Application, err error)
 	funcToggleApplicationStatusOrigin    string
-	inspectFuncToggleApplicationStatus   func(ctx context.Context, tenantID uuid.UUID, clientID string)
+	inspectFuncToggleApplicationStatus   func(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand)
 	afterToggleApplicationStatusCounter  uint64
 	beforeToggleApplicationStatusCounter uint64
 	ToggleApplicationStatusMock          mAdminApplicationUseCaseMockToggleApplicationStatus
@@ -1310,16 +1310,14 @@ type AdminApplicationUseCaseMockDeleteApplicationExpectation struct {
 
 // AdminApplicationUseCaseMockDeleteApplicationParams contains parameters of the AdminApplicationUseCase.DeleteApplication
 type AdminApplicationUseCaseMockDeleteApplicationParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	clientID string
+	ctx context.Context
+	cmd mm_port.DeleteApplicationCommand
 }
 
 // AdminApplicationUseCaseMockDeleteApplicationParamPtrs contains pointers to parameters of the AdminApplicationUseCase.DeleteApplication
 type AdminApplicationUseCaseMockDeleteApplicationParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	clientID *string
+	ctx *context.Context
+	cmd *mm_port.DeleteApplicationCommand
 }
 
 // AdminApplicationUseCaseMockDeleteApplicationResults contains results of the AdminApplicationUseCase.DeleteApplication
@@ -1329,10 +1327,9 @@ type AdminApplicationUseCaseMockDeleteApplicationResults struct {
 
 // AdminApplicationUseCaseMockDeleteApplicationOrigins contains origins of expectations of the AdminApplicationUseCase.DeleteApplication
 type AdminApplicationUseCaseMockDeleteApplicationExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originClientID string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -1346,7 +1343,7 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Option
 }
 
 // Expect sets up expected params for AdminApplicationUseCase.DeleteApplication
-func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Expect(ctx context.Context, tenantID uuid.UUID, clientID string) *mAdminApplicationUseCaseMockDeleteApplication {
+func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Expect(ctx context.Context, cmd mm_port.DeleteApplicationCommand) *mAdminApplicationUseCaseMockDeleteApplication {
 	if mmDeleteApplication.mock.funcDeleteApplication != nil {
 		mmDeleteApplication.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteApplication mock is already set by Set")
 	}
@@ -1359,7 +1356,7 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Expect
 		mmDeleteApplication.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteApplication mock is already set by ExpectParams functions")
 	}
 
-	mmDeleteApplication.defaultExpectation.params = &AdminApplicationUseCaseMockDeleteApplicationParams{ctx, tenantID, clientID}
+	mmDeleteApplication.defaultExpectation.params = &AdminApplicationUseCaseMockDeleteApplicationParams{ctx, cmd}
 	mmDeleteApplication.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmDeleteApplication.expectations {
 		if minimock.Equal(e.params, mmDeleteApplication.defaultExpectation.params) {
@@ -1393,8 +1390,8 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Expect
 	return mmDeleteApplication
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for AdminApplicationUseCase.DeleteApplication
-func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) ExpectTenantIDParam2(tenantID uuid.UUID) *mAdminApplicationUseCaseMockDeleteApplication {
+// ExpectCmdParam2 sets up expected param cmd for AdminApplicationUseCase.DeleteApplication
+func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) ExpectCmdParam2(cmd mm_port.DeleteApplicationCommand) *mAdminApplicationUseCaseMockDeleteApplication {
 	if mmDeleteApplication.mock.funcDeleteApplication != nil {
 		mmDeleteApplication.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteApplication mock is already set by Set")
 	}
@@ -1410,37 +1407,14 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Expect
 	if mmDeleteApplication.defaultExpectation.paramPtrs == nil {
 		mmDeleteApplication.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockDeleteApplicationParamPtrs{}
 	}
-	mmDeleteApplication.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmDeleteApplication.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmDeleteApplication
-}
-
-// ExpectClientIDParam3 sets up expected param clientID for AdminApplicationUseCase.DeleteApplication
-func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) ExpectClientIDParam3(clientID string) *mAdminApplicationUseCaseMockDeleteApplication {
-	if mmDeleteApplication.mock.funcDeleteApplication != nil {
-		mmDeleteApplication.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteApplication mock is already set by Set")
-	}
-
-	if mmDeleteApplication.defaultExpectation == nil {
-		mmDeleteApplication.defaultExpectation = &AdminApplicationUseCaseMockDeleteApplicationExpectation{}
-	}
-
-	if mmDeleteApplication.defaultExpectation.params != nil {
-		mmDeleteApplication.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteApplication mock is already set by Expect")
-	}
-
-	if mmDeleteApplication.defaultExpectation.paramPtrs == nil {
-		mmDeleteApplication.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockDeleteApplicationParamPtrs{}
-	}
-	mmDeleteApplication.defaultExpectation.paramPtrs.clientID = &clientID
-	mmDeleteApplication.defaultExpectation.expectationOrigins.originClientID = minimock.CallerInfo(1)
+	mmDeleteApplication.defaultExpectation.paramPtrs.cmd = &cmd
+	mmDeleteApplication.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmDeleteApplication
 }
 
 // Inspect accepts an inspector function that has same arguments as the AdminApplicationUseCase.DeleteApplication
-func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Inspect(f func(ctx context.Context, tenantID uuid.UUID, clientID string)) *mAdminApplicationUseCaseMockDeleteApplication {
+func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Inspect(f func(ctx context.Context, cmd mm_port.DeleteApplicationCommand)) *mAdminApplicationUseCaseMockDeleteApplication {
 	if mmDeleteApplication.mock.inspectFuncDeleteApplication != nil {
 		mmDeleteApplication.mock.t.Fatalf("Inspect function is already set for AdminApplicationUseCaseMock.DeleteApplication")
 	}
@@ -1465,7 +1439,7 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Return
 }
 
 // Set uses given function f to mock the AdminApplicationUseCase.DeleteApplication method
-func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Set(f func(ctx context.Context, tenantID uuid.UUID, clientID string) (err error)) *AdminApplicationUseCaseMock {
+func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Set(f func(ctx context.Context, cmd mm_port.DeleteApplicationCommand) (err error)) *AdminApplicationUseCaseMock {
 	if mmDeleteApplication.defaultExpectation != nil {
 		mmDeleteApplication.mock.t.Fatalf("Default expectation is already set for the AdminApplicationUseCase.DeleteApplication method")
 	}
@@ -1481,14 +1455,14 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) Set(f 
 
 // When sets expectation for the AdminApplicationUseCase.DeleteApplication which will trigger the result defined by the following
 // Then helper
-func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) When(ctx context.Context, tenantID uuid.UUID, clientID string) *AdminApplicationUseCaseMockDeleteApplicationExpectation {
+func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) When(ctx context.Context, cmd mm_port.DeleteApplicationCommand) *AdminApplicationUseCaseMockDeleteApplicationExpectation {
 	if mmDeleteApplication.mock.funcDeleteApplication != nil {
 		mmDeleteApplication.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteApplication mock is already set by Set")
 	}
 
 	expectation := &AdminApplicationUseCaseMockDeleteApplicationExpectation{
 		mock:               mmDeleteApplication.mock,
-		params:             &AdminApplicationUseCaseMockDeleteApplicationParams{ctx, tenantID, clientID},
+		params:             &AdminApplicationUseCaseMockDeleteApplicationParams{ctx, cmd},
 		expectationOrigins: AdminApplicationUseCaseMockDeleteApplicationExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmDeleteApplication.expectations = append(mmDeleteApplication.expectations, expectation)
@@ -1523,17 +1497,17 @@ func (mmDeleteApplication *mAdminApplicationUseCaseMockDeleteApplication) invoca
 }
 
 // DeleteApplication implements mm_port.AdminApplicationUseCase
-func (mmDeleteApplication *AdminApplicationUseCaseMock) DeleteApplication(ctx context.Context, tenantID uuid.UUID, clientID string) (err error) {
+func (mmDeleteApplication *AdminApplicationUseCaseMock) DeleteApplication(ctx context.Context, cmd mm_port.DeleteApplicationCommand) (err error) {
 	mm_atomic.AddUint64(&mmDeleteApplication.beforeDeleteApplicationCounter, 1)
 	defer mm_atomic.AddUint64(&mmDeleteApplication.afterDeleteApplicationCounter, 1)
 
 	mmDeleteApplication.t.Helper()
 
 	if mmDeleteApplication.inspectFuncDeleteApplication != nil {
-		mmDeleteApplication.inspectFuncDeleteApplication(ctx, tenantID, clientID)
+		mmDeleteApplication.inspectFuncDeleteApplication(ctx, cmd)
 	}
 
-	mm_params := AdminApplicationUseCaseMockDeleteApplicationParams{ctx, tenantID, clientID}
+	mm_params := AdminApplicationUseCaseMockDeleteApplicationParams{ctx, cmd}
 
 	// Record call args
 	mmDeleteApplication.DeleteApplicationMock.mutex.Lock()
@@ -1552,7 +1526,7 @@ func (mmDeleteApplication *AdminApplicationUseCaseMock) DeleteApplication(ctx co
 		mm_want := mmDeleteApplication.DeleteApplicationMock.defaultExpectation.params
 		mm_want_ptrs := mmDeleteApplication.DeleteApplicationMock.defaultExpectation.paramPtrs
 
-		mm_got := AdminApplicationUseCaseMockDeleteApplicationParams{ctx, tenantID, clientID}
+		mm_got := AdminApplicationUseCaseMockDeleteApplicationParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -1561,14 +1535,9 @@ func (mmDeleteApplication *AdminApplicationUseCaseMock) DeleteApplication(ctx co
 					mmDeleteApplication.DeleteApplicationMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmDeleteApplication.t.Errorf("AdminApplicationUseCaseMock.DeleteApplication got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteApplication.DeleteApplicationMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.clientID != nil && !minimock.Equal(*mm_want_ptrs.clientID, mm_got.clientID) {
-				mmDeleteApplication.t.Errorf("AdminApplicationUseCaseMock.DeleteApplication got unexpected parameter clientID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteApplication.DeleteApplicationMock.defaultExpectation.expectationOrigins.originClientID, *mm_want_ptrs.clientID, mm_got.clientID, minimock.Diff(*mm_want_ptrs.clientID, mm_got.clientID))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmDeleteApplication.t.Errorf("AdminApplicationUseCaseMock.DeleteApplication got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteApplication.DeleteApplicationMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -1583,9 +1552,9 @@ func (mmDeleteApplication *AdminApplicationUseCaseMock) DeleteApplication(ctx co
 		return (*mm_results).err
 	}
 	if mmDeleteApplication.funcDeleteApplication != nil {
-		return mmDeleteApplication.funcDeleteApplication(ctx, tenantID, clientID)
+		return mmDeleteApplication.funcDeleteApplication(ctx, cmd)
 	}
-	mmDeleteApplication.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.DeleteApplication. %v %v %v", ctx, tenantID, clientID)
+	mmDeleteApplication.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.DeleteApplication. %v %v", ctx, cmd)
 	return
 }
 
@@ -1683,16 +1652,14 @@ type AdminApplicationUseCaseMockDeleteGroupExpectation struct {
 
 // AdminApplicationUseCaseMockDeleteGroupParams contains parameters of the AdminApplicationUseCase.DeleteGroup
 type AdminApplicationUseCaseMockDeleteGroupParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	id       uuid.UUID
+	ctx context.Context
+	cmd mm_port.DeleteGroupCommand
 }
 
 // AdminApplicationUseCaseMockDeleteGroupParamPtrs contains pointers to parameters of the AdminApplicationUseCase.DeleteGroup
 type AdminApplicationUseCaseMockDeleteGroupParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	id       *uuid.UUID
+	ctx *context.Context
+	cmd *mm_port.DeleteGroupCommand
 }
 
 // AdminApplicationUseCaseMockDeleteGroupResults contains results of the AdminApplicationUseCase.DeleteGroup
@@ -1702,10 +1669,9 @@ type AdminApplicationUseCaseMockDeleteGroupResults struct {
 
 // AdminApplicationUseCaseMockDeleteGroupOrigins contains origins of expectations of the AdminApplicationUseCase.DeleteGroup
 type AdminApplicationUseCaseMockDeleteGroupExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originId       string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -1719,7 +1685,7 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Optional() *mAdmin
 }
 
 // Expect sets up expected params for AdminApplicationUseCase.DeleteGroup
-func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Expect(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) *mAdminApplicationUseCaseMockDeleteGroup {
+func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Expect(ctx context.Context, cmd mm_port.DeleteGroupCommand) *mAdminApplicationUseCaseMockDeleteGroup {
 	if mmDeleteGroup.mock.funcDeleteGroup != nil {
 		mmDeleteGroup.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteGroup mock is already set by Set")
 	}
@@ -1732,7 +1698,7 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Expect(ctx context
 		mmDeleteGroup.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteGroup mock is already set by ExpectParams functions")
 	}
 
-	mmDeleteGroup.defaultExpectation.params = &AdminApplicationUseCaseMockDeleteGroupParams{ctx, tenantID, id}
+	mmDeleteGroup.defaultExpectation.params = &AdminApplicationUseCaseMockDeleteGroupParams{ctx, cmd}
 	mmDeleteGroup.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmDeleteGroup.expectations {
 		if minimock.Equal(e.params, mmDeleteGroup.defaultExpectation.params) {
@@ -1766,8 +1732,8 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) ExpectCtxParam1(ct
 	return mmDeleteGroup
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for AdminApplicationUseCase.DeleteGroup
-func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) ExpectTenantIDParam2(tenantID uuid.UUID) *mAdminApplicationUseCaseMockDeleteGroup {
+// ExpectCmdParam2 sets up expected param cmd for AdminApplicationUseCase.DeleteGroup
+func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) ExpectCmdParam2(cmd mm_port.DeleteGroupCommand) *mAdminApplicationUseCaseMockDeleteGroup {
 	if mmDeleteGroup.mock.funcDeleteGroup != nil {
 		mmDeleteGroup.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteGroup mock is already set by Set")
 	}
@@ -1783,37 +1749,14 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) ExpectTenantIDPara
 	if mmDeleteGroup.defaultExpectation.paramPtrs == nil {
 		mmDeleteGroup.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockDeleteGroupParamPtrs{}
 	}
-	mmDeleteGroup.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmDeleteGroup.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmDeleteGroup
-}
-
-// ExpectIdParam3 sets up expected param id for AdminApplicationUseCase.DeleteGroup
-func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) ExpectIdParam3(id uuid.UUID) *mAdminApplicationUseCaseMockDeleteGroup {
-	if mmDeleteGroup.mock.funcDeleteGroup != nil {
-		mmDeleteGroup.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteGroup mock is already set by Set")
-	}
-
-	if mmDeleteGroup.defaultExpectation == nil {
-		mmDeleteGroup.defaultExpectation = &AdminApplicationUseCaseMockDeleteGroupExpectation{}
-	}
-
-	if mmDeleteGroup.defaultExpectation.params != nil {
-		mmDeleteGroup.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteGroup mock is already set by Expect")
-	}
-
-	if mmDeleteGroup.defaultExpectation.paramPtrs == nil {
-		mmDeleteGroup.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockDeleteGroupParamPtrs{}
-	}
-	mmDeleteGroup.defaultExpectation.paramPtrs.id = &id
-	mmDeleteGroup.defaultExpectation.expectationOrigins.originId = minimock.CallerInfo(1)
+	mmDeleteGroup.defaultExpectation.paramPtrs.cmd = &cmd
+	mmDeleteGroup.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmDeleteGroup
 }
 
 // Inspect accepts an inspector function that has same arguments as the AdminApplicationUseCase.DeleteGroup
-func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Inspect(f func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID)) *mAdminApplicationUseCaseMockDeleteGroup {
+func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Inspect(f func(ctx context.Context, cmd mm_port.DeleteGroupCommand)) *mAdminApplicationUseCaseMockDeleteGroup {
 	if mmDeleteGroup.mock.inspectFuncDeleteGroup != nil {
 		mmDeleteGroup.mock.t.Fatalf("Inspect function is already set for AdminApplicationUseCaseMock.DeleteGroup")
 	}
@@ -1838,7 +1781,7 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Return(err error) 
 }
 
 // Set uses given function f to mock the AdminApplicationUseCase.DeleteGroup method
-func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Set(f func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) (err error)) *AdminApplicationUseCaseMock {
+func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Set(f func(ctx context.Context, cmd mm_port.DeleteGroupCommand) (err error)) *AdminApplicationUseCaseMock {
 	if mmDeleteGroup.defaultExpectation != nil {
 		mmDeleteGroup.mock.t.Fatalf("Default expectation is already set for the AdminApplicationUseCase.DeleteGroup method")
 	}
@@ -1854,14 +1797,14 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) Set(f func(ctx con
 
 // When sets expectation for the AdminApplicationUseCase.DeleteGroup which will trigger the result defined by the following
 // Then helper
-func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) When(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) *AdminApplicationUseCaseMockDeleteGroupExpectation {
+func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) When(ctx context.Context, cmd mm_port.DeleteGroupCommand) *AdminApplicationUseCaseMockDeleteGroupExpectation {
 	if mmDeleteGroup.mock.funcDeleteGroup != nil {
 		mmDeleteGroup.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteGroup mock is already set by Set")
 	}
 
 	expectation := &AdminApplicationUseCaseMockDeleteGroupExpectation{
 		mock:               mmDeleteGroup.mock,
-		params:             &AdminApplicationUseCaseMockDeleteGroupParams{ctx, tenantID, id},
+		params:             &AdminApplicationUseCaseMockDeleteGroupParams{ctx, cmd},
 		expectationOrigins: AdminApplicationUseCaseMockDeleteGroupExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmDeleteGroup.expectations = append(mmDeleteGroup.expectations, expectation)
@@ -1896,17 +1839,17 @@ func (mmDeleteGroup *mAdminApplicationUseCaseMockDeleteGroup) invocationsDone() 
 }
 
 // DeleteGroup implements mm_port.AdminApplicationUseCase
-func (mmDeleteGroup *AdminApplicationUseCaseMock) DeleteGroup(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) (err error) {
+func (mmDeleteGroup *AdminApplicationUseCaseMock) DeleteGroup(ctx context.Context, cmd mm_port.DeleteGroupCommand) (err error) {
 	mm_atomic.AddUint64(&mmDeleteGroup.beforeDeleteGroupCounter, 1)
 	defer mm_atomic.AddUint64(&mmDeleteGroup.afterDeleteGroupCounter, 1)
 
 	mmDeleteGroup.t.Helper()
 
 	if mmDeleteGroup.inspectFuncDeleteGroup != nil {
-		mmDeleteGroup.inspectFuncDeleteGroup(ctx, tenantID, id)
+		mmDeleteGroup.inspectFuncDeleteGroup(ctx, cmd)
 	}
 
-	mm_params := AdminApplicationUseCaseMockDeleteGroupParams{ctx, tenantID, id}
+	mm_params := AdminApplicationUseCaseMockDeleteGroupParams{ctx, cmd}
 
 	// Record call args
 	mmDeleteGroup.DeleteGroupMock.mutex.Lock()
@@ -1925,7 +1868,7 @@ func (mmDeleteGroup *AdminApplicationUseCaseMock) DeleteGroup(ctx context.Contex
 		mm_want := mmDeleteGroup.DeleteGroupMock.defaultExpectation.params
 		mm_want_ptrs := mmDeleteGroup.DeleteGroupMock.defaultExpectation.paramPtrs
 
-		mm_got := AdminApplicationUseCaseMockDeleteGroupParams{ctx, tenantID, id}
+		mm_got := AdminApplicationUseCaseMockDeleteGroupParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -1934,14 +1877,9 @@ func (mmDeleteGroup *AdminApplicationUseCaseMock) DeleteGroup(ctx context.Contex
 					mmDeleteGroup.DeleteGroupMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmDeleteGroup.t.Errorf("AdminApplicationUseCaseMock.DeleteGroup got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteGroup.DeleteGroupMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.id != nil && !minimock.Equal(*mm_want_ptrs.id, mm_got.id) {
-				mmDeleteGroup.t.Errorf("AdminApplicationUseCaseMock.DeleteGroup got unexpected parameter id, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteGroup.DeleteGroupMock.defaultExpectation.expectationOrigins.originId, *mm_want_ptrs.id, mm_got.id, minimock.Diff(*mm_want_ptrs.id, mm_got.id))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmDeleteGroup.t.Errorf("AdminApplicationUseCaseMock.DeleteGroup got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteGroup.DeleteGroupMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -1956,9 +1894,9 @@ func (mmDeleteGroup *AdminApplicationUseCaseMock) DeleteGroup(ctx context.Contex
 		return (*mm_results).err
 	}
 	if mmDeleteGroup.funcDeleteGroup != nil {
-		return mmDeleteGroup.funcDeleteGroup(ctx, tenantID, id)
+		return mmDeleteGroup.funcDeleteGroup(ctx, cmd)
 	}
-	mmDeleteGroup.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.DeleteGroup. %v %v %v", ctx, tenantID, id)
+	mmDeleteGroup.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.DeleteGroup. %v %v", ctx, cmd)
 	return
 }
 
@@ -2056,16 +1994,14 @@ type AdminApplicationUseCaseMockDeleteProfileExpectation struct {
 
 // AdminApplicationUseCaseMockDeleteProfileParams contains parameters of the AdminApplicationUseCase.DeleteProfile
 type AdminApplicationUseCaseMockDeleteProfileParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	id       uuid.UUID
+	ctx context.Context
+	cmd mm_port.DeleteProfileCommand
 }
 
 // AdminApplicationUseCaseMockDeleteProfileParamPtrs contains pointers to parameters of the AdminApplicationUseCase.DeleteProfile
 type AdminApplicationUseCaseMockDeleteProfileParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	id       *uuid.UUID
+	ctx *context.Context
+	cmd *mm_port.DeleteProfileCommand
 }
 
 // AdminApplicationUseCaseMockDeleteProfileResults contains results of the AdminApplicationUseCase.DeleteProfile
@@ -2075,10 +2011,9 @@ type AdminApplicationUseCaseMockDeleteProfileResults struct {
 
 // AdminApplicationUseCaseMockDeleteProfileOrigins contains origins of expectations of the AdminApplicationUseCase.DeleteProfile
 type AdminApplicationUseCaseMockDeleteProfileExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originId       string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -2092,7 +2027,7 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Optional() *mA
 }
 
 // Expect sets up expected params for AdminApplicationUseCase.DeleteProfile
-func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Expect(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) *mAdminApplicationUseCaseMockDeleteProfile {
+func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Expect(ctx context.Context, cmd mm_port.DeleteProfileCommand) *mAdminApplicationUseCaseMockDeleteProfile {
 	if mmDeleteProfile.mock.funcDeleteProfile != nil {
 		mmDeleteProfile.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteProfile mock is already set by Set")
 	}
@@ -2105,7 +2040,7 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Expect(ctx con
 		mmDeleteProfile.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteProfile mock is already set by ExpectParams functions")
 	}
 
-	mmDeleteProfile.defaultExpectation.params = &AdminApplicationUseCaseMockDeleteProfileParams{ctx, tenantID, id}
+	mmDeleteProfile.defaultExpectation.params = &AdminApplicationUseCaseMockDeleteProfileParams{ctx, cmd}
 	mmDeleteProfile.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmDeleteProfile.expectations {
 		if minimock.Equal(e.params, mmDeleteProfile.defaultExpectation.params) {
@@ -2139,8 +2074,8 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) ExpectCtxParam
 	return mmDeleteProfile
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for AdminApplicationUseCase.DeleteProfile
-func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) ExpectTenantIDParam2(tenantID uuid.UUID) *mAdminApplicationUseCaseMockDeleteProfile {
+// ExpectCmdParam2 sets up expected param cmd for AdminApplicationUseCase.DeleteProfile
+func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) ExpectCmdParam2(cmd mm_port.DeleteProfileCommand) *mAdminApplicationUseCaseMockDeleteProfile {
 	if mmDeleteProfile.mock.funcDeleteProfile != nil {
 		mmDeleteProfile.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteProfile mock is already set by Set")
 	}
@@ -2156,37 +2091,14 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) ExpectTenantID
 	if mmDeleteProfile.defaultExpectation.paramPtrs == nil {
 		mmDeleteProfile.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockDeleteProfileParamPtrs{}
 	}
-	mmDeleteProfile.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmDeleteProfile.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmDeleteProfile
-}
-
-// ExpectIdParam3 sets up expected param id for AdminApplicationUseCase.DeleteProfile
-func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) ExpectIdParam3(id uuid.UUID) *mAdminApplicationUseCaseMockDeleteProfile {
-	if mmDeleteProfile.mock.funcDeleteProfile != nil {
-		mmDeleteProfile.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteProfile mock is already set by Set")
-	}
-
-	if mmDeleteProfile.defaultExpectation == nil {
-		mmDeleteProfile.defaultExpectation = &AdminApplicationUseCaseMockDeleteProfileExpectation{}
-	}
-
-	if mmDeleteProfile.defaultExpectation.params != nil {
-		mmDeleteProfile.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteProfile mock is already set by Expect")
-	}
-
-	if mmDeleteProfile.defaultExpectation.paramPtrs == nil {
-		mmDeleteProfile.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockDeleteProfileParamPtrs{}
-	}
-	mmDeleteProfile.defaultExpectation.paramPtrs.id = &id
-	mmDeleteProfile.defaultExpectation.expectationOrigins.originId = minimock.CallerInfo(1)
+	mmDeleteProfile.defaultExpectation.paramPtrs.cmd = &cmd
+	mmDeleteProfile.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmDeleteProfile
 }
 
 // Inspect accepts an inspector function that has same arguments as the AdminApplicationUseCase.DeleteProfile
-func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Inspect(f func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID)) *mAdminApplicationUseCaseMockDeleteProfile {
+func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Inspect(f func(ctx context.Context, cmd mm_port.DeleteProfileCommand)) *mAdminApplicationUseCaseMockDeleteProfile {
 	if mmDeleteProfile.mock.inspectFuncDeleteProfile != nil {
 		mmDeleteProfile.mock.t.Fatalf("Inspect function is already set for AdminApplicationUseCaseMock.DeleteProfile")
 	}
@@ -2211,7 +2123,7 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Return(err err
 }
 
 // Set uses given function f to mock the AdminApplicationUseCase.DeleteProfile method
-func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Set(f func(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) (err error)) *AdminApplicationUseCaseMock {
+func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Set(f func(ctx context.Context, cmd mm_port.DeleteProfileCommand) (err error)) *AdminApplicationUseCaseMock {
 	if mmDeleteProfile.defaultExpectation != nil {
 		mmDeleteProfile.mock.t.Fatalf("Default expectation is already set for the AdminApplicationUseCase.DeleteProfile method")
 	}
@@ -2227,14 +2139,14 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) Set(f func(ctx
 
 // When sets expectation for the AdminApplicationUseCase.DeleteProfile which will trigger the result defined by the following
 // Then helper
-func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) When(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) *AdminApplicationUseCaseMockDeleteProfileExpectation {
+func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) When(ctx context.Context, cmd mm_port.DeleteProfileCommand) *AdminApplicationUseCaseMockDeleteProfileExpectation {
 	if mmDeleteProfile.mock.funcDeleteProfile != nil {
 		mmDeleteProfile.mock.t.Fatalf("AdminApplicationUseCaseMock.DeleteProfile mock is already set by Set")
 	}
 
 	expectation := &AdminApplicationUseCaseMockDeleteProfileExpectation{
 		mock:               mmDeleteProfile.mock,
-		params:             &AdminApplicationUseCaseMockDeleteProfileParams{ctx, tenantID, id},
+		params:             &AdminApplicationUseCaseMockDeleteProfileParams{ctx, cmd},
 		expectationOrigins: AdminApplicationUseCaseMockDeleteProfileExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmDeleteProfile.expectations = append(mmDeleteProfile.expectations, expectation)
@@ -2269,17 +2181,17 @@ func (mmDeleteProfile *mAdminApplicationUseCaseMockDeleteProfile) invocationsDon
 }
 
 // DeleteProfile implements mm_port.AdminApplicationUseCase
-func (mmDeleteProfile *AdminApplicationUseCaseMock) DeleteProfile(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) (err error) {
+func (mmDeleteProfile *AdminApplicationUseCaseMock) DeleteProfile(ctx context.Context, cmd mm_port.DeleteProfileCommand) (err error) {
 	mm_atomic.AddUint64(&mmDeleteProfile.beforeDeleteProfileCounter, 1)
 	defer mm_atomic.AddUint64(&mmDeleteProfile.afterDeleteProfileCounter, 1)
 
 	mmDeleteProfile.t.Helper()
 
 	if mmDeleteProfile.inspectFuncDeleteProfile != nil {
-		mmDeleteProfile.inspectFuncDeleteProfile(ctx, tenantID, id)
+		mmDeleteProfile.inspectFuncDeleteProfile(ctx, cmd)
 	}
 
-	mm_params := AdminApplicationUseCaseMockDeleteProfileParams{ctx, tenantID, id}
+	mm_params := AdminApplicationUseCaseMockDeleteProfileParams{ctx, cmd}
 
 	// Record call args
 	mmDeleteProfile.DeleteProfileMock.mutex.Lock()
@@ -2298,7 +2210,7 @@ func (mmDeleteProfile *AdminApplicationUseCaseMock) DeleteProfile(ctx context.Co
 		mm_want := mmDeleteProfile.DeleteProfileMock.defaultExpectation.params
 		mm_want_ptrs := mmDeleteProfile.DeleteProfileMock.defaultExpectation.paramPtrs
 
-		mm_got := AdminApplicationUseCaseMockDeleteProfileParams{ctx, tenantID, id}
+		mm_got := AdminApplicationUseCaseMockDeleteProfileParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -2307,14 +2219,9 @@ func (mmDeleteProfile *AdminApplicationUseCaseMock) DeleteProfile(ctx context.Co
 					mmDeleteProfile.DeleteProfileMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmDeleteProfile.t.Errorf("AdminApplicationUseCaseMock.DeleteProfile got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteProfile.DeleteProfileMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.id != nil && !minimock.Equal(*mm_want_ptrs.id, mm_got.id) {
-				mmDeleteProfile.t.Errorf("AdminApplicationUseCaseMock.DeleteProfile got unexpected parameter id, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteProfile.DeleteProfileMock.defaultExpectation.expectationOrigins.originId, *mm_want_ptrs.id, mm_got.id, minimock.Diff(*mm_want_ptrs.id, mm_got.id))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmDeleteProfile.t.Errorf("AdminApplicationUseCaseMock.DeleteProfile got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteProfile.DeleteProfileMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -2329,9 +2236,9 @@ func (mmDeleteProfile *AdminApplicationUseCaseMock) DeleteProfile(ctx context.Co
 		return (*mm_results).err
 	}
 	if mmDeleteProfile.funcDeleteProfile != nil {
-		return mmDeleteProfile.funcDeleteProfile(ctx, tenantID, id)
+		return mmDeleteProfile.funcDeleteProfile(ctx, cmd)
 	}
-	mmDeleteProfile.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.DeleteProfile. %v %v %v", ctx, tenantID, id)
+	mmDeleteProfile.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.DeleteProfile. %v %v", ctx, cmd)
 	return
 }
 
@@ -6730,16 +6637,14 @@ type AdminApplicationUseCaseMockToggleApplicationStatusExpectation struct {
 
 // AdminApplicationUseCaseMockToggleApplicationStatusParams contains parameters of the AdminApplicationUseCase.ToggleApplicationStatus
 type AdminApplicationUseCaseMockToggleApplicationStatusParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	clientID string
+	ctx context.Context
+	cmd mm_port.ToggleApplicationStatusCommand
 }
 
 // AdminApplicationUseCaseMockToggleApplicationStatusParamPtrs contains pointers to parameters of the AdminApplicationUseCase.ToggleApplicationStatus
 type AdminApplicationUseCaseMockToggleApplicationStatusParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	clientID *string
+	ctx *context.Context
+	cmd *mm_port.ToggleApplicationStatusCommand
 }
 
 // AdminApplicationUseCaseMockToggleApplicationStatusResults contains results of the AdminApplicationUseCase.ToggleApplicationStatus
@@ -6750,10 +6655,9 @@ type AdminApplicationUseCaseMockToggleApplicationStatusResults struct {
 
 // AdminApplicationUseCaseMockToggleApplicationStatusOrigins contains origins of expectations of the AdminApplicationUseCase.ToggleApplicationStatus
 type AdminApplicationUseCaseMockToggleApplicationStatusExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originClientID string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -6767,7 +6671,7 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 }
 
 // Expect sets up expected params for AdminApplicationUseCase.ToggleApplicationStatus
-func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) Expect(ctx context.Context, tenantID uuid.UUID, clientID string) *mAdminApplicationUseCaseMockToggleApplicationStatus {
+func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) Expect(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand) *mAdminApplicationUseCaseMockToggleApplicationStatus {
 	if mmToggleApplicationStatus.mock.funcToggleApplicationStatus != nil {
 		mmToggleApplicationStatus.mock.t.Fatalf("AdminApplicationUseCaseMock.ToggleApplicationStatus mock is already set by Set")
 	}
@@ -6780,7 +6684,7 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 		mmToggleApplicationStatus.mock.t.Fatalf("AdminApplicationUseCaseMock.ToggleApplicationStatus mock is already set by ExpectParams functions")
 	}
 
-	mmToggleApplicationStatus.defaultExpectation.params = &AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, tenantID, clientID}
+	mmToggleApplicationStatus.defaultExpectation.params = &AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, cmd}
 	mmToggleApplicationStatus.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmToggleApplicationStatus.expectations {
 		if minimock.Equal(e.params, mmToggleApplicationStatus.defaultExpectation.params) {
@@ -6814,8 +6718,8 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 	return mmToggleApplicationStatus
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for AdminApplicationUseCase.ToggleApplicationStatus
-func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) ExpectTenantIDParam2(tenantID uuid.UUID) *mAdminApplicationUseCaseMockToggleApplicationStatus {
+// ExpectCmdParam2 sets up expected param cmd for AdminApplicationUseCase.ToggleApplicationStatus
+func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) ExpectCmdParam2(cmd mm_port.ToggleApplicationStatusCommand) *mAdminApplicationUseCaseMockToggleApplicationStatus {
 	if mmToggleApplicationStatus.mock.funcToggleApplicationStatus != nil {
 		mmToggleApplicationStatus.mock.t.Fatalf("AdminApplicationUseCaseMock.ToggleApplicationStatus mock is already set by Set")
 	}
@@ -6831,37 +6735,14 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 	if mmToggleApplicationStatus.defaultExpectation.paramPtrs == nil {
 		mmToggleApplicationStatus.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockToggleApplicationStatusParamPtrs{}
 	}
-	mmToggleApplicationStatus.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmToggleApplicationStatus.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmToggleApplicationStatus
-}
-
-// ExpectClientIDParam3 sets up expected param clientID for AdminApplicationUseCase.ToggleApplicationStatus
-func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) ExpectClientIDParam3(clientID string) *mAdminApplicationUseCaseMockToggleApplicationStatus {
-	if mmToggleApplicationStatus.mock.funcToggleApplicationStatus != nil {
-		mmToggleApplicationStatus.mock.t.Fatalf("AdminApplicationUseCaseMock.ToggleApplicationStatus mock is already set by Set")
-	}
-
-	if mmToggleApplicationStatus.defaultExpectation == nil {
-		mmToggleApplicationStatus.defaultExpectation = &AdminApplicationUseCaseMockToggleApplicationStatusExpectation{}
-	}
-
-	if mmToggleApplicationStatus.defaultExpectation.params != nil {
-		mmToggleApplicationStatus.mock.t.Fatalf("AdminApplicationUseCaseMock.ToggleApplicationStatus mock is already set by Expect")
-	}
-
-	if mmToggleApplicationStatus.defaultExpectation.paramPtrs == nil {
-		mmToggleApplicationStatus.defaultExpectation.paramPtrs = &AdminApplicationUseCaseMockToggleApplicationStatusParamPtrs{}
-	}
-	mmToggleApplicationStatus.defaultExpectation.paramPtrs.clientID = &clientID
-	mmToggleApplicationStatus.defaultExpectation.expectationOrigins.originClientID = minimock.CallerInfo(1)
+	mmToggleApplicationStatus.defaultExpectation.paramPtrs.cmd = &cmd
+	mmToggleApplicationStatus.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmToggleApplicationStatus
 }
 
 // Inspect accepts an inspector function that has same arguments as the AdminApplicationUseCase.ToggleApplicationStatus
-func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) Inspect(f func(ctx context.Context, tenantID uuid.UUID, clientID string)) *mAdminApplicationUseCaseMockToggleApplicationStatus {
+func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) Inspect(f func(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand)) *mAdminApplicationUseCaseMockToggleApplicationStatus {
 	if mmToggleApplicationStatus.mock.inspectFuncToggleApplicationStatus != nil {
 		mmToggleApplicationStatus.mock.t.Fatalf("Inspect function is already set for AdminApplicationUseCaseMock.ToggleApplicationStatus")
 	}
@@ -6886,7 +6767,7 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 }
 
 // Set uses given function f to mock the AdminApplicationUseCase.ToggleApplicationStatus method
-func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) Set(f func(ctx context.Context, tenantID uuid.UUID, clientID string) (ap1 *model.Application, err error)) *AdminApplicationUseCaseMock {
+func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) Set(f func(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand) (ap1 *model.Application, err error)) *AdminApplicationUseCaseMock {
 	if mmToggleApplicationStatus.defaultExpectation != nil {
 		mmToggleApplicationStatus.mock.t.Fatalf("Default expectation is already set for the AdminApplicationUseCase.ToggleApplicationStatus method")
 	}
@@ -6902,14 +6783,14 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 
 // When sets expectation for the AdminApplicationUseCase.ToggleApplicationStatus which will trigger the result defined by the following
 // Then helper
-func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) When(ctx context.Context, tenantID uuid.UUID, clientID string) *AdminApplicationUseCaseMockToggleApplicationStatusExpectation {
+func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationStatus) When(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand) *AdminApplicationUseCaseMockToggleApplicationStatusExpectation {
 	if mmToggleApplicationStatus.mock.funcToggleApplicationStatus != nil {
 		mmToggleApplicationStatus.mock.t.Fatalf("AdminApplicationUseCaseMock.ToggleApplicationStatus mock is already set by Set")
 	}
 
 	expectation := &AdminApplicationUseCaseMockToggleApplicationStatusExpectation{
 		mock:               mmToggleApplicationStatus.mock,
-		params:             &AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, tenantID, clientID},
+		params:             &AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, cmd},
 		expectationOrigins: AdminApplicationUseCaseMockToggleApplicationStatusExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmToggleApplicationStatus.expectations = append(mmToggleApplicationStatus.expectations, expectation)
@@ -6944,17 +6825,17 @@ func (mmToggleApplicationStatus *mAdminApplicationUseCaseMockToggleApplicationSt
 }
 
 // ToggleApplicationStatus implements mm_port.AdminApplicationUseCase
-func (mmToggleApplicationStatus *AdminApplicationUseCaseMock) ToggleApplicationStatus(ctx context.Context, tenantID uuid.UUID, clientID string) (ap1 *model.Application, err error) {
+func (mmToggleApplicationStatus *AdminApplicationUseCaseMock) ToggleApplicationStatus(ctx context.Context, cmd mm_port.ToggleApplicationStatusCommand) (ap1 *model.Application, err error) {
 	mm_atomic.AddUint64(&mmToggleApplicationStatus.beforeToggleApplicationStatusCounter, 1)
 	defer mm_atomic.AddUint64(&mmToggleApplicationStatus.afterToggleApplicationStatusCounter, 1)
 
 	mmToggleApplicationStatus.t.Helper()
 
 	if mmToggleApplicationStatus.inspectFuncToggleApplicationStatus != nil {
-		mmToggleApplicationStatus.inspectFuncToggleApplicationStatus(ctx, tenantID, clientID)
+		mmToggleApplicationStatus.inspectFuncToggleApplicationStatus(ctx, cmd)
 	}
 
-	mm_params := AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, tenantID, clientID}
+	mm_params := AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, cmd}
 
 	// Record call args
 	mmToggleApplicationStatus.ToggleApplicationStatusMock.mutex.Lock()
@@ -6973,7 +6854,7 @@ func (mmToggleApplicationStatus *AdminApplicationUseCaseMock) ToggleApplicationS
 		mm_want := mmToggleApplicationStatus.ToggleApplicationStatusMock.defaultExpectation.params
 		mm_want_ptrs := mmToggleApplicationStatus.ToggleApplicationStatusMock.defaultExpectation.paramPtrs
 
-		mm_got := AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, tenantID, clientID}
+		mm_got := AdminApplicationUseCaseMockToggleApplicationStatusParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -6982,14 +6863,9 @@ func (mmToggleApplicationStatus *AdminApplicationUseCaseMock) ToggleApplicationS
 					mmToggleApplicationStatus.ToggleApplicationStatusMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmToggleApplicationStatus.t.Errorf("AdminApplicationUseCaseMock.ToggleApplicationStatus got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmToggleApplicationStatus.ToggleApplicationStatusMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.clientID != nil && !minimock.Equal(*mm_want_ptrs.clientID, mm_got.clientID) {
-				mmToggleApplicationStatus.t.Errorf("AdminApplicationUseCaseMock.ToggleApplicationStatus got unexpected parameter clientID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmToggleApplicationStatus.ToggleApplicationStatusMock.defaultExpectation.expectationOrigins.originClientID, *mm_want_ptrs.clientID, mm_got.clientID, minimock.Diff(*mm_want_ptrs.clientID, mm_got.clientID))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmToggleApplicationStatus.t.Errorf("AdminApplicationUseCaseMock.ToggleApplicationStatus got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmToggleApplicationStatus.ToggleApplicationStatusMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -7004,9 +6880,9 @@ func (mmToggleApplicationStatus *AdminApplicationUseCaseMock) ToggleApplicationS
 		return (*mm_results).ap1, (*mm_results).err
 	}
 	if mmToggleApplicationStatus.funcToggleApplicationStatus != nil {
-		return mmToggleApplicationStatus.funcToggleApplicationStatus(ctx, tenantID, clientID)
+		return mmToggleApplicationStatus.funcToggleApplicationStatus(ctx, cmd)
 	}
-	mmToggleApplicationStatus.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.ToggleApplicationStatus. %v %v %v", ctx, tenantID, clientID)
+	mmToggleApplicationStatus.t.Fatalf("Unexpected call to AdminApplicationUseCaseMock.ToggleApplicationStatus. %v %v", ctx, cmd)
 	return
 }
 

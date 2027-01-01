@@ -86,6 +86,7 @@ func (h *AdminGroupHandler) saveSection(w http.ResponseWriter, r *http.Request) 
 	parseErrs := map[string]string{}
 	cmd := patchFromForm(r, section, parseErrs)
 	cmd.TenantID, cmd.ID = tenant.ID, id
+	cmd.Actor, _ = adminActor(r) // a request without a verified administrator has no actor, and the use case refuses it
 
 	var saveErr error
 	if len(parseErrs) == 0 {

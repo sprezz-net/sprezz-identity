@@ -35,7 +35,9 @@ func (h *AdminApplicationHandler) create(w http.ResponseWriter, r *http.Request)
 	}
 
 	delivered := false
+	actor, _ := adminActor(r)
 	_, err = h.adminApplicationUseCase.CreateApplication(r.Context(), port.CreateApplicationCommand{
+		Actor:           actor,
 		TenantID:        tenant.ID,
 		ClientID:        in.clientID,
 		ApplicationName: in.name,
@@ -89,7 +91,9 @@ func (h *AdminApplicationHandler) resetSecret(w http.ResponseWriter, r *http.Req
 	tenant, _ := TenantFromContext(r.Context())
 	clientID := chi.URLParam(r, "clientID")
 
+	actor, _ := adminActor(r)
 	err := h.adminApplicationUseCase.ResetApplicationSecret(r.Context(), port.ResetApplicationSecretCommand{
+		Actor:    actor,
 		TenantID: tenant.ID,
 		ClientID: clientID,
 		OnDelivery: func(plaintextSecret string) error {

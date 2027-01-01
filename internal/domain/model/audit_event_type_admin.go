@@ -14,6 +14,9 @@ const (
 	ApplicationUpdatedEvent            AuditEventType = "ApplicationUpdatedEvent"
 	ApplicationDeletedEvent            AuditEventType = "ApplicationDeletedEvent"
 	ApplicationSecretRotatedEvent      AuditEventType = "ApplicationSecretRotatedEvent"
+	ApplicationProfileCreatedEvent     AuditEventType = "ApplicationProfileCreatedEvent"
+	ApplicationProfileUpdatedEvent     AuditEventType = "ApplicationProfileUpdatedEvent"
+	ApplicationProfileDeletedEvent     AuditEventType = "ApplicationProfileDeletedEvent"
 	ApplicationGroupCreatedEvent       AuditEventType = "ApplicationGroupCreatedEvent"
 	ApplicationGroupUpdatedEvent       AuditEventType = "ApplicationGroupUpdatedEvent"
 	ApplicationGroupDeletedEvent       AuditEventType = "ApplicationGroupDeletedEvent"
@@ -56,7 +59,8 @@ func AllAuditEventTypes() []AuditEventType {
 		TenantCreatedEvent, TenantUpdatedEvent, TenantDeletedEvent, TenantDomainChangedEvent, TenantActivatedEvent,
 		TenantDeactivatedEvent, TenantAssuranceMappingChangedEvent, ApplicationCreatedEvent, ApplicationUpdatedEvent,
 		ApplicationDeletedEvent, ApplicationSecretRotatedEvent, ApplicationGroupCreatedEvent,
-		ApplicationGroupUpdatedEvent, ApplicationGroupDeletedEvent, IdentityProviderCreatedEvent,
+		ApplicationGroupUpdatedEvent, ApplicationGroupDeletedEvent, ApplicationProfileCreatedEvent, ApplicationProfileUpdatedEvent,
+		ApplicationProfileDeletedEvent, IdentityProviderCreatedEvent,
 		IdentityProviderUpdatedEvent, IdentityProviderDeletedEvent, AdminUserCreatedEvent, AdminUserUpdatedEvent,
 		AdminUserBlockedEvent, AdminUserUnblockedEvent, AdminUserDeletedEvent, AdminPasswordResetEvent, AuditLogViewedEvent,
 		AuditLogExportedEvent, AuditRetentionPurgedEvent, AuditPublisherStatsEvent,

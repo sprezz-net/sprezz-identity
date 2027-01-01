@@ -29,7 +29,7 @@ func TestUserEvents_ACreatedUserIsRecordedWithWhoMadeThemAndNeverThePassword(t *
 	require.Len(t, events, 1)
 	assert.Equal(t, f.actor.ID, events[0].Actor.ID)
 	assert.Equal(t, created.ID.String(), events[0].Target.ID)
-	assert.Equal(t, "true", events[0].Details["has_password"], "that there is a password, and not what it is")
+	assert.Equal(t, "true", events[0].Details["can_sign_in"], "that a way in was set, and not what it is")
 	for _, v := range append(mapValuesOf(events[0].Details), events[0].Reason) {
 		assert.NotContains(t, v, "a-good-password-1")
 	}

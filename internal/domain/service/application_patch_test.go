@@ -105,7 +105,7 @@ func TestApplicationService_PatchGroup_TouchesOnlyTheSubmittedSection(t *testing
 				return nil
 			})
 
-			tt.patch.TenantID, tt.patch.ID = f.tenantID, before.ID
+			tt.patch.TenantID, tt.patch.ID, tt.patch.Actor = f.tenantID, before.ID, actorOf(f.tenantID)
 			require.NoError(t, f.svc.PatchGroup(context.Background(), tt.patch))
 			tt.check(t, before, after)
 			assert.Equal(t, []uuid.UUID{ssoID}, after.AllowedIDPIDs, "the sign-in methods are never touched by other sections")
@@ -123,7 +123,7 @@ func TestApplicationService_PatchGroup_ValidatesLikeAFullSave(t *testing.T) {
 	})
 
 	err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{
-		TenantID: f.tenantID, ID: before.ID, Section: port.GroupSectionRedirects,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.GroupSectionRedirects,
 		RedirectURIs: []string{"http://insecure.example.com/cb"},
 	})
 
@@ -146,7 +146,7 @@ func TestApplicationService_PatchGroup_SystemGroupsOnlyAcceptSignIn(t *testing.T
 
 	t.Run("other sections are refused", func(t *testing.T) {
 		err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{
-			TenantID: f.tenantID, ID: system.ID, Section: port.GroupSectionRedirects, RedirectURIs: []string{"https://evil.example/cb"},
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: system.ID, Section: port.GroupSectionRedirects, RedirectURIs: []string{"https://evil.example/cb"},
 		})
 		assert.ErrorIs(t, err, port.ErrSystemManaged)
 	})
@@ -158,7 +158,7 @@ func TestApplicationService_PatchGroup_SystemGroupsOnlyAcceptSignIn(t *testing.T
 			return nil
 		})
 		err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{
-			TenantID: f.tenantID, ID: system.ID, Section: port.GroupSectionSignIn,
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: system.ID, Section: port.GroupSectionSignIn,
 			AllowedIDPIDs: []uuid.UUID{ssoID, newSSO}, DefaultIDPID: &ssoID,
 		})
 		require.NoError(t, err)
@@ -170,7 +170,7 @@ func TestApplicationService_PatchGroup_UnknownSection(t *testing.T) {
 	group := storedGroup(uuid.New())
 	f.stubGroup(group)
 
-	err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{TenantID: f.tenantID, ID: group.ID, Section: "bogus"})
+	err := f.svc.PatchGroup(context.Background(), port.PatchGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: group.ID, Section: "bogus"})
 
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
@@ -252,7 +252,7 @@ func TestApplicationService_PatchProfile_Sections(t *testing.T) {
 				return nil
 			})
 
-			tt.patch.TenantID, tt.patch.ID = f.tenantID, before.ID
+			tt.patch.TenantID, tt.patch.ID, tt.patch.Actor = f.tenantID, before.ID, actorOf(f.tenantID)
 			require.NoError(t, f.svc.PatchProfile(context.Background(), tt.patch))
 			tt.check(t, before, after)
 		})
@@ -279,7 +279,7 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 		before := storedProfile()
 		f := newFixture(t, before)
 		err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionLifetimes,
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionLifetimes,
 			AccessTokenLifetime: 30 * time.Second, IDTokenLifetime: 10 * time.Minute, RefreshTokenLifetime: 365 * 24 * time.Hour,
 		})
 		fields := fieldsOf(t, err)
@@ -291,7 +291,7 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 		before := storedProfile()
 		f := newFixture(t, before)
 		err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
 			TokenEndpointAuthMethod: model.AuthMethodNone, SigningAlgorithm: model.AlgRS256,
 			GrantTypes: []model.GrantType{model.GrantTypeClientCredentials},
 		})
@@ -313,7 +313,7 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 			f.admin.GetApplicationsByProfileMock.Optional().Return(nil, nil)
 
 			err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
-				TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
+				Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
 				TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, SigningAlgorithm: alg,
 				GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode},
 			})
@@ -328,7 +328,7 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 			before := storedProfile()
 			f := newFixture(t, before)
 			err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
-				TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
+				Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionAuthentication,
 				TokenEndpointAuthMethod: model.AuthMethodClientSecretPost, SigningAlgorithm: alg,
 				GrantTypes: []model.GrantType{model.GrantTypeAuthorizationCode},
 			})
@@ -340,7 +340,7 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 		before := storedProfile()
 		f := newFixture(t, before)
 		err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionGeneral, ProfileName: "   ",
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionGeneral, ProfileName: "   ",
 		})
 		assert.Contains(t, fieldsOf(t, err), "profile_name")
 	})
@@ -350,7 +350,7 @@ func TestApplicationService_PatchProfile_Rejections(t *testing.T) {
 		before.IsSystem = true
 		f := newFixture(t, before)
 		err := f.svc.PatchProfile(context.Background(), port.PatchProfileCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionGeneral, ProfileName: "x",
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: before.ID, Section: port.ProfileSectionGeneral, ProfileName: "x",
 		})
 		assert.ErrorIs(t, err, port.ErrSystemManaged)
 	})

@@ -36,7 +36,7 @@ func TestApplicationService_DeleteGroup(t *testing.T) {
 			return nil
 		})
 
-		require.NoError(t, f.svc.DeleteGroup(context.Background(), f.tenantID, groupID))
+		require.NoError(t, f.svc.DeleteGroup(context.Background(), port.DeleteGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: groupID}))
 	})
 
 	t.Run("group in use is refused", func(t *testing.T) {
@@ -48,7 +48,7 @@ func TestApplicationService_DeleteGroup(t *testing.T) {
 			return nil
 		})
 
-		err := f.svc.DeleteGroup(context.Background(), f.tenantID, groupID)
+		err := f.svc.DeleteGroup(context.Background(), port.DeleteGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: groupID})
 		assert.ErrorIs(t, err, port.ErrInUse)
 		assert.Contains(t, err.Error(), "2 application(s)")
 	})
@@ -64,7 +64,7 @@ func TestApplicationService_DeleteGroup(t *testing.T) {
 			return nil
 		})
 
-		assert.ErrorIs(t, f.svc.DeleteGroup(context.Background(), f.tenantID, groupID), port.ErrSystemManaged)
+		assert.ErrorIs(t, f.svc.DeleteGroup(context.Background(), port.DeleteGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: groupID}), port.ErrSystemManaged)
 	})
 
 	t.Run("unknown group", func(t *testing.T) {
@@ -73,7 +73,7 @@ func TestApplicationService_DeleteGroup(t *testing.T) {
 			return nil, port.ErrGroupNotFound
 		})
 
-		assert.ErrorIs(t, f.svc.DeleteGroup(context.Background(), f.tenantID, groupID), port.ErrGroupNotFound)
+		assert.ErrorIs(t, f.svc.DeleteGroup(context.Background(), port.DeleteGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: groupID}), port.ErrGroupNotFound)
 	})
 
 	t.Run("storage reports a concurrent reference", func(t *testing.T) {
@@ -84,7 +84,7 @@ func TestApplicationService_DeleteGroup(t *testing.T) {
 			return port.ErrInUse
 		})
 
-		assert.ErrorIs(t, f.svc.DeleteGroup(context.Background(), f.tenantID, groupID), port.ErrInUse)
+		assert.ErrorIs(t, f.svc.DeleteGroup(context.Background(), port.DeleteGroupCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: groupID}), port.ErrInUse)
 	})
 }
 
@@ -103,7 +103,7 @@ func TestApplicationService_DeleteProfile(t *testing.T) {
 		f.stubProfileUsage()
 		f.admin.DeleteApplicationProfileMock.Set(func(ctx context.Context, tenantUUID uuid.UUID, id uuid.UUID) error { return nil })
 
-		require.NoError(t, f.svc.DeleteProfile(context.Background(), f.tenantID, profileID))
+		require.NoError(t, f.svc.DeleteProfile(context.Background(), port.DeleteProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: profileID}))
 	})
 
 	t.Run("profile in use is refused", func(t *testing.T) {
@@ -111,14 +111,14 @@ func TestApplicationService_DeleteProfile(t *testing.T) {
 		stubProfile(f, model.ApplicationProfile{ID: profileID})
 		f.stubProfileUsage(model.ApplicationSummary{ClientID: "app-1"})
 
-		assert.ErrorIs(t, f.svc.DeleteProfile(context.Background(), f.tenantID, profileID), port.ErrInUse)
+		assert.ErrorIs(t, f.svc.DeleteProfile(context.Background(), port.DeleteProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: profileID}), port.ErrInUse)
 	})
 
 	t.Run("system profile is refused", func(t *testing.T) {
 		f := newAppServiceFixture(t)
 		stubProfile(f, model.ApplicationProfile{ID: profileID, IsSystem: true})
 
-		assert.ErrorIs(t, f.svc.DeleteProfile(context.Background(), f.tenantID, profileID), port.ErrSystemManaged)
+		assert.ErrorIs(t, f.svc.DeleteProfile(context.Background(), port.DeleteProfileCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ID: profileID}), port.ErrSystemManaged)
 	})
 }
 

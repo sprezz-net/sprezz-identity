@@ -15,6 +15,8 @@ type CommitCallback func(plaintextSecret string) error
 
 // CreateApplicationCommand defines parameter inputs for creating an application standalone entity.
 type CreateApplicationCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor           AdminActor
 	TenantID        uuid.UUID
 	ClientID        string
 	ApplicationName string
@@ -25,6 +27,8 @@ type CreateApplicationCommand struct {
 
 // UpdateApplicationCommand defines parameter inputs for updating an application standalone entity.
 type UpdateApplicationCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor           AdminActor
 	TenantID        uuid.UUID
 	ClientID        string
 	ApplicationName string
@@ -35,13 +39,45 @@ type UpdateApplicationCommand struct {
 
 // ResetApplicationSecretCommand encapsulates parameters for transaction-locked credential rotation.
 type ResetApplicationSecretCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor      AdminActor
 	TenantID   uuid.UUID
 	ClientID   string
 	OnDelivery CommitCallback // Callback channel: holds DB lock open until HTTP write acknowledges success
 }
 
+// DeleteApplicationCommand removes an application.
+type DeleteApplicationCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	ClientID string
+}
+
+// ToggleApplicationStatusCommand switches an application on or off.
+type ToggleApplicationStatusCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	ClientID string
+}
+
+// DeleteGroupCommand removes a group.
+type DeleteGroupCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
+// DeleteProfileCommand removes a security profile.
+type DeleteProfileCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
 // CreateProfileCommand defines parameter inputs for creating a security policy profile standalone.
 type CreateProfileCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor                   AdminActor
 	TenantID                uuid.UUID
 	ProfileName             string
 	TokenEndpointAuthMethod model.TokenEndpointAuthMethod
@@ -58,6 +94,8 @@ type CreateProfileCommand struct {
 
 // UpdateProfileCommand defines parameter inputs for updating an existing security policy profile.
 type UpdateProfileCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor                   AdminActor
 	TenantID                uuid.UUID
 	ID                      uuid.UUID
 	ProfileName             string
@@ -76,6 +114,8 @@ type UpdateProfileCommand struct {
 
 // CreateGroupCommand defines parameter inputs for creating a standalone routing / authorization group.
 type CreateGroupCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor                  AdminActor
 	TenantID               uuid.UUID
 	GroupName              string
 	DefaultRedirectURI     string // must be one of RedirectURIs; empty means the first entry is used
@@ -92,6 +132,8 @@ type CreateGroupCommand struct {
 
 // UpdateGroupCommand defines parameter inputs for updating an existing routing / authorization group.
 type UpdateGroupCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor                  AdminActor
 	TenantID               uuid.UUID
 	ID                     uuid.UUID
 	GroupName              string
@@ -122,6 +164,8 @@ const (
 // PatchGroupCommand saves a single section of a group. Only the fields that belong to Section are read; every
 // other part of the group keeps its stored value, because the service re-reads the group at save time.
 type PatchGroupCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor    AdminActor
 	TenantID uuid.UUID
 	ID       uuid.UUID
 	Section  GroupSection
@@ -160,6 +204,8 @@ const (
 
 // PatchProfileCommand saves a single section of a security profile, with the same semantics as PatchGroupCommand.
 type PatchProfileCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor    AdminActor
 	TenantID uuid.UUID
 	ID       uuid.UUID
 	Section  ProfileSection
@@ -192,8 +238,8 @@ type AdminApplicationUseCase interface {
 	// Standalone Application CRUD
 	CreateApplication(ctx context.Context, cmd CreateApplicationCommand) (*model.Application, error)
 	UpdateApplication(ctx context.Context, cmd UpdateApplicationCommand) error
-	DeleteApplication(ctx context.Context, tenantID uuid.UUID, clientID string) error
-	ToggleApplicationStatus(ctx context.Context, tenantID uuid.UUID, clientID string) (*model.Application, error)
+	DeleteApplication(ctx context.Context, cmd DeleteApplicationCommand) error
+	ToggleApplicationStatus(ctx context.Context, cmd ToggleApplicationStatusCommand) (*model.Application, error)
 	ResetApplicationSecret(ctx context.Context, cmd ResetApplicationSecretCommand) error
 
 	// Standalone Profile CRUD
@@ -213,8 +259,8 @@ type AdminApplicationUseCase interface {
 	PatchProfile(ctx context.Context, cmd PatchProfileCommand) error
 
 	// Removal is refused with ErrSystemManaged for bootstrap objects and ErrInUse while applications still use them.
-	DeleteGroup(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) error
-	DeleteProfile(ctx context.Context, tenantID uuid.UUID, id uuid.UUID) error
+	DeleteGroup(ctx context.Context, cmd DeleteGroupCommand) error
+	DeleteProfile(ctx context.Context, cmd DeleteProfileCommand) error
 
 	// Usage listings feed the "used by" sections of the group and profile pages.
 	ListApplicationsByGroup(ctx context.Context, tenantID uuid.UUID, groupID uuid.UUID) ([]model.ApplicationSummary, error)

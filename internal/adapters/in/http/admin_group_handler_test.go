@@ -266,7 +266,8 @@ func TestGroupDelete_NeedsTheTypedNameAndShowsWhyItWasRefused(t *testing.T) {
 	g := testGroup()
 	f.stubGroupPage(g, nil)
 	deleted := 0
-	f.apps.DeleteGroupMock.Optional().Set(func(ctx context.Context, tID uuid.UUID, id uuid.UUID) error {
+	f.apps.DeleteGroupMock.Optional().Set(func(ctx context.Context, cmd port.DeleteGroupCommand) error {
+		assert.Equal(t, f.userID.String(), cmd.Actor.ID, "the signed-in administrator is the actor")
 		deleted++
 		return nil
 	})
@@ -289,7 +290,7 @@ func TestGroupDelete_NeedsTheTypedNameAndShowsWhyItWasRefused(t *testing.T) {
 	})
 
 	t.Run("a group that is in use is refused by the service and the reason is shown", func(t *testing.T) {
-		f.apps.DeleteGroupMock.Optional().Set(func(context.Context, uuid.UUID, uuid.UUID) error { return port.ErrInUse })
+		f.apps.DeleteGroupMock.Optional().Set(func(context.Context, port.DeleteGroupCommand) error { return port.ErrInUse })
 		rec := f.do(http.MethodDelete, path, url.Values{"confirmation": {g.GroupName}}, htmx())
 
 		assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)

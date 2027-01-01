@@ -74,6 +74,7 @@ func (h *AdminProfileHandler) saveSection(w http.ResponseWriter, r *http.Request
 	parseErrs := map[string]string{}
 	cmd := profilePatchFromForm(r, section, parseErrs)
 	cmd.TenantID, cmd.ID = tenant.ID, id
+	cmd.Actor, _ = adminActor(r) // a request without a verified administrator has no actor, and the use case refuses it
 
 	var saveErr error
 	if len(parseErrs) == 0 {
@@ -130,11 +131,12 @@ func (h *AdminProfileHandler) delete(w http.ResponseWriter, r *http.Request) {
 		h.renderDomainError(w, r, err)
 		return
 	}
+	actor, _ := adminActor(r)
 	if r.FormValue("confirmation") != props.Profile.ProfileName {
 		h.renderProfileDeleteError(w, r, props, "Type the profile name exactly to confirm.")
 		return
 	}
-	if err := h.adminApplicationUseCase.DeleteProfile(r.Context(), tenant.ID, id); err != nil {
+	if err := h.adminApplicationUseCase.DeleteProfile(r.Context(), port.DeleteProfileCommand{Actor: actor, TenantID: tenant.ID, ID: id}); err != nil {
 		_, message := adminErrorStatus(err)
 		h.renderProfileDeleteError(w, r, props, message)
 		return

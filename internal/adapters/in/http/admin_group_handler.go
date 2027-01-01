@@ -106,7 +106,9 @@ func (h *AdminGroupHandler) createGroupIfValid(r *http.Request, tenantID uuid.UU
 	if len(errs) > 0 {
 		return nil, nil
 	}
+	actor, _ := adminActor(r)
 	group, err := h.adminApplicationUseCase.CreateGroup(r.Context(), port.CreateGroupCommand{
+		Actor:         actor,
 		TenantID:      tenantID,
 		GroupName:     name,
 		AllowedIDPIDs: allowed,
@@ -189,12 +191,13 @@ func (h *AdminGroupHandler) delete(w http.ResponseWriter, r *http.Request) {
 		h.renderDomainError(w, r, err)
 		return
 	}
+	actor, _ := adminActor(r)
 	// The typed name is checked here because the group service has no confirmation concept of its own.
 	if r.FormValue("confirmation") != props.Group.GroupName {
 		h.renderDeleteError(w, r, props, "Type the group name exactly to confirm.")
 		return
 	}
-	if err := h.adminApplicationUseCase.DeleteGroup(r.Context(), tenant.ID, id); err != nil {
+	if err := h.adminApplicationUseCase.DeleteGroup(r.Context(), port.DeleteGroupCommand{Actor: actor, TenantID: tenant.ID, ID: id}); err != nil {
 		_, message := adminErrorStatus(err)
 		h.renderDeleteError(w, r, props, message)
 		return

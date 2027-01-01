@@ -40,7 +40,9 @@ func (h *AdminProfileHandler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	def := defaultProfile()
+	actor, _ := adminActor(r)
 	profile, err := h.adminApplicationUseCase.CreateProfile(r.Context(), port.CreateProfileCommand{
+		Actor:                   actor,
 		TenantID:                tenant.ID,
 		ProfileName:             strings.TrimSpace(r.FormValue("profile_name")),
 		TokenEndpointAuthMethod: model.TokenEndpointAuthMethod(r.FormValue("token_endpoint_auth_method")),

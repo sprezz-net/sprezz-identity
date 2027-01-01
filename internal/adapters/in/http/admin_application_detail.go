@@ -98,7 +98,9 @@ func (h *AdminApplicationHandler) saveSection(w http.ResponseWriter, r *http.Req
 func (h *AdminApplicationHandler) applicationCommand(r *http.Request, props admin.ApplicationPageProps, section string, errs map[string]string) port.UpdateApplicationCommand {
 	app := props.Application
 	enabled := app.IsEnabled
+	actor, _ := adminActor(r)
 	cmd := port.UpdateApplicationCommand{
+		Actor:           actor,
 		TenantID:        props.ActiveTenant.ID,
 		ClientID:        app.ClientID,
 		ApplicationName: app.ApplicationName,
@@ -164,11 +166,12 @@ func (h *AdminApplicationHandler) delete(w http.ResponseWriter, r *http.Request)
 		h.renderDomainError(w, r, err)
 		return
 	}
+	actor, _ := adminActor(r)
 	if r.FormValue("confirmation") != clientID {
 		h.renderApplicationDeleteError(w, r, clientID, "Type the client ID exactly to confirm.")
 		return
 	}
-	if err := h.adminApplicationUseCase.DeleteApplication(r.Context(), props.ActiveTenant.ID, clientID); err != nil {
+	if err := h.adminApplicationUseCase.DeleteApplication(r.Context(), port.DeleteApplicationCommand{Actor: actor, TenantID: props.ActiveTenant.ID, ClientID: clientID}); err != nil {
 		_, message := adminErrorStatus(err)
 		h.renderApplicationDeleteError(w, r, clientID, message)
 		return

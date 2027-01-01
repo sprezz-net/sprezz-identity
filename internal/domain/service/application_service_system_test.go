@@ -21,6 +21,7 @@ type appServiceFixture struct {
 	storage  *portmock.StorageMock
 	admin    *portmock.AdminStorageMock
 	tenantID uuid.UUID
+	events   *tenantEvents
 }
 
 func newAppServiceFixture(t *testing.T) *appServiceFixture {
@@ -31,12 +32,8 @@ func newAppServiceFixture(t *testing.T) *appServiceFixture {
 	clock := portmock.NewMockClock(time.Now())
 	crypto := portmock.NewCryptoMock(mc)
 
-	return &appServiceFixture{
-		svc:      service.NewApplicationService(storage, admin, clock, crypto),
-		storage:  storage,
-		admin:    admin,
-		tenantID: uuid.New(),
-	}
+	svc, events := newAppServiceWithEvents(storage, admin, clock, crypto)
+	return &appServiceFixture{svc: svc, storage: storage, admin: admin, tenantID: uuid.New(), events: events}
 }
 
 func (f *appServiceFixture) stubApplication(app model.Application) {
@@ -50,23 +47,23 @@ func TestApplicationService_SystemApplication_IsProtected(t *testing.T) {
 	f.stubApplication(model.Application{ID: uuid.New(), ClientID: "admin_ui", IsSystem: true, IsEnabled: true})
 
 	t.Run("update", func(t *testing.T) {
-		err := f.svc.UpdateApplication(context.Background(), port.UpdateApplicationCommand{TenantID: f.tenantID, ClientID: "admin_ui"})
+		err := f.svc.UpdateApplication(context.Background(), port.UpdateApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "admin_ui"})
 		assert.ErrorIs(t, err, port.ErrSystemManaged)
 	})
 
 	t.Run("delete", func(t *testing.T) {
-		err := f.svc.DeleteApplication(context.Background(), f.tenantID, "admin_ui")
+		err := f.svc.DeleteApplication(context.Background(), port.DeleteApplicationCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "admin_ui"})
 		assert.ErrorIs(t, err, port.ErrSystemManaged)
 	})
 
 	t.Run("toggle", func(t *testing.T) {
-		_, err := f.svc.ToggleApplicationStatus(context.Background(), f.tenantID, "admin_ui")
+		_, err := f.svc.ToggleApplicationStatus(context.Background(), port.ToggleApplicationStatusCommand{Actor: actorOf(f.tenantID), TenantID: f.tenantID, ClientID: "admin_ui"})
 		assert.ErrorIs(t, err, port.ErrSystemManaged)
 	})
 
 	t.Run("reset secret", func(t *testing.T) {
 		err := f.svc.ResetApplicationSecret(context.Background(), port.ResetApplicationSecretCommand{
-			TenantID:   f.tenantID,
+			Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 			ClientID:   "admin_ui",
 			OnDelivery: func(string) error { return nil },
 		})
@@ -84,7 +81,7 @@ func TestApplicationService_UpdateApplication_PreservesDisabledState(t *testing.
 	})
 
 	err := f.svc.UpdateApplication(context.Background(), port.UpdateApplicationCommand{
-		TenantID:        f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ClientID:        "app-1",
 		ApplicationName: "Renamed",
 	})
@@ -102,7 +99,7 @@ func TestApplicationService_UpdateApplication_ExplicitEnable(t *testing.T) {
 	})
 
 	err := f.svc.UpdateApplication(context.Background(), port.UpdateApplicationCommand{
-		TenantID:  f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ClientID:  "app-1",
 		IsEnabled: &enable,
 	})
@@ -113,7 +110,7 @@ func TestApplicationService_CreateApplication_RequiresDeliveryCallback(t *testin
 	f := newAppServiceFixture(t)
 
 	_, err := f.svc.CreateApplication(context.Background(), port.CreateApplicationCommand{
-		TenantID: f.tenantID,
+		Actor: actorOf(f.tenantID), TenantID: f.tenantID,
 		ClientID: "app-1",
 	})
 	assert.Error(t, err)

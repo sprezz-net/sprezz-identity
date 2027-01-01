@@ -208,7 +208,7 @@ func TestProfileDelete_NeedsTheTypedName(t *testing.T) {
 	f := newPagesFixture(t)
 	p := testProfile()
 	f.stubProfilePage(p, nil)
-	f.apps.DeleteProfileMock.Optional().Set(func(ctx context.Context, tID uuid.UUID, id uuid.UUID) error {
+	f.apps.DeleteProfileMock.Optional().Set(func(ctx context.Context, cmd port.DeleteProfileCommand) error {
 		t.Error("a wrong confirmation must not delete anything")
 		return nil
 	})

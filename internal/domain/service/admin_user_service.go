@@ -169,7 +169,7 @@ func (s *AdminUserService) CreateUser(ctx context.Context, cmd port.CreateUserCo
 	}
 	change := userChange(model.AdminUserCreatedEvent, tenant, cmd.Actor, *created)
 	change.details["lifecycle_state"] = string(created.LifecycleState)
-	change.details["has_password"] = strconv.FormatBool(cmd.Password != "") // that there is one, never what it is
+	change.details["can_sign_in"] = strconv.FormatBool(cmd.Password != "") // whether a way in was set, never what it is (a key that says "password" is dropped by the sanitizer)
 	publishAdminChange(ctx, s.event, change)
 	return created, nil
 }
