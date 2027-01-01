@@ -166,7 +166,7 @@ func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.I
 		return nil, fmt.Errorf("%w: missing mandatory token parameter", port.ErrInvalidRequest)
 	}
 
-	response, cause, err := s.introspect(ctx, cmd.TenantID, cmd.TargetTokenString)
+	response, cause, err := s.introspect(ctx, cmd.TenantID, cmd.ClientID, cmd.TargetTokenString)
 	if err != nil {
 		// Not an answer and not a refusal: the server could not tell. Nothing is published as a refusal or counted as an answer.
 		slog.Error("introspection: could not tell whether the token is active", "err", err)
@@ -176,13 +176,17 @@ func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.I
 		// A token of another tenant is not an ordinary inactive token: somebody is asking this tenant about it.
 		s.auditIntrospectionRefused(ctx, cmd, string(causeCrossTenant))
 	}
+	if cause == causeNotForClient {
+		// A client asks about a token that is not its own and does not name it: a resource server that was not given this one.
+		s.auditIntrospectionRefused(ctx, cmd, string(causeNotForClient))
+	}
 	s.auditIntrospectionAnswered(ctx, cmd, response.Active)
 	return response, nil
 }
 
 // Introspection: Verifies token validity and extracts authorization properties for downstream resource servers
 func (s *OAuthService) IntrospectToken(ctx context.Context, tenantID uuid.UUID, clientID string, tokenStr string) (*model.IntrospectionResponse, error) {
-	return s.executeTokenIntrospection(ctx, tenantID, tokenStr)
+	return s.executeTokenIntrospection(ctx, tenantID, clientID, tokenStr)
 }
 
 // inactiveCause says why a token is not active, for the events of the calls that refuse it. The answer to the client is the
@@ -195,12 +199,13 @@ const (
 	causeCrossTenant    inactiveCause = "cross_tenant"
 	causeTenantInactive inactiveCause = "tenant_inactive"
 	causeRevoked        inactiveCause = "revoked"
+	causeNotForClient   inactiveCause = "not_for_client"
 )
 
 // executeTokenIntrospection centralizes token validation and formats spec-compliant responses. An error is a failure of the server:
 // the token is not said to be active or inactive.
-func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, error) {
-	response, _, err := s.introspect(ctx, expectedTenantID, tokenStr)
+func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTenantID uuid.UUID, callerClientID, tokenStr string) (*model.IntrospectionResponse, error) {
+	response, _, err := s.introspect(ctx, expectedTenantID, callerClientID, tokenStr)
 	return response, err
 }
 
@@ -208,10 +213,14 @@ func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTe
 // inactive: blocking, deactivating or deleting a user ends the access tokens now, and not when they expire. What the server could
 // not find out (the revocation list, the tenant or the user could not be read) is an error and never an answer, so a fault of the
 // storage does not make a token active or inactive.
-func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, inactiveCause, error) {
+func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUID, callerClientID, tokenStr string) (*model.IntrospectionResponse, inactiveCause, error) {
 	response, cause, err := s.introspectToken(ctx, expectedTenantID, tokenStr)
 	if err != nil || !response.Active {
 		return response, cause, err
+	}
+	// Before anything is read for the user: a client is told about the tokens that are its own or that name it, and about no other.
+	if !tokenIsForClient(response, callerClientID) {
+		return &model.IntrospectionResponse{Active: false}, causeNotForClient, nil
 	}
 	cause, err = s.gateTokenUser(ctx, expectedTenantID, response)
 	if err != nil {
@@ -314,6 +323,7 @@ func introspectionOf(claims map[string]any) *model.IntrospectionResponse {
 		TenantID:       tid,
 		PartitionAlias: pid,
 		Confirmation:   cnf,
+		Audience:       audienceOf(claims["aud"]),
 	}
 }
 

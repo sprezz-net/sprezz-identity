@@ -159,6 +159,7 @@ type userinfoWorld struct {
 	storage  *memory.Storage
 	crypto   *portmock.CryptoMock
 	profile  model.UserProfile
+	audience any // the aud claim of the tokens of the tenant: a string, a list, or nothing
 	claimsOf func(tenantID uuid.UUID) map[string]any
 }
 
@@ -189,7 +190,7 @@ func newUserinfoWorld(t *testing.T) *userinfoWorld {
 	w.claimsOf = func(tenantID uuid.UUID) map[string]any {
 		return map[string]any{
 			"tid": tenantID.String(), "sub": subject.String(), "pid": model.AdminPartitionAliasName, "scope": "openid email",
-			"jti": uuid.NewString(), "iss": tenant.GetBaseURI(), "client_id": "c1", "exp": clock.Now().Add(time.Hour).Unix(), "iat": clock.Now().Unix(),
+			"jti": uuid.NewString(), "iss": tenant.GetBaseURI(), "client_id": "c1", "aud": w.audience, "exp": clock.Now().Add(time.Hour).Unix(), "iat": clock.Now().Unix(),
 		}
 	}
 	w.crypto = crypto

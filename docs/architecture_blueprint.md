@@ -609,6 +609,14 @@ Sprezz Identity exposes standard RFC 7662 Token Introspection at the POST endpoi
   (RFC 7662 section 2.3, RFC 6749 section 5.2), published as an `IntrospectTokenFailedEvent` with the reason `public_client` (or
   `client_not_authenticated` when there were no credentials at all). It is decided before the token is looked at, so a refused client
   learns nothing and the server reads nothing for it.
+- **Which tokens.** A client is told about a token only when it is the client the token was issued to (`client_id`), or when the
+  token names it in its audience (`aud`). Any other token is answered as an unknown one, `{"active": false}` and nothing else, so the
+  client does not even learn that it exists, and the refusal is published as an `IntrospectTokenFailedEvent` with the reason
+  `not_for_client` (the call is still counted in the rollup as an inactive answer). The check comes before anything is read for the
+  user. A resource server is given the tokens of the clients that call it by adding **its client ID to the allowed audiences of their
+  group** (the console, "Scopes and audiences"); the audience of a token is the client it was issued to and the audiences of that
+  group. Naming a resource server by a URL is in the backlog. The answer holds the members of RFC 7662: `client_id` (the client the
+  token was issued to; the tokens themselves keep the `azp` of OIDC) and `aud`.
 - **What each answer means.** `200` with `active` is an answer about the token, and an inactive token is never an error. `401` is a
   client that may not ask, `400` a request without a token, and `503` a server that could not tell. An error that nobody expected is a
   `503` too, and never `active: false`.

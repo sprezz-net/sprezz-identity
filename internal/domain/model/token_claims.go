@@ -122,11 +122,13 @@ type IntrospectionResponse struct {
 	TokenType             string        `json:"token_type,omitempty"`
 	TenantID              string        `json:"tid,omitempty"`
 	PartitionAlias        string        `json:"pid,omitempty"`
-	ClientID              string        `json:"azp,omitempty"`
+	ClientID              string        `json:"client_id,omitempty"`
 	Scope                 string        `json:"scope,omitempty"`
 	IdentityProviderID    string        `json:"idp_id,omitempty"`
 	IdentityProviderAlias string        `json:"idp_alias,omitempty"`
 	Confirmation          *Confirmation `json:"cnf,omitempty"`
+	// Audience is who the token is for (RFC 7662 section 2.2): the client it was issued to and the audiences of its group.
+	Audience []string `json:"aud,omitempty"`
 }
 
 // ExternalTokenClaims encapsulates the extracted unverified or verified properties

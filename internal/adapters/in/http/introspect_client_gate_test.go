@@ -71,6 +71,7 @@ func TestIntrospectEndToEnd_AClientWithASecretIsAnswered(t *testing.T) {
 	w := newUserinfoWorld(t)
 	w.withClient(t, introspectorClient, model.AuthMethodClientSecretBasic)
 	w.trustSecret()
+	w.audience = []any{"c1", introspectorClient} // the group of the client c1 names the resource server
 
 	rec := w.introspectAs(introspectorClient, introspectorSecret, "token-of-this-tenant")
 
