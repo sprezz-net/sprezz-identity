@@ -17,6 +17,7 @@ type IdentityProviderService struct {
 	crypto           port.Crypto
 	clock            port.Clock
 	federationClient port.FederationClient
+	event            port.Event
 }
 
 func NewIdentityProviderService(storage port.Storage, adminStorage port.AdminStorage, crypto port.Crypto, cl port.Clock, fc port.FederationClient) *IdentityProviderService {

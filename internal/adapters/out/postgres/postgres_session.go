@@ -447,6 +447,24 @@ func (s *PostgresStorage) RevokeProviderGrants(ctx context.Context, tenantID uui
 	})
 }
 
+// RevokeIdentityProviderGrants deletes the refresh tokens and the unexchanged authorization codes of every user that were issued
+// through one identity provider, both or neither, in the transaction it is called in or one of its own.
+func (s *PostgresStorage) RevokeIdentityProviderGrants(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) error {
+	return s.joinTx(ctx, "revoke identity provider grants", func(q *sqlcdb.Queries) error {
+		if err := q.RevokeAuthSessionsOfProviderForAll(ctx, sqlcdb.RevokeAuthSessionsOfProviderForAllParams{
+			TenantUuid: toPGUUID(tenantID), IdentityProviderID: toPGUUID(providerID),
+		}); err != nil {
+			return fmt.Errorf("revoke identity provider grants: failed to clear the authorization codes: %w", err)
+		}
+		if err := q.RevokeRefreshTokensOfProviderForAll(ctx, sqlcdb.RevokeRefreshTokensOfProviderForAllParams{
+			TenantUuid: toPGUUID(tenantID), IdentityProviderID: toPGUUID(providerID),
+		}); err != nil {
+			return fmt.Errorf("revoke identity provider grants: failed to clear the refresh tokens: %w", err)
+		}
+		return nil
+	})
+}
+
 // RevokeUserAccess ends the sessions, the refresh tokens and the unexchanged authorization codes of a user, in one transaction of
 // its own or the one it is called in.
 func (s *PostgresStorage) RevokeUserAccess(ctx context.Context, tenantID uuid.UUID, userProfileID uuid.UUID) error {

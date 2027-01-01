@@ -22,18 +22,42 @@ type idpFixture struct {
 	storage  *portmock.StorageMock
 	admin    *portmock.AdminStorageMock
 	tenantID uuid.UUID
+	actor    port.AdminActor
+	events   *tenantEvents
 }
 
 func newIDPFixture(t *testing.T) *idpFixture {
 	t.Helper()
 	mc := minimock.NewController(t)
 	storage, admin := portmock.NewStorageMock(mc), portmock.NewAdminStorageMock(mc)
+	tenantID, events := uuid.New(), &tenantEvents{}
+	storage.ResolveTenantByUUIDMock.Optional().Set(func(_ context.Context, id uuid.UUID) (*model.Tenant, error) {
+		return &model.Tenant{ID: id, Domain: "idps.example.com", IsActive: true}, nil
+	})
+	// A transaction runs its function over the same mocks, and what it writes to the audit store is kept in the recorder, dropped when
+	// the function fails, as a transaction that is rolled back drops it.
+	storage.InTransactionMock.Optional().Set(func(_ context.Context, fn func(port.Storage) error) error {
+		before := len(events.stored)
+		if err := fn(txRepo{storage, admin, events}); err != nil {
+			events.stored = events.stored[:before]
+			return err
+		}
+		return nil
+	})
+	storage.RevokeIdentityProviderGrantsMock.Optional().Return(nil)
 	return &idpFixture{
-		svc:      service.NewIdentityProviderService(storage, admin, portmock.NewCryptoMock(mc), portmock.NewMockClock(time.Now()), nil),
+		svc:      service.NewIdentityProviderService(storage, admin, portmock.NewCryptoMock(mc), portmock.NewMockClock(time.Now()), nil).WithEvent(events),
 		storage:  storage,
 		admin:    admin,
-		tenantID: uuid.New(),
+		tenantID: tenantID,
+		actor:    actorOf(tenantID),
+		events:   events,
 	}
+}
+
+// createCommand is the command that makes a provider, by the administrator of the tenant.
+func (f *idpFixture) createCommand(p model.IdentityProvider) port.CreateIdentityProviderCommand {
+	return port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: p}
 }
 
 // storedOIDC is a fully configured provider, including settings no page card edits.
@@ -84,7 +108,7 @@ func TestPatchIdentityProvider_UnseenConfigurationSurvivesEverySection(t *testin
 			f.stubStored(before)
 			saved := f.captureSave()
 
-			cmd.TenantID, cmd.ID = f.tenantID, before.ID
+			cmd.TenantID, cmd.ID, cmd.Actor = f.tenantID, before.ID, f.actor
 			require.NoError(t, f.svc.PatchIdentityProvider(context.Background(), cmd))
 
 			assert.Equal(t, []string{"example.com"}, saved.Config.DomainAliases, "domain aliases are kept")
@@ -109,7 +133,7 @@ func TestPatchIdentityProvider_CredentialsSecretIsWriteOnly(t *testing.T) {
 
 	t.Run("an empty secret keeps the stored one", func(t *testing.T) {
 		require.NoError(t, f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionCredentials, ClientID: "new-client",
+			Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionCredentials, ClientID: "new-client",
 		}))
 		assert.Equal(t, "new-client", saved.Config.ClientID)
 		assert.Equal(t, "s3cret", saved.Config.ClientSecret)
@@ -117,14 +141,14 @@ func TestPatchIdentityProvider_CredentialsSecretIsWriteOnly(t *testing.T) {
 
 	t.Run("a new secret replaces it", func(t *testing.T) {
 		require.NoError(t, f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionCredentials, ClientID: "sprezz", ClientSecret: "rotated",
+			Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionCredentials, ClientID: "sprezz", ClientSecret: "rotated",
 		}))
 		assert.Equal(t, "rotated", saved.Config.ClientSecret)
 	})
 
 	t.Run("clearing is refused while the client needs a secret", func(t *testing.T) {
 		err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-			TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionCredentials, ClientID: "sprezz", ClearSecret: true,
+			Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionCredentials, ClientID: "sprezz", ClearSecret: true,
 		})
 		var verr *port.ValidationError
 		require.ErrorAs(t, err, &verr)
@@ -139,7 +163,7 @@ func TestPatchIdentityProvider_SectionFieldsLandWhereExpected(t *testing.T) {
 	saved := f.captureSave()
 
 	require.NoError(t, f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-		TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionBehavior,
+		Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionBehavior,
 		Scopes: []string{"openid", "profile"}, UserIdentifierClaim: "email", DomainAliases: []string{"corp.example.com"},
 		AutoProvisionUser: false, AutoVerifyEmail: true,
 	}))
@@ -160,7 +184,7 @@ func TestPatchIdentityProvider_InvalidContentIsNeverStored(t *testing.T) {
 	})
 
 	err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-		TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionConnection,
+		Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionConnection,
 		DiscoveryEndpoint: "http://insecure.example.com", Issuer: "https://idp.example.com", AuthenticationMethod: "client_secret_basic",
 	})
 
@@ -176,7 +200,7 @@ func TestPatchIdentityProvider_SystemProviderIsRefused(t *testing.T) {
 	f.stubStored(system)
 
 	err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-		TenantID: f.tenantID, ID: system.ID, Section: port.IDPSectionGeneral, Name: "x",
+		Actor: f.actor, TenantID: f.tenantID, ID: system.ID, Section: port.IDPSectionGeneral, Name: "x",
 	})
 	assert.ErrorIs(t, err, port.ErrSystemManaged)
 }
@@ -186,7 +210,7 @@ func TestPatchIdentityProvider_UnknownSection(t *testing.T) {
 	p := storedOIDC()
 	f.stubStored(p)
 
-	err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{TenantID: f.tenantID, ID: p.ID, Section: "bogus"})
+	err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, ID: p.ID, Section: "bogus"})
 
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
@@ -202,7 +226,7 @@ func TestUpdateIdentityProvider_CannotChangeAliasTypeOrPartition(t *testing.T) {
 	edited.Alias, edited.PartitionID, edited.IDPType = "hijack", 99, model.UsernamePasswordIDPType
 	edited.IsSystem = true
 
-	_, err := f.svc.UpdateIdentityProvider(context.Background(), f.tenantID, edited)
+	_, err := f.svc.UpdateIdentityProvider(context.Background(), port.UpdateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: edited})
 	require.NoError(t, err)
 	assert.Equal(t, before.Alias, saved.Alias, "the conflict key is taken from the stored provider")
 	assert.Equal(t, before.PartitionID, saved.PartitionID)
@@ -218,9 +242,9 @@ func TestCreateIdentityProvider_Rules(t *testing.T) {
 		}, nil)
 		f.admin.CreateIdentityProviderMock.Optional().Return(nil)
 
-		_, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, model.IdentityProvider{
+		_, err := f.svc.CreateIdentityProvider(context.Background(), f.createCommand(model.IdentityProvider{
 			Name: "Local 2", Alias: "local-2", IDPType: model.UsernamePasswordIDPType, PartitionID: 1,
-		})
+		}))
 
 		var verr *port.ValidationError
 		require.ErrorAs(t, err, &verr)
@@ -233,7 +257,7 @@ func TestCreateIdentityProvider_Rules(t *testing.T) {
 		f.storage.GetIdentityProvidersMock.Return([]model.IdentityProvider{existing}, nil)
 
 		dup := storedOIDC()
-		_, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, dup)
+		_, err := f.svc.CreateIdentityProvider(context.Background(), port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: dup})
 
 		var verr *port.ValidationError
 		require.ErrorAs(t, err, &verr)
@@ -247,7 +271,7 @@ func TestCreateIdentityProvider_Rules(t *testing.T) {
 
 		input := storedOIDC()
 		input.IsSystem = true
-		created, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, input)
+		created, err := f.svc.CreateIdentityProvider(context.Background(), port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: input})
 		require.NoError(t, err)
 		assert.False(t, created.IsSystem)
 		assert.False(t, saved.IsSystem)
@@ -259,9 +283,9 @@ func TestCreateIdentityProvider_Rules(t *testing.T) {
 		f.storage.GetIdentityProvidersMock.Return(nil, nil)
 		saved := f.captureSave()
 
-		_, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, model.IdentityProvider{
+		_, err := f.svc.CreateIdentityProvider(context.Background(), f.createCommand(model.IdentityProvider{
 			Name: "Local", Alias: "username-password", IDPType: model.UsernamePasswordIDPType, PartitionID: 1,
-		})
+		}))
 		require.NoError(t, err)
 		assert.Equal(t, 5, saved.Config.MaxFailedVerificationCount)
 		assert.Equal(t, 900, saved.Config.PasswordBlockedTime)
@@ -289,7 +313,7 @@ func TestCreateIdentityProvider_AliasIsUniqueInTheWholeTenant(t *testing.T) {
 				input.Config = existing.Config
 			}
 
-			_, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, input)
+			_, err := f.svc.CreateIdentityProvider(context.Background(), port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: input})
 
 			var verr *port.ValidationError
 			require.ErrorAs(t, err, &verr)
@@ -303,9 +327,9 @@ func TestCreateIdentityProvider_TheAdminConsoleAliasCannotBeTaken(t *testing.T) 
 	system := model.IdentityProvider{ID: uuid.New(), Alias: model.AdminSSOAliasName, IDPType: model.OpenIDConnectIDPType, PartitionID: 7, IsSystem: true}
 	f.storage.GetIdentityProvidersMock.Return([]model.IdentityProvider{system}, nil)
 
-	_, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, model.IdentityProvider{
+	_, err := f.svc.CreateIdentityProvider(context.Background(), f.createCommand(model.IdentityProvider{
 		Name: "Squatter", Alias: model.AdminSSOAliasName, IDPType: model.UsernamePasswordIDPType, PartitionID: 1,
-	})
+	}))
 
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
@@ -319,7 +343,7 @@ func TestCreateIdentityProvider_ADifferentAliasIsFreeEvenInAnotherPartition(t *t
 
 	other := storedOIDC()
 	other.Alias, other.PartitionID = "partner", 2
-	_, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, other)
+	_, err := f.svc.CreateIdentityProvider(context.Background(), port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: other})
 
 	require.NoError(t, err)
 	assert.Equal(t, "partner", saved.Alias)
@@ -341,7 +365,7 @@ func TestDeleteIdentityProvider_SystemProviderIsRefused(t *testing.T) {
 		return nil
 	})
 
-	err := f.svc.DeleteIdentityProvider(context.Background(), f.tenantID, system.ID)
+	err := f.svc.DeleteIdentityProvider(context.Background(), port.DeleteIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, ID: system.ID})
 	assert.ErrorIs(t, err, port.ErrSystemManaged)
 }
 
@@ -355,7 +379,7 @@ func TestDeleteIdentityProvider_ProviderUsedByGroupIsRefused(t *testing.T) {
 		return nil
 	})
 
-	err := f.svc.DeleteIdentityProvider(context.Background(), f.tenantID, p.ID)
+	err := f.svc.DeleteIdentityProvider(context.Background(), port.DeleteIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, ID: p.ID})
 	assert.ErrorIs(t, err, port.ErrInUse)
 }
 
@@ -366,14 +390,14 @@ func TestDeleteIdentityProvider_UnusedProviderIsDeleted(t *testing.T) {
 	f.stubUsage(p.ID, 0)
 	f.admin.DeleteIdentityProviderMock.Return(nil)
 
-	require.NoError(t, f.svc.DeleteIdentityProvider(context.Background(), f.tenantID, p.ID))
+	require.NoError(t, f.svc.DeleteIdentityProvider(context.Background(), port.DeleteIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, ID: p.ID}))
 }
 
 func TestDeleteIdentityProvider_UnknownProvider(t *testing.T) {
 	f := newIDPFixture(t)
 	f.storage.GetIdentityProviderByUUIDMock.Return(nil, port.ErrIdentityProviderNotFound)
 
-	err := f.svc.DeleteIdentityProvider(context.Background(), f.tenantID, uuid.New())
+	err := f.svc.DeleteIdentityProvider(context.Background(), port.DeleteIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, ID: uuid.New()})
 	assert.ErrorIs(t, err, port.ErrIdentityProviderNotFound)
 }
 
@@ -393,7 +417,7 @@ func newDiscoveryFixture(t *testing.T) (*idpFixture, *portmock.FederationClientM
 	mc := minimock.NewController(t)
 	fed := portmock.NewFederationClientMock(mc)
 	f := newIDPFixture(t)
-	f.svc = service.NewIdentityProviderService(f.storage, f.admin, portmock.NewCryptoMock(mc), portmock.NewMockClock(time.Now()), fed)
+	f.svc = service.NewIdentityProviderService(f.storage, f.admin, portmock.NewCryptoMock(mc), portmock.NewMockClock(time.Now()), fed).WithEvent(f.events)
 	return f, fed
 }
 
@@ -407,7 +431,7 @@ func TestPatchIdentityProvider_ConnectionTakesTheIssuerFromTheProviderNotTheForm
 	}, nil)
 
 	err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-		TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionConnection,
+		Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionConnection,
 		DiscoveryEndpoint:    "https://login.example.com/.well-known/openid-configuration",
 		Issuer:               "https://attacker.example.net", // a forged value must be ignored
 		AuthenticationMethod: "client_secret_basic",
@@ -429,7 +453,7 @@ func TestPatchIdentityProvider_UnreachableDiscoveryBlocksTheSave(t *testing.T) {
 	fed.FetchOIDCDiscoveryMetadataMock.Return(nil, errors.New("dial tcp 10.0.0.5: connection refused"))
 
 	err := f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-		TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionConnection,
+		Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionConnection,
 		DiscoveryEndpoint: "https://idp.example.com/.well-known/openid-configuration", AuthenticationMethod: "client_secret_basic",
 	})
 
@@ -446,7 +470,7 @@ func TestPatchIdentityProvider_OtherSectionsDoNotContactTheProvider(t *testing.T
 	f.captureSave()
 
 	require.NoError(t, f.svc.PatchIdentityProvider(context.Background(), port.PatchIdentityProviderCommand{
-		TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionGeneral, Name: "Renamed", Enabled: true,
+		Actor: f.actor, TenantID: f.tenantID, ID: before.ID, Section: port.IDPSectionGeneral, Name: "Renamed", Enabled: true,
 	}))
 }
 
@@ -458,14 +482,14 @@ func TestCreateIdentityProvider_FetchesMetadataAndRejectsPlainHTTP(t *testing.T)
 
 	input := storedOIDC()
 	input.Issuer = ""
-	created, err := f.svc.CreateIdentityProvider(context.Background(), f.tenantID, input)
+	created, err := f.svc.CreateIdentityProvider(context.Background(), port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: input})
 	require.NoError(t, err)
 	assert.Equal(t, "https://idp.example.com", created.Issuer)
 	assert.Equal(t, "https://idp.example.com", saved.Issuer)
 
 	insecure := storedOIDC()
 	insecure.Config.DiscoveryEndpoint = "http://idp.example.com/.well-known/openid-configuration"
-	_, err = f.svc.CreateIdentityProvider(context.Background(), f.tenantID, insecure)
+	_, err = f.svc.CreateIdentityProvider(context.Background(), port.CreateIdentityProviderCommand{Actor: f.actor, TenantID: f.tenantID, Provider: insecure})
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
 	assert.Contains(t, verr.Fields, "discovery_endpoint")

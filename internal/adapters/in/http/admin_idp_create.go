@@ -56,7 +56,8 @@ func (h *AdminIDPHandler) create(w http.ResponseWriter, r *http.Request) {
 		},
 	}
 
-	created, err := h.idpService.CreateIdentityProvider(r.Context(), tenant.ID, provider)
+	actor, _ := adminActor(r)
+	created, err := h.idpService.CreateIdentityProvider(r.Context(), port.CreateIdentityProviderCommand{Actor: actor, TenantID: tenant.ID, Provider: provider})
 	if err != nil {
 		h.renderCreateErrors(w, r, tenant, provider, err)
 		return

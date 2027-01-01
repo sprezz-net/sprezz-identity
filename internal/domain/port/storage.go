@@ -68,6 +68,11 @@ type Storage interface {
 	// issued are not touched here.
 	RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) error
 
+	// RevokeIdentityProviderGrants deletes what every user was granted by signing in through one identity provider: the refresh
+	// tokens, whole families of them, and the authorization codes not yet exchanged. It is what removing a provider must do, because
+	// the tokens name the provider and nothing ties them to its row. Called inside InTransaction it is part of that transaction.
+	RevokeIdentityProviderGrants(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) error
+
 	// RevokeUserAccess ends everything a user holds that lets them act as themselves: every browser session, every refresh token
 	// (the whole family of each) and every authorization code that was not exchanged yet, whatever provider they came through. It is
 	// what a blocked, deactivated or deleted user, or one whose password was reset, must lose at once. Access tokens that were already

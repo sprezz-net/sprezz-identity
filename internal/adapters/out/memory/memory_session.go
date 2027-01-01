@@ -284,6 +284,23 @@ func (s *Storage) RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, 
 	return nil
 }
 
+// RevokeIdentityProviderGrants deletes the authorization codes and the refresh tokens of every user that came through one provider.
+func (s *Storage) RevokeIdentityProviderGrants(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for code, session := range s.sessions {
+		if session.TenantID == tenantID && session.IdentityProviderID == providerID {
+			delete(s.sessions, code)
+		}
+	}
+	for id, token := range s.refreshTokens {
+		if token.TenantID == tenantID && token.IdentityProviderID == providerID {
+			delete(s.refreshTokens, id)
+		}
+	}
+	return nil
+}
+
 // RevokeUserAccess ends the sessions, the refresh tokens and the unexchanged authorization codes of a user.
 func (s *Storage) RevokeUserAccess(ctx context.Context, tenantID uuid.UUID, userProfileID uuid.UUID) error {
 	s.mu.Lock()

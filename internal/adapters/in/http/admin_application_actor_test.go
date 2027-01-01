@@ -17,7 +17,7 @@ import (
 // Every change of an application, a profile or a group that the console makes says who made it: the administrator who is signed in,
 // of the tenant whose console it is. The use case refuses a command without one, so a route that forgot it would be a route that
 // cannot be used; this test makes the failure say which.
-func TestApplicationConsole_EveryChangeCarriesTheSignedInAdministratorAsTheActor(t *testing.T) {
+func TestAdminConsole_EveryChangeOfAnApplicationOrProviderCarriesTheSignedInAdministratorAsTheActor(t *testing.T) {
 	f := newPagesFixture(t)
 	wantActor := func(t *testing.T, actor port.AdminActor) {
 		t.Helper()
@@ -59,6 +59,24 @@ func TestApplicationConsole_EveryChangeCarriesTheSignedInAdministratorAsTheActor
 		return cmd.OnDelivery("a-new-secret")
 	})
 
+	idp := testIDP()
+	f.stubIDPPage(idp, model.IdentityProviderUsage{})
+	f.idps.PatchIdentityProviderMock.Set(func(_ context.Context, cmd port.PatchIdentityProviderCommand) error {
+		wantActor(t, cmd.Actor)
+		return nil
+	})
+	f.idps.DeleteIdentityProviderMock.Set(func(_ context.Context, cmd port.DeleteIdentityProviderCommand) error {
+		wantActor(t, cmd.Actor)
+		return nil
+	})
+	f.idps.CreateIdentityProviderMock.Set(func(_ context.Context, cmd port.CreateIdentityProviderCommand) (*model.IdentityProvider, error) {
+		wantActor(t, cmd.Actor)
+		p := cmd.Provider
+		p.ID = uuid.New()
+		return &p, nil
+	})
+	idpPath := "/admin/idps/" + idp.ID.String()
+
 	groupPath := "/admin/applications/groups/" + group.ID.String()
 	profilePath := "/admin/applications/profiles/" + profile.ID.String()
 	appPath := "/admin/applications/" + testApplication(group.ID, profile.ID).Application.ClientID
@@ -70,6 +88,9 @@ func TestApplicationConsole_EveryChangeCarriesTheSignedInAdministratorAsTheActor
 		{"save a profile section", http.MethodPut, profilePath + "/general", url.Values{"profile_name": {"renamed"}, "is_enabled": {"true"}}},
 		{"save an application section", http.MethodPut, appPath + "/general", url.Values{"application_name": {"renamed"}}},
 		{"rotate a secret", http.MethodPost, appPath + "/reset-secret", url.Values{}},
+		{"save an identity provider section", http.MethodPut, idpPath + "/general", url.Values{"name": {"renamed"}, "enabled": {"true"}}},
+		{"delete an identity provider", http.MethodDelete, idpPath, url.Values{"confirmation": {idp.Alias}}},
+		{"create an identity provider", http.MethodPost, "/admin/idps", url.Values{"alias": {"partner"}, "name": {"Partner"}, "idp_type": {model.OpenIDConnectIDPType}, "partition_id": {"1"}, "discovery_endpoint": {"https://idp.example.com/.well-known/openid-configuration"}, "client_id": {"c"}}},
 		{"delete a group", http.MethodDelete, groupPath, url.Values{"confirmation": {group.GroupName}}},
 		{"delete a profile", http.MethodDelete, profilePath, url.Values{"confirmation": {profile.ProfileName}}},
 		{"delete an application", http.MethodDelete, appPath, url.Values{"confirmation": {testApplication(group.ID, profile.ID).Application.ClientID}}},
@@ -88,6 +109,9 @@ func TestApplicationConsole_EveryChangeCarriesTheSignedInAdministratorAsTheActor
 	assert.EqualValues(t, 1, f.apps.DeleteGroupAfterCounter(), "group deletion")
 	assert.EqualValues(t, 1, f.apps.DeleteProfileAfterCounter(), "profile deletion")
 	assert.EqualValues(t, 1, f.apps.DeleteApplicationAfterCounter(), "application deletion")
+	assert.EqualValues(t, 1, f.idps.PatchIdentityProviderAfterCounter(), "provider section")
+	assert.EqualValues(t, 1, f.idps.DeleteIdentityProviderAfterCounter(), "provider deletion")
+	assert.EqualValues(t, 1, f.idps.CreateIdentityProviderAfterCounter(), "provider creation")
 }
 
 // A request that reaches a use case without a verified administrator must not be turned into an anonymous change: the handler

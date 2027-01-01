@@ -329,7 +329,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 	fedClient := federation.NewFederationHTTPAdapter(httpclient.New(cfg.AppEnv), cfg.AppEnv)
 
 	// Needed for resolution and cross-layered bootstrapping references
-	identityProviderUseCase := service.NewIdentityProviderService(storage, storage, cryptoSigner, sysClock, fedClient)
+	identityProviderUseCase := service.NewIdentityProviderService(storage, storage, cryptoSigner, sysClock, fedClient).WithEvent(audit)
 	tenantUseCase := service.NewTenantService(storage, storage, sysClock, identityProviderUseCase, cfg.AppEnv, cfg.IdentityServer.AdminTenantDomain).WithEvent(audit)
 
 	// 6. Execute system master data bootstrapping scripts

@@ -32,6 +32,7 @@ func (h *AdminIDPHandler) saveSection(w http.ResponseWriter, r *http.Request) {
 	parseErrs := map[string]string{}
 	cmd := idpPatchFromForm(r, section, parseErrs)
 	cmd.TenantID, cmd.ID = tenant.ID, id
+	cmd.Actor, _ = adminActor(r) // a request without a verified administrator has no actor, and the use case refuses it
 
 	var saveErr error
 	if len(parseErrs) == 0 {
@@ -90,11 +91,12 @@ func (h *AdminIDPHandler) delete(w http.ResponseWriter, r *http.Request) {
 		h.renderDomainError(w, r, err)
 		return
 	}
+	actor, _ := adminActor(r)
 	if r.FormValue("confirmation") != props.Provider.Alias {
 		h.renderIDPDeleteError(w, r, props, "Type the provider alias exactly to confirm.")
 		return
 	}
-	if err := h.idpService.DeleteIdentityProvider(r.Context(), tenant.ID, id); err != nil {
+	if err := h.idpService.DeleteIdentityProvider(r.Context(), port.DeleteIdentityProviderCommand{Actor: actor, TenantID: tenant.ID, ID: id}); err != nil {
 		_, message := adminErrorStatus(err)
 		h.renderIDPDeleteError(w, r, props, message)
 		return

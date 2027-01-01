@@ -142,7 +142,9 @@ func TestIDPNew_TypePickerThenForm(t *testing.T) {
 func TestIDPCreate_RedirectsToTheNewProviderPage(t *testing.T) {
 	f := newPagesFixture(t)
 	newID := uuid.New()
-	f.idps.CreateIdentityProviderMock.Set(func(ctx context.Context, tID uuid.UUID, p model.IdentityProvider) (*model.IdentityProvider, error) {
+	f.idps.CreateIdentityProviderMock.Set(func(ctx context.Context, cmd port.CreateIdentityProviderCommand) (*model.IdentityProvider, error) {
+		p := cmd.Provider
+		assert.Equal(t, f.userID.String(), cmd.Actor.ID, "the signed-in administrator is the actor")
 		assert.Equal(t, "corp", p.Alias)
 		assert.Equal(t, idpSecret, p.Config.ClientSecret)
 		p.ID = newID
@@ -181,7 +183,8 @@ func TestIDPCreate_ValidationErrorsKeepInputButNeverTheSecret(t *testing.T) {
 func TestIDPCreate_ANewProviderStartsWithPKCEOn(t *testing.T) {
 	f := newPagesFixture(t)
 	var got model.IdentityProvider
-	f.idps.CreateIdentityProviderMock.Set(func(_ context.Context, _ uuid.UUID, p model.IdentityProvider) (*model.IdentityProvider, error) {
+	f.idps.CreateIdentityProviderMock.Set(func(_ context.Context, cmd port.CreateIdentityProviderCommand) (*model.IdentityProvider, error) {
+		p := cmd.Provider
 		got = p
 		p.ID = uuid.New()
 		return &p, nil
@@ -340,7 +343,7 @@ func TestIDPDelete_RequiresTheTypedAlias(t *testing.T) {
 	f := newPagesFixture(t)
 	p := testIDP()
 	f.stubIDPPage(p, model.IdentityProviderUsage{LinkedUsers: 2})
-	f.idps.DeleteIdentityProviderMock.Optional().Set(func(ctx context.Context, tID, id uuid.UUID) error {
+	f.idps.DeleteIdentityProviderMock.Optional().Set(func(ctx context.Context, cmd port.DeleteIdentityProviderCommand) error {
 		t.Error("deleting without the typed alias must not reach the service")
 		return nil
 	})

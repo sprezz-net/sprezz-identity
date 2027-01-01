@@ -21,16 +21,16 @@ type IdentityProviderUseCaseMock struct {
 	t          minimock.Tester
 	finishOnce sync.Once
 
-	funcCreateIdentityProvider          func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (ip1 *model.IdentityProvider, err error)
+	funcCreateIdentityProvider          func(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand) (ip1 *model.IdentityProvider, err error)
 	funcCreateIdentityProviderOrigin    string
-	inspectFuncCreateIdentityProvider   func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider)
+	inspectFuncCreateIdentityProvider   func(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand)
 	afterCreateIdentityProviderCounter  uint64
 	beforeCreateIdentityProviderCounter uint64
 	CreateIdentityProviderMock          mIdentityProviderUseCaseMockCreateIdentityProvider
 
-	funcDeleteIdentityProvider          func(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) (err error)
+	funcDeleteIdentityProvider          func(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand) (err error)
 	funcDeleteIdentityProviderOrigin    string
-	inspectFuncDeleteIdentityProvider   func(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID)
+	inspectFuncDeleteIdentityProvider   func(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand)
 	afterDeleteIdentityProviderCounter  uint64
 	beforeDeleteIdentityProviderCounter uint64
 	DeleteIdentityProviderMock          mIdentityProviderUseCaseMockDeleteIdentityProvider
@@ -77,9 +77,9 @@ type IdentityProviderUseCaseMock struct {
 	beforePatchIdentityProviderCounter uint64
 	PatchIdentityProviderMock          mIdentityProviderUseCaseMockPatchIdentityProvider
 
-	funcUpdateIdentityProvider          func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (ip1 *model.IdentityProvider, err error)
+	funcUpdateIdentityProvider          func(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand) (ip1 *model.IdentityProvider, err error)
 	funcUpdateIdentityProviderOrigin    string
-	inspectFuncUpdateIdentityProvider   func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider)
+	inspectFuncUpdateIdentityProvider   func(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand)
 	afterUpdateIdentityProviderCounter  uint64
 	beforeUpdateIdentityProviderCounter uint64
 	UpdateIdentityProviderMock          mIdentityProviderUseCaseMockUpdateIdentityProvider
@@ -151,16 +151,14 @@ type IdentityProviderUseCaseMockCreateIdentityProviderExpectation struct {
 
 // IdentityProviderUseCaseMockCreateIdentityProviderParams contains parameters of the IdentityProviderUseCase.CreateIdentityProvider
 type IdentityProviderUseCaseMockCreateIdentityProviderParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	provider model.IdentityProvider
+	ctx context.Context
+	cmd mm_port.CreateIdentityProviderCommand
 }
 
 // IdentityProviderUseCaseMockCreateIdentityProviderParamPtrs contains pointers to parameters of the IdentityProviderUseCase.CreateIdentityProvider
 type IdentityProviderUseCaseMockCreateIdentityProviderParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	provider *model.IdentityProvider
+	ctx *context.Context
+	cmd *mm_port.CreateIdentityProviderCommand
 }
 
 // IdentityProviderUseCaseMockCreateIdentityProviderResults contains results of the IdentityProviderUseCase.CreateIdentityProvider
@@ -171,10 +169,9 @@ type IdentityProviderUseCaseMockCreateIdentityProviderResults struct {
 
 // IdentityProviderUseCaseMockCreateIdentityProviderOrigins contains origins of expectations of the IdentityProviderUseCase.CreateIdentityProvider
 type IdentityProviderUseCaseMockCreateIdentityProviderExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originProvider string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -188,7 +185,7 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 }
 
 // Expect sets up expected params for IdentityProviderUseCase.CreateIdentityProvider
-func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) Expect(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) *mIdentityProviderUseCaseMockCreateIdentityProvider {
+func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) Expect(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand) *mIdentityProviderUseCaseMockCreateIdentityProvider {
 	if mmCreateIdentityProvider.mock.funcCreateIdentityProvider != nil {
 		mmCreateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.CreateIdentityProvider mock is already set by Set")
 	}
@@ -201,7 +198,7 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 		mmCreateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.CreateIdentityProvider mock is already set by ExpectParams functions")
 	}
 
-	mmCreateIdentityProvider.defaultExpectation.params = &IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, tenantID, provider}
+	mmCreateIdentityProvider.defaultExpectation.params = &IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, cmd}
 	mmCreateIdentityProvider.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmCreateIdentityProvider.expectations {
 		if minimock.Equal(e.params, mmCreateIdentityProvider.defaultExpectation.params) {
@@ -235,8 +232,8 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 	return mmCreateIdentityProvider
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for IdentityProviderUseCase.CreateIdentityProvider
-func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) ExpectTenantIDParam2(tenantID uuid.UUID) *mIdentityProviderUseCaseMockCreateIdentityProvider {
+// ExpectCmdParam2 sets up expected param cmd for IdentityProviderUseCase.CreateIdentityProvider
+func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) ExpectCmdParam2(cmd mm_port.CreateIdentityProviderCommand) *mIdentityProviderUseCaseMockCreateIdentityProvider {
 	if mmCreateIdentityProvider.mock.funcCreateIdentityProvider != nil {
 		mmCreateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.CreateIdentityProvider mock is already set by Set")
 	}
@@ -252,37 +249,14 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 	if mmCreateIdentityProvider.defaultExpectation.paramPtrs == nil {
 		mmCreateIdentityProvider.defaultExpectation.paramPtrs = &IdentityProviderUseCaseMockCreateIdentityProviderParamPtrs{}
 	}
-	mmCreateIdentityProvider.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmCreateIdentityProvider.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmCreateIdentityProvider
-}
-
-// ExpectProviderParam3 sets up expected param provider for IdentityProviderUseCase.CreateIdentityProvider
-func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) ExpectProviderParam3(provider model.IdentityProvider) *mIdentityProviderUseCaseMockCreateIdentityProvider {
-	if mmCreateIdentityProvider.mock.funcCreateIdentityProvider != nil {
-		mmCreateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.CreateIdentityProvider mock is already set by Set")
-	}
-
-	if mmCreateIdentityProvider.defaultExpectation == nil {
-		mmCreateIdentityProvider.defaultExpectation = &IdentityProviderUseCaseMockCreateIdentityProviderExpectation{}
-	}
-
-	if mmCreateIdentityProvider.defaultExpectation.params != nil {
-		mmCreateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.CreateIdentityProvider mock is already set by Expect")
-	}
-
-	if mmCreateIdentityProvider.defaultExpectation.paramPtrs == nil {
-		mmCreateIdentityProvider.defaultExpectation.paramPtrs = &IdentityProviderUseCaseMockCreateIdentityProviderParamPtrs{}
-	}
-	mmCreateIdentityProvider.defaultExpectation.paramPtrs.provider = &provider
-	mmCreateIdentityProvider.defaultExpectation.expectationOrigins.originProvider = minimock.CallerInfo(1)
+	mmCreateIdentityProvider.defaultExpectation.paramPtrs.cmd = &cmd
+	mmCreateIdentityProvider.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmCreateIdentityProvider
 }
 
 // Inspect accepts an inspector function that has same arguments as the IdentityProviderUseCase.CreateIdentityProvider
-func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) Inspect(f func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider)) *mIdentityProviderUseCaseMockCreateIdentityProvider {
+func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) Inspect(f func(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand)) *mIdentityProviderUseCaseMockCreateIdentityProvider {
 	if mmCreateIdentityProvider.mock.inspectFuncCreateIdentityProvider != nil {
 		mmCreateIdentityProvider.mock.t.Fatalf("Inspect function is already set for IdentityProviderUseCaseMock.CreateIdentityProvider")
 	}
@@ -307,7 +281,7 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 }
 
 // Set uses given function f to mock the IdentityProviderUseCase.CreateIdentityProvider method
-func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) Set(f func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (ip1 *model.IdentityProvider, err error)) *IdentityProviderUseCaseMock {
+func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) Set(f func(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand) (ip1 *model.IdentityProvider, err error)) *IdentityProviderUseCaseMock {
 	if mmCreateIdentityProvider.defaultExpectation != nil {
 		mmCreateIdentityProvider.mock.t.Fatalf("Default expectation is already set for the IdentityProviderUseCase.CreateIdentityProvider method")
 	}
@@ -323,14 +297,14 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 
 // When sets expectation for the IdentityProviderUseCase.CreateIdentityProvider which will trigger the result defined by the following
 // Then helper
-func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) When(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) *IdentityProviderUseCaseMockCreateIdentityProviderExpectation {
+func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvider) When(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand) *IdentityProviderUseCaseMockCreateIdentityProviderExpectation {
 	if mmCreateIdentityProvider.mock.funcCreateIdentityProvider != nil {
 		mmCreateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.CreateIdentityProvider mock is already set by Set")
 	}
 
 	expectation := &IdentityProviderUseCaseMockCreateIdentityProviderExpectation{
 		mock:               mmCreateIdentityProvider.mock,
-		params:             &IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, tenantID, provider},
+		params:             &IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, cmd},
 		expectationOrigins: IdentityProviderUseCaseMockCreateIdentityProviderExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmCreateIdentityProvider.expectations = append(mmCreateIdentityProvider.expectations, expectation)
@@ -365,17 +339,17 @@ func (mmCreateIdentityProvider *mIdentityProviderUseCaseMockCreateIdentityProvid
 }
 
 // CreateIdentityProvider implements mm_port.IdentityProviderUseCase
-func (mmCreateIdentityProvider *IdentityProviderUseCaseMock) CreateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (ip1 *model.IdentityProvider, err error) {
+func (mmCreateIdentityProvider *IdentityProviderUseCaseMock) CreateIdentityProvider(ctx context.Context, cmd mm_port.CreateIdentityProviderCommand) (ip1 *model.IdentityProvider, err error) {
 	mm_atomic.AddUint64(&mmCreateIdentityProvider.beforeCreateIdentityProviderCounter, 1)
 	defer mm_atomic.AddUint64(&mmCreateIdentityProvider.afterCreateIdentityProviderCounter, 1)
 
 	mmCreateIdentityProvider.t.Helper()
 
 	if mmCreateIdentityProvider.inspectFuncCreateIdentityProvider != nil {
-		mmCreateIdentityProvider.inspectFuncCreateIdentityProvider(ctx, tenantID, provider)
+		mmCreateIdentityProvider.inspectFuncCreateIdentityProvider(ctx, cmd)
 	}
 
-	mm_params := IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, tenantID, provider}
+	mm_params := IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, cmd}
 
 	// Record call args
 	mmCreateIdentityProvider.CreateIdentityProviderMock.mutex.Lock()
@@ -394,7 +368,7 @@ func (mmCreateIdentityProvider *IdentityProviderUseCaseMock) CreateIdentityProvi
 		mm_want := mmCreateIdentityProvider.CreateIdentityProviderMock.defaultExpectation.params
 		mm_want_ptrs := mmCreateIdentityProvider.CreateIdentityProviderMock.defaultExpectation.paramPtrs
 
-		mm_got := IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, tenantID, provider}
+		mm_got := IdentityProviderUseCaseMockCreateIdentityProviderParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -403,14 +377,9 @@ func (mmCreateIdentityProvider *IdentityProviderUseCaseMock) CreateIdentityProvi
 					mmCreateIdentityProvider.CreateIdentityProviderMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmCreateIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.CreateIdentityProvider got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmCreateIdentityProvider.CreateIdentityProviderMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.provider != nil && !minimock.Equal(*mm_want_ptrs.provider, mm_got.provider) {
-				mmCreateIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.CreateIdentityProvider got unexpected parameter provider, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmCreateIdentityProvider.CreateIdentityProviderMock.defaultExpectation.expectationOrigins.originProvider, *mm_want_ptrs.provider, mm_got.provider, minimock.Diff(*mm_want_ptrs.provider, mm_got.provider))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmCreateIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.CreateIdentityProvider got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmCreateIdentityProvider.CreateIdentityProviderMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -425,9 +394,9 @@ func (mmCreateIdentityProvider *IdentityProviderUseCaseMock) CreateIdentityProvi
 		return (*mm_results).ip1, (*mm_results).err
 	}
 	if mmCreateIdentityProvider.funcCreateIdentityProvider != nil {
-		return mmCreateIdentityProvider.funcCreateIdentityProvider(ctx, tenantID, provider)
+		return mmCreateIdentityProvider.funcCreateIdentityProvider(ctx, cmd)
 	}
-	mmCreateIdentityProvider.t.Fatalf("Unexpected call to IdentityProviderUseCaseMock.CreateIdentityProvider. %v %v %v", ctx, tenantID, provider)
+	mmCreateIdentityProvider.t.Fatalf("Unexpected call to IdentityProviderUseCaseMock.CreateIdentityProvider. %v %v", ctx, cmd)
 	return
 }
 
@@ -525,16 +494,14 @@ type IdentityProviderUseCaseMockDeleteIdentityProviderExpectation struct {
 
 // IdentityProviderUseCaseMockDeleteIdentityProviderParams contains parameters of the IdentityProviderUseCase.DeleteIdentityProvider
 type IdentityProviderUseCaseMockDeleteIdentityProviderParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	idpID    uuid.UUID
+	ctx context.Context
+	cmd mm_port.DeleteIdentityProviderCommand
 }
 
 // IdentityProviderUseCaseMockDeleteIdentityProviderParamPtrs contains pointers to parameters of the IdentityProviderUseCase.DeleteIdentityProvider
 type IdentityProviderUseCaseMockDeleteIdentityProviderParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	idpID    *uuid.UUID
+	ctx *context.Context
+	cmd *mm_port.DeleteIdentityProviderCommand
 }
 
 // IdentityProviderUseCaseMockDeleteIdentityProviderResults contains results of the IdentityProviderUseCase.DeleteIdentityProvider
@@ -544,10 +511,9 @@ type IdentityProviderUseCaseMockDeleteIdentityProviderResults struct {
 
 // IdentityProviderUseCaseMockDeleteIdentityProviderOrigins contains origins of expectations of the IdentityProviderUseCase.DeleteIdentityProvider
 type IdentityProviderUseCaseMockDeleteIdentityProviderExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originIdpID    string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -561,7 +527,7 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 }
 
 // Expect sets up expected params for IdentityProviderUseCase.DeleteIdentityProvider
-func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) Expect(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
+func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) Expect(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
 	if mmDeleteIdentityProvider.mock.funcDeleteIdentityProvider != nil {
 		mmDeleteIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.DeleteIdentityProvider mock is already set by Set")
 	}
@@ -574,7 +540,7 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 		mmDeleteIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.DeleteIdentityProvider mock is already set by ExpectParams functions")
 	}
 
-	mmDeleteIdentityProvider.defaultExpectation.params = &IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, tenantID, idpID}
+	mmDeleteIdentityProvider.defaultExpectation.params = &IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, cmd}
 	mmDeleteIdentityProvider.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmDeleteIdentityProvider.expectations {
 		if minimock.Equal(e.params, mmDeleteIdentityProvider.defaultExpectation.params) {
@@ -608,8 +574,8 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 	return mmDeleteIdentityProvider
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for IdentityProviderUseCase.DeleteIdentityProvider
-func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) ExpectTenantIDParam2(tenantID uuid.UUID) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
+// ExpectCmdParam2 sets up expected param cmd for IdentityProviderUseCase.DeleteIdentityProvider
+func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) ExpectCmdParam2(cmd mm_port.DeleteIdentityProviderCommand) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
 	if mmDeleteIdentityProvider.mock.funcDeleteIdentityProvider != nil {
 		mmDeleteIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.DeleteIdentityProvider mock is already set by Set")
 	}
@@ -625,37 +591,14 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 	if mmDeleteIdentityProvider.defaultExpectation.paramPtrs == nil {
 		mmDeleteIdentityProvider.defaultExpectation.paramPtrs = &IdentityProviderUseCaseMockDeleteIdentityProviderParamPtrs{}
 	}
-	mmDeleteIdentityProvider.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmDeleteIdentityProvider.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmDeleteIdentityProvider
-}
-
-// ExpectIdpIDParam3 sets up expected param idpID for IdentityProviderUseCase.DeleteIdentityProvider
-func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) ExpectIdpIDParam3(idpID uuid.UUID) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
-	if mmDeleteIdentityProvider.mock.funcDeleteIdentityProvider != nil {
-		mmDeleteIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.DeleteIdentityProvider mock is already set by Set")
-	}
-
-	if mmDeleteIdentityProvider.defaultExpectation == nil {
-		mmDeleteIdentityProvider.defaultExpectation = &IdentityProviderUseCaseMockDeleteIdentityProviderExpectation{}
-	}
-
-	if mmDeleteIdentityProvider.defaultExpectation.params != nil {
-		mmDeleteIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.DeleteIdentityProvider mock is already set by Expect")
-	}
-
-	if mmDeleteIdentityProvider.defaultExpectation.paramPtrs == nil {
-		mmDeleteIdentityProvider.defaultExpectation.paramPtrs = &IdentityProviderUseCaseMockDeleteIdentityProviderParamPtrs{}
-	}
-	mmDeleteIdentityProvider.defaultExpectation.paramPtrs.idpID = &idpID
-	mmDeleteIdentityProvider.defaultExpectation.expectationOrigins.originIdpID = minimock.CallerInfo(1)
+	mmDeleteIdentityProvider.defaultExpectation.paramPtrs.cmd = &cmd
+	mmDeleteIdentityProvider.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmDeleteIdentityProvider
 }
 
 // Inspect accepts an inspector function that has same arguments as the IdentityProviderUseCase.DeleteIdentityProvider
-func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) Inspect(f func(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID)) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
+func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) Inspect(f func(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand)) *mIdentityProviderUseCaseMockDeleteIdentityProvider {
 	if mmDeleteIdentityProvider.mock.inspectFuncDeleteIdentityProvider != nil {
 		mmDeleteIdentityProvider.mock.t.Fatalf("Inspect function is already set for IdentityProviderUseCaseMock.DeleteIdentityProvider")
 	}
@@ -680,7 +623,7 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 }
 
 // Set uses given function f to mock the IdentityProviderUseCase.DeleteIdentityProvider method
-func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) Set(f func(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) (err error)) *IdentityProviderUseCaseMock {
+func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) Set(f func(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand) (err error)) *IdentityProviderUseCaseMock {
 	if mmDeleteIdentityProvider.defaultExpectation != nil {
 		mmDeleteIdentityProvider.mock.t.Fatalf("Default expectation is already set for the IdentityProviderUseCase.DeleteIdentityProvider method")
 	}
@@ -696,14 +639,14 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 
 // When sets expectation for the IdentityProviderUseCase.DeleteIdentityProvider which will trigger the result defined by the following
 // Then helper
-func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) When(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) *IdentityProviderUseCaseMockDeleteIdentityProviderExpectation {
+func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvider) When(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand) *IdentityProviderUseCaseMockDeleteIdentityProviderExpectation {
 	if mmDeleteIdentityProvider.mock.funcDeleteIdentityProvider != nil {
 		mmDeleteIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.DeleteIdentityProvider mock is already set by Set")
 	}
 
 	expectation := &IdentityProviderUseCaseMockDeleteIdentityProviderExpectation{
 		mock:               mmDeleteIdentityProvider.mock,
-		params:             &IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, tenantID, idpID},
+		params:             &IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, cmd},
 		expectationOrigins: IdentityProviderUseCaseMockDeleteIdentityProviderExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmDeleteIdentityProvider.expectations = append(mmDeleteIdentityProvider.expectations, expectation)
@@ -738,17 +681,17 @@ func (mmDeleteIdentityProvider *mIdentityProviderUseCaseMockDeleteIdentityProvid
 }
 
 // DeleteIdentityProvider implements mm_port.IdentityProviderUseCase
-func (mmDeleteIdentityProvider *IdentityProviderUseCaseMock) DeleteIdentityProvider(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) (err error) {
+func (mmDeleteIdentityProvider *IdentityProviderUseCaseMock) DeleteIdentityProvider(ctx context.Context, cmd mm_port.DeleteIdentityProviderCommand) (err error) {
 	mm_atomic.AddUint64(&mmDeleteIdentityProvider.beforeDeleteIdentityProviderCounter, 1)
 	defer mm_atomic.AddUint64(&mmDeleteIdentityProvider.afterDeleteIdentityProviderCounter, 1)
 
 	mmDeleteIdentityProvider.t.Helper()
 
 	if mmDeleteIdentityProvider.inspectFuncDeleteIdentityProvider != nil {
-		mmDeleteIdentityProvider.inspectFuncDeleteIdentityProvider(ctx, tenantID, idpID)
+		mmDeleteIdentityProvider.inspectFuncDeleteIdentityProvider(ctx, cmd)
 	}
 
-	mm_params := IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, tenantID, idpID}
+	mm_params := IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, cmd}
 
 	// Record call args
 	mmDeleteIdentityProvider.DeleteIdentityProviderMock.mutex.Lock()
@@ -767,7 +710,7 @@ func (mmDeleteIdentityProvider *IdentityProviderUseCaseMock) DeleteIdentityProvi
 		mm_want := mmDeleteIdentityProvider.DeleteIdentityProviderMock.defaultExpectation.params
 		mm_want_ptrs := mmDeleteIdentityProvider.DeleteIdentityProviderMock.defaultExpectation.paramPtrs
 
-		mm_got := IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, tenantID, idpID}
+		mm_got := IdentityProviderUseCaseMockDeleteIdentityProviderParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -776,14 +719,9 @@ func (mmDeleteIdentityProvider *IdentityProviderUseCaseMock) DeleteIdentityProvi
 					mmDeleteIdentityProvider.DeleteIdentityProviderMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmDeleteIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.DeleteIdentityProvider got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteIdentityProvider.DeleteIdentityProviderMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.idpID != nil && !minimock.Equal(*mm_want_ptrs.idpID, mm_got.idpID) {
-				mmDeleteIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.DeleteIdentityProvider got unexpected parameter idpID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmDeleteIdentityProvider.DeleteIdentityProviderMock.defaultExpectation.expectationOrigins.originIdpID, *mm_want_ptrs.idpID, mm_got.idpID, minimock.Diff(*mm_want_ptrs.idpID, mm_got.idpID))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmDeleteIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.DeleteIdentityProvider got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmDeleteIdentityProvider.DeleteIdentityProviderMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -798,9 +736,9 @@ func (mmDeleteIdentityProvider *IdentityProviderUseCaseMock) DeleteIdentityProvi
 		return (*mm_results).err
 	}
 	if mmDeleteIdentityProvider.funcDeleteIdentityProvider != nil {
-		return mmDeleteIdentityProvider.funcDeleteIdentityProvider(ctx, tenantID, idpID)
+		return mmDeleteIdentityProvider.funcDeleteIdentityProvider(ctx, cmd)
 	}
-	mmDeleteIdentityProvider.t.Fatalf("Unexpected call to IdentityProviderUseCaseMock.DeleteIdentityProvider. %v %v %v", ctx, tenantID, idpID)
+	mmDeleteIdentityProvider.t.Fatalf("Unexpected call to IdentityProviderUseCaseMock.DeleteIdentityProvider. %v %v", ctx, cmd)
 	return
 }
 
@@ -2986,16 +2924,14 @@ type IdentityProviderUseCaseMockUpdateIdentityProviderExpectation struct {
 
 // IdentityProviderUseCaseMockUpdateIdentityProviderParams contains parameters of the IdentityProviderUseCase.UpdateIdentityProvider
 type IdentityProviderUseCaseMockUpdateIdentityProviderParams struct {
-	ctx      context.Context
-	tenantID uuid.UUID
-	provider model.IdentityProvider
+	ctx context.Context
+	cmd mm_port.UpdateIdentityProviderCommand
 }
 
 // IdentityProviderUseCaseMockUpdateIdentityProviderParamPtrs contains pointers to parameters of the IdentityProviderUseCase.UpdateIdentityProvider
 type IdentityProviderUseCaseMockUpdateIdentityProviderParamPtrs struct {
-	ctx      *context.Context
-	tenantID *uuid.UUID
-	provider *model.IdentityProvider
+	ctx *context.Context
+	cmd *mm_port.UpdateIdentityProviderCommand
 }
 
 // IdentityProviderUseCaseMockUpdateIdentityProviderResults contains results of the IdentityProviderUseCase.UpdateIdentityProvider
@@ -3006,10 +2942,9 @@ type IdentityProviderUseCaseMockUpdateIdentityProviderResults struct {
 
 // IdentityProviderUseCaseMockUpdateIdentityProviderOrigins contains origins of expectations of the IdentityProviderUseCase.UpdateIdentityProvider
 type IdentityProviderUseCaseMockUpdateIdentityProviderExpectationOrigins struct {
-	origin         string
-	originCtx      string
-	originTenantID string
-	originProvider string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -3023,7 +2958,7 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 }
 
 // Expect sets up expected params for IdentityProviderUseCase.UpdateIdentityProvider
-func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) Expect(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
+func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) Expect(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
 	if mmUpdateIdentityProvider.mock.funcUpdateIdentityProvider != nil {
 		mmUpdateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.UpdateIdentityProvider mock is already set by Set")
 	}
@@ -3036,7 +2971,7 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 		mmUpdateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.UpdateIdentityProvider mock is already set by ExpectParams functions")
 	}
 
-	mmUpdateIdentityProvider.defaultExpectation.params = &IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, tenantID, provider}
+	mmUpdateIdentityProvider.defaultExpectation.params = &IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, cmd}
 	mmUpdateIdentityProvider.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmUpdateIdentityProvider.expectations {
 		if minimock.Equal(e.params, mmUpdateIdentityProvider.defaultExpectation.params) {
@@ -3070,8 +3005,8 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 	return mmUpdateIdentityProvider
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for IdentityProviderUseCase.UpdateIdentityProvider
-func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) ExpectTenantIDParam2(tenantID uuid.UUID) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
+// ExpectCmdParam2 sets up expected param cmd for IdentityProviderUseCase.UpdateIdentityProvider
+func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) ExpectCmdParam2(cmd mm_port.UpdateIdentityProviderCommand) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
 	if mmUpdateIdentityProvider.mock.funcUpdateIdentityProvider != nil {
 		mmUpdateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.UpdateIdentityProvider mock is already set by Set")
 	}
@@ -3087,37 +3022,14 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 	if mmUpdateIdentityProvider.defaultExpectation.paramPtrs == nil {
 		mmUpdateIdentityProvider.defaultExpectation.paramPtrs = &IdentityProviderUseCaseMockUpdateIdentityProviderParamPtrs{}
 	}
-	mmUpdateIdentityProvider.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmUpdateIdentityProvider.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmUpdateIdentityProvider
-}
-
-// ExpectProviderParam3 sets up expected param provider for IdentityProviderUseCase.UpdateIdentityProvider
-func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) ExpectProviderParam3(provider model.IdentityProvider) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
-	if mmUpdateIdentityProvider.mock.funcUpdateIdentityProvider != nil {
-		mmUpdateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.UpdateIdentityProvider mock is already set by Set")
-	}
-
-	if mmUpdateIdentityProvider.defaultExpectation == nil {
-		mmUpdateIdentityProvider.defaultExpectation = &IdentityProviderUseCaseMockUpdateIdentityProviderExpectation{}
-	}
-
-	if mmUpdateIdentityProvider.defaultExpectation.params != nil {
-		mmUpdateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.UpdateIdentityProvider mock is already set by Expect")
-	}
-
-	if mmUpdateIdentityProvider.defaultExpectation.paramPtrs == nil {
-		mmUpdateIdentityProvider.defaultExpectation.paramPtrs = &IdentityProviderUseCaseMockUpdateIdentityProviderParamPtrs{}
-	}
-	mmUpdateIdentityProvider.defaultExpectation.paramPtrs.provider = &provider
-	mmUpdateIdentityProvider.defaultExpectation.expectationOrigins.originProvider = minimock.CallerInfo(1)
+	mmUpdateIdentityProvider.defaultExpectation.paramPtrs.cmd = &cmd
+	mmUpdateIdentityProvider.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmUpdateIdentityProvider
 }
 
 // Inspect accepts an inspector function that has same arguments as the IdentityProviderUseCase.UpdateIdentityProvider
-func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) Inspect(f func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider)) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
+func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) Inspect(f func(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand)) *mIdentityProviderUseCaseMockUpdateIdentityProvider {
 	if mmUpdateIdentityProvider.mock.inspectFuncUpdateIdentityProvider != nil {
 		mmUpdateIdentityProvider.mock.t.Fatalf("Inspect function is already set for IdentityProviderUseCaseMock.UpdateIdentityProvider")
 	}
@@ -3142,7 +3054,7 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 }
 
 // Set uses given function f to mock the IdentityProviderUseCase.UpdateIdentityProvider method
-func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) Set(f func(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (ip1 *model.IdentityProvider, err error)) *IdentityProviderUseCaseMock {
+func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) Set(f func(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand) (ip1 *model.IdentityProvider, err error)) *IdentityProviderUseCaseMock {
 	if mmUpdateIdentityProvider.defaultExpectation != nil {
 		mmUpdateIdentityProvider.mock.t.Fatalf("Default expectation is already set for the IdentityProviderUseCase.UpdateIdentityProvider method")
 	}
@@ -3158,14 +3070,14 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 
 // When sets expectation for the IdentityProviderUseCase.UpdateIdentityProvider which will trigger the result defined by the following
 // Then helper
-func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) When(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) *IdentityProviderUseCaseMockUpdateIdentityProviderExpectation {
+func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvider) When(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand) *IdentityProviderUseCaseMockUpdateIdentityProviderExpectation {
 	if mmUpdateIdentityProvider.mock.funcUpdateIdentityProvider != nil {
 		mmUpdateIdentityProvider.mock.t.Fatalf("IdentityProviderUseCaseMock.UpdateIdentityProvider mock is already set by Set")
 	}
 
 	expectation := &IdentityProviderUseCaseMockUpdateIdentityProviderExpectation{
 		mock:               mmUpdateIdentityProvider.mock,
-		params:             &IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, tenantID, provider},
+		params:             &IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, cmd},
 		expectationOrigins: IdentityProviderUseCaseMockUpdateIdentityProviderExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmUpdateIdentityProvider.expectations = append(mmUpdateIdentityProvider.expectations, expectation)
@@ -3200,17 +3112,17 @@ func (mmUpdateIdentityProvider *mIdentityProviderUseCaseMockUpdateIdentityProvid
 }
 
 // UpdateIdentityProvider implements mm_port.IdentityProviderUseCase
-func (mmUpdateIdentityProvider *IdentityProviderUseCaseMock) UpdateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (ip1 *model.IdentityProvider, err error) {
+func (mmUpdateIdentityProvider *IdentityProviderUseCaseMock) UpdateIdentityProvider(ctx context.Context, cmd mm_port.UpdateIdentityProviderCommand) (ip1 *model.IdentityProvider, err error) {
 	mm_atomic.AddUint64(&mmUpdateIdentityProvider.beforeUpdateIdentityProviderCounter, 1)
 	defer mm_atomic.AddUint64(&mmUpdateIdentityProvider.afterUpdateIdentityProviderCounter, 1)
 
 	mmUpdateIdentityProvider.t.Helper()
 
 	if mmUpdateIdentityProvider.inspectFuncUpdateIdentityProvider != nil {
-		mmUpdateIdentityProvider.inspectFuncUpdateIdentityProvider(ctx, tenantID, provider)
+		mmUpdateIdentityProvider.inspectFuncUpdateIdentityProvider(ctx, cmd)
 	}
 
-	mm_params := IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, tenantID, provider}
+	mm_params := IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, cmd}
 
 	// Record call args
 	mmUpdateIdentityProvider.UpdateIdentityProviderMock.mutex.Lock()
@@ -3229,7 +3141,7 @@ func (mmUpdateIdentityProvider *IdentityProviderUseCaseMock) UpdateIdentityProvi
 		mm_want := mmUpdateIdentityProvider.UpdateIdentityProviderMock.defaultExpectation.params
 		mm_want_ptrs := mmUpdateIdentityProvider.UpdateIdentityProviderMock.defaultExpectation.paramPtrs
 
-		mm_got := IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, tenantID, provider}
+		mm_got := IdentityProviderUseCaseMockUpdateIdentityProviderParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -3238,14 +3150,9 @@ func (mmUpdateIdentityProvider *IdentityProviderUseCaseMock) UpdateIdentityProvi
 					mmUpdateIdentityProvider.UpdateIdentityProviderMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmUpdateIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.UpdateIdentityProvider got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmUpdateIdentityProvider.UpdateIdentityProviderMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.provider != nil && !minimock.Equal(*mm_want_ptrs.provider, mm_got.provider) {
-				mmUpdateIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.UpdateIdentityProvider got unexpected parameter provider, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmUpdateIdentityProvider.UpdateIdentityProviderMock.defaultExpectation.expectationOrigins.originProvider, *mm_want_ptrs.provider, mm_got.provider, minimock.Diff(*mm_want_ptrs.provider, mm_got.provider))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmUpdateIdentityProvider.t.Errorf("IdentityProviderUseCaseMock.UpdateIdentityProvider got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmUpdateIdentityProvider.UpdateIdentityProviderMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -3260,9 +3167,9 @@ func (mmUpdateIdentityProvider *IdentityProviderUseCaseMock) UpdateIdentityProvi
 		return (*mm_results).ip1, (*mm_results).err
 	}
 	if mmUpdateIdentityProvider.funcUpdateIdentityProvider != nil {
-		return mmUpdateIdentityProvider.funcUpdateIdentityProvider(ctx, tenantID, provider)
+		return mmUpdateIdentityProvider.funcUpdateIdentityProvider(ctx, cmd)
 	}
-	mmUpdateIdentityProvider.t.Fatalf("Unexpected call to IdentityProviderUseCaseMock.UpdateIdentityProvider. %v %v %v", ctx, tenantID, provider)
+	mmUpdateIdentityProvider.t.Fatalf("Unexpected call to IdentityProviderUseCaseMock.UpdateIdentityProvider. %v %v", ctx, cmd)
 	return
 }
 

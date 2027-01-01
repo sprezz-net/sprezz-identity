@@ -94,3 +94,9 @@ WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid
 DELETE FROM auth_sessions
 WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
   AND subject = @subject;
+
+-- name: RevokeAuthSessionsOfProviderForAll :exec
+-- Deletes the authorization codes, not exchanged yet, that were issued through one identity provider, whoever holds them.
+DELETE FROM auth_sessions
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
+  AND identity_provider_id = @identity_provider_id::uuid;

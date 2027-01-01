@@ -93,3 +93,9 @@ WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid
 DELETE FROM refresh_tokens
 WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
   AND subject = @subject;
+
+-- name: RevokeRefreshTokensOfProviderForAll :exec
+-- Deletes every refresh token that was issued through one identity provider, whoever holds it, the whole family of each.
+DELETE FROM refresh_tokens
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
+  AND identity_provider_id = @identity_provider_id::uuid;

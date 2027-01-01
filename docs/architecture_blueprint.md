@@ -1479,6 +1479,21 @@ user is sent and who may sign in: **the redirect and logout addresses, the sign-
 change:** the other changes (names, scopes and audiences, lifetimes) and the creation of a profile or a group. Deleting is refused
 as before for a system object and for one that is in use, and a refusal is no event.
 
+**Identity provider events.** `IdentityProvider{Created,Updated,Deleted}Event` are published by `IdentityProviderService`, with
+the attributes that changed and their old and new value. **In the transaction:** creating a provider (a new way in), deleting one, and
+any change of what decides who can sign in and what a sign-in is worth: switching it on or off, the discovery endpoint, the issuer,
+the authentication method, PKCE, the client and its credentials, the email domains it is chosen for, whether an account is made for a
+claim of it or its email is taken as verified, and the levels it vouches for (`idpStrictAttributes`). **After the change:** the other
+changes (the name, the scopes, the claim used as the identifier, the lockout policy of a local provider). The secret of the client is in
+no field of any event: a change of it is one attribute, `client_credentials`, redacted, so the trail says that the credentials changed
+and by whom and cannot say to what. The providers of the system (the admin console's `admin-sso`) are made by the bootstrap and not by
+a use case of the console, so they have no event from here, and the console cannot change or delete them.
+
+**Removing a provider ends what was granted through it.** `Storage.RevokeIdentityProviderGrants` deletes the refresh tokens (the whole
+family of each) and the unexchanged authorization codes that were issued through the provider, whoever holds them. They name the
+provider but nothing ties them to its row, so without this a token of a provider that was removed would go on refreshing. It runs in
+the transaction of the delete, with the event, so a delete that cannot be recorded leaves the provider and its grants as they were.
+
 **Sessions that ended by time.** Nobody ends such a session, so there is no actor and no single moment: the event is a count.
 `service.SessionJanitor` runs on the tick of the pruning worker. It asks the storage to remove the sessions past their
 absolute or idle deadline (`SweepExpiredSSOSessions`, one `DELETE ... RETURNING` grouped by tenant and kind) and publishes one
@@ -1612,8 +1627,8 @@ the action without its event, and the log line is then the only record.
   `ApplicationGroup{Created,Updated,Deleted}Event`, `ApplicationProfile{Created,Updated,Deleted}Event`,
   `IdentityProvider{Created,Updated,Deleted}Event`,
   `AdminUser{Created,Updated,Blocked,Unblocked,Deleted}Event`, `AdminPasswordResetEvent`, `AuditLogViewedEvent`,
-  `AuditLogExportedEvent`. The admin events are published by the use cases (tenants, users, applications, profiles and groups
-  are done; identity providers are next), in the transaction of the change for the ones that must not go unrecorded.
+  `AuditLogExportedEvent`. The admin events are published by the use cases (tenants, users, applications, profiles, groups and
+  identity providers), in the transaction of the change for the ones that must not go unrecorded.
 
 #### 8.12.6 Requirements for the events of an identity provider
 

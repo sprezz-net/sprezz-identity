@@ -15,7 +15,12 @@ import (
 
 // CreateIdentityProvider validates and creates a provider. It is always created as a normal provider: the system
 // flag is only ever set by the bootstrap.
-func (s *IdentityProviderService) CreateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (*model.IdentityProvider, error) {
+func (s *IdentityProviderService) CreateIdentityProvider(ctx context.Context, cmd port.CreateIdentityProviderCommand) (*model.IdentityProvider, error) {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	tenantID, provider := cmd.TenantID, cmd.Provider
 	provider.Alias = strings.TrimSpace(provider.Alias)
 	provider.Config = withConfigDefaults(provider.IDPType, provider.Config)
 
@@ -31,7 +36,13 @@ func (s *IdentityProviderService) CreateIdentityProvider(ctx context.Context, te
 	}
 
 	provider.IsSystem = false
-	if err := s.saveProvider(ctx, tenantID, provider); err != nil {
+	// A new provider is a new way in: it is written with its event, so it is not there without the record.
+	change := idpChange(model.IdentityProviderCreatedEvent, tenant, cmd.Actor, provider)
+	change.details["enabled"], change.details["discovery_endpoint"] = flag(provider.Enabled), provider.Config.DiscoveryEndpoint
+	change.details["client_id"], change.details["issuer"] = provider.Config.ClientID, provider.Issuer
+	if err := s.recordProvider(ctx, change, true, func(svc *IdentityProviderService) error {
+		return svc.saveProvider(ctx, tenantID, provider)
+	}); err != nil {
 		return nil, err
 	}
 	return &provider, nil
@@ -56,7 +67,12 @@ func (s *IdentityProviderService) CreateSystemIdentityProvider(ctx context.Conte
 // UpdateIdentityProvider replaces a provider with a complete new definition. The alias, type and partition are the
 // storage conflict key, so they are taken from the stored provider; changing them would create a second provider
 // instead of editing this one. Page edits use PatchIdentityProvider, which also keeps unseen configuration.
-func (s *IdentityProviderService) UpdateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (*model.IdentityProvider, error) {
+func (s *IdentityProviderService) UpdateIdentityProvider(ctx context.Context, cmd port.UpdateIdentityProviderCommand) (*model.IdentityProvider, error) {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	tenantID, provider := cmd.TenantID, cmd.Provider
 	existing, err := s.storage.GetIdentityProviderByUUID(ctx, tenantID, provider.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed locating identity provider: %w", err)
@@ -72,10 +88,22 @@ func (s *IdentityProviderService) UpdateIdentityProvider(ctx context.Context, te
 	if verr := validateIdentityProvider(provider); verr.HasErrors() {
 		return nil, verr
 	}
-	if err := s.saveProvider(ctx, tenantID, provider); err != nil {
+	if err := s.recordSave(ctx, tenant, cmd.Actor, *existing, provider); err != nil {
 		return nil, err
 	}
 	return &provider, nil
+}
+
+// recordSave saves a provider that already passed validation and records the change: in the transaction with it when it touches what
+// decides who can sign in (see idpStrictAttributes), after it otherwise. A save that changes nothing is saved and not recorded.
+func (s *IdentityProviderService) recordSave(ctx context.Context, tenant *model.Tenant, actor port.AdminActor, before, after model.IdentityProvider) error {
+	change := idpChange(model.IdentityProviderUpdatedEvent, tenant, actor, after)
+	change.changes = idpChanges(before, after)
+	save := func(svc *IdentityProviderService) error { return svc.saveProvider(ctx, tenant.ID, after) }
+	if len(change.changes) == 0 {
+		return save(s)
+	}
+	return s.recordProvider(ctx, change, touches(change.changes, idpStrictAttributes...), save)
 }
 
 // DescribeIdentityProviderDeletion reports what removing a provider would do, for the delete dialog.
@@ -90,7 +118,12 @@ func (s *IdentityProviderService) DescribeIdentityProviderDeletion(ctx context.C
 
 // DeleteIdentityProvider removes a provider. System providers and providers that application groups still allow
 // cannot be deleted; users linked to the provider lose that link.
-func (s *IdentityProviderService) DeleteIdentityProvider(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) error {
+func (s *IdentityProviderService) DeleteIdentityProvider(ctx context.Context, cmd port.DeleteIdentityProviderCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
+	tenantID, idpID := cmd.TenantID, cmd.ID
 	existing, err := s.storage.GetIdentityProviderByUUID(ctx, tenantID, idpID)
 	if err != nil {
 		return fmt.Errorf("failed locating identity provider for removal: %w", err)
@@ -107,8 +140,18 @@ func (s *IdentityProviderService) DeleteIdentityProvider(ctx context.Context, te
 		return fmt.Errorf("provider is allowed by %d application group(s): %w", len(deletion.GroupNames), port.ErrInUse)
 	}
 
-	// The storage layer repeats the group check through the foreign key, which covers a concurrent change.
-	return s.adminStorage.DeleteIdentityProvider(ctx, tenantID, idpID)
+	// The storage layer repeats the group check through the foreign key, which covers a concurrent change. What the users were granted
+	// through the provider goes with it, in the same transaction as the record: a refresh token that names a provider that is gone
+	// would go on working, and nothing could say where it came from.
+	change := idpChange(model.IdentityProviderDeletedEvent, tenant, cmd.Actor, *existing)
+	change.severity = model.AuditSeverityWarning
+	change.details["linked_users"] = fmt.Sprint(deletion.LinkedUsers)
+	return s.recordProvider(ctx, change, true, func(svc *IdentityProviderService) error {
+		if err := svc.storage.RevokeIdentityProviderGrants(ctx, tenantID, idpID); err != nil {
+			return fmt.Errorf("failed ending the grants of the provider: %w", err)
+		}
+		return svc.adminStorage.DeleteIdentityProvider(ctx, tenantID, idpID)
+	})
 }
 
 // ensureUniqueProvider keeps provider routing unambiguous: one local accounts provider per partition, and one alias

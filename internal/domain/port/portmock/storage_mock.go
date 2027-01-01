@@ -351,6 +351,13 @@ type StorageMock struct {
 	beforeResolveTenantByUUIDCounter uint64
 	ResolveTenantByUUIDMock          mStorageMockResolveTenantByUUID
 
+	funcRevokeIdentityProviderGrants          func(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) (err error)
+	funcRevokeIdentityProviderGrantsOrigin    string
+	inspectFuncRevokeIdentityProviderGrants   func(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID)
+	afterRevokeIdentityProviderGrantsCounter  uint64
+	beforeRevokeIdentityProviderGrantsCounter uint64
+	RevokeIdentityProviderGrantsMock          mStorageMockRevokeIdentityProviderGrants
+
 	funcRevokeProviderGrants          func(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) (err error)
 	funcRevokeProviderGrantsOrigin    string
 	inspectFuncRevokeProviderGrants   func(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID)
@@ -626,6 +633,9 @@ func NewStorageMock(t minimock.Tester) *StorageMock {
 
 	m.ResolveTenantByUUIDMock = mStorageMockResolveTenantByUUID{mock: m}
 	m.ResolveTenantByUUIDMock.callArgs = []*StorageMockResolveTenantByUUIDParams{}
+
+	m.RevokeIdentityProviderGrantsMock = mStorageMockRevokeIdentityProviderGrants{mock: m}
+	m.RevokeIdentityProviderGrantsMock.callArgs = []*StorageMockRevokeIdentityProviderGrantsParams{}
 
 	m.RevokeProviderGrantsMock = mStorageMockRevokeProviderGrants{mock: m}
 	m.RevokeProviderGrantsMock.callArgs = []*StorageMockRevokeProviderGrantsParams{}
@@ -18473,6 +18483,379 @@ func (m *StorageMock) MinimockResolveTenantByUUIDInspect() {
 	}
 }
 
+type mStorageMockRevokeIdentityProviderGrants struct {
+	optional           bool
+	mock               *StorageMock
+	defaultExpectation *StorageMockRevokeIdentityProviderGrantsExpectation
+	expectations       []*StorageMockRevokeIdentityProviderGrantsExpectation
+
+	callArgs []*StorageMockRevokeIdentityProviderGrantsParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// StorageMockRevokeIdentityProviderGrantsExpectation specifies expectation struct of the Storage.RevokeIdentityProviderGrants
+type StorageMockRevokeIdentityProviderGrantsExpectation struct {
+	mock               *StorageMock
+	params             *StorageMockRevokeIdentityProviderGrantsParams
+	paramPtrs          *StorageMockRevokeIdentityProviderGrantsParamPtrs
+	expectationOrigins StorageMockRevokeIdentityProviderGrantsExpectationOrigins
+	results            *StorageMockRevokeIdentityProviderGrantsResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// StorageMockRevokeIdentityProviderGrantsParams contains parameters of the Storage.RevokeIdentityProviderGrants
+type StorageMockRevokeIdentityProviderGrantsParams struct {
+	ctx        context.Context
+	tenantID   uuid.UUID
+	providerID uuid.UUID
+}
+
+// StorageMockRevokeIdentityProviderGrantsParamPtrs contains pointers to parameters of the Storage.RevokeIdentityProviderGrants
+type StorageMockRevokeIdentityProviderGrantsParamPtrs struct {
+	ctx        *context.Context
+	tenantID   *uuid.UUID
+	providerID *uuid.UUID
+}
+
+// StorageMockRevokeIdentityProviderGrantsResults contains results of the Storage.RevokeIdentityProviderGrants
+type StorageMockRevokeIdentityProviderGrantsResults struct {
+	err error
+}
+
+// StorageMockRevokeIdentityProviderGrantsOrigins contains origins of expectations of the Storage.RevokeIdentityProviderGrants
+type StorageMockRevokeIdentityProviderGrantsExpectationOrigins struct {
+	origin           string
+	originCtx        string
+	originTenantID   string
+	originProviderID string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Optional() *mStorageMockRevokeIdentityProviderGrants {
+	mmRevokeIdentityProviderGrants.optional = true
+	return mmRevokeIdentityProviderGrants
+}
+
+// Expect sets up expected params for Storage.RevokeIdentityProviderGrants
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Expect(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) *mStorageMockRevokeIdentityProviderGrants {
+	if mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Set")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation = &StorageMockRevokeIdentityProviderGrantsExpectation{}
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by ExpectParams functions")
+	}
+
+	mmRevokeIdentityProviderGrants.defaultExpectation.params = &StorageMockRevokeIdentityProviderGrantsParams{ctx, tenantID, providerID}
+	mmRevokeIdentityProviderGrants.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmRevokeIdentityProviderGrants.expectations {
+		if minimock.Equal(e.params, mmRevokeIdentityProviderGrants.defaultExpectation.params) {
+			mmRevokeIdentityProviderGrants.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmRevokeIdentityProviderGrants.defaultExpectation.params)
+		}
+	}
+
+	return mmRevokeIdentityProviderGrants
+}
+
+// ExpectCtxParam1 sets up expected param ctx for Storage.RevokeIdentityProviderGrants
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) ExpectCtxParam1(ctx context.Context) *mStorageMockRevokeIdentityProviderGrants {
+	if mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Set")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation = &StorageMockRevokeIdentityProviderGrantsExpectation{}
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.params != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Expect")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs = &StorageMockRevokeIdentityProviderGrantsParamPtrs{}
+	}
+	mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs.ctx = &ctx
+	mmRevokeIdentityProviderGrants.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmRevokeIdentityProviderGrants
+}
+
+// ExpectTenantIDParam2 sets up expected param tenantID for Storage.RevokeIdentityProviderGrants
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) ExpectTenantIDParam2(tenantID uuid.UUID) *mStorageMockRevokeIdentityProviderGrants {
+	if mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Set")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation = &StorageMockRevokeIdentityProviderGrantsExpectation{}
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.params != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Expect")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs = &StorageMockRevokeIdentityProviderGrantsParamPtrs{}
+	}
+	mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs.tenantID = &tenantID
+	mmRevokeIdentityProviderGrants.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
+
+	return mmRevokeIdentityProviderGrants
+}
+
+// ExpectProviderIDParam3 sets up expected param providerID for Storage.RevokeIdentityProviderGrants
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) ExpectProviderIDParam3(providerID uuid.UUID) *mStorageMockRevokeIdentityProviderGrants {
+	if mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Set")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation = &StorageMockRevokeIdentityProviderGrantsExpectation{}
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.params != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Expect")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs = &StorageMockRevokeIdentityProviderGrantsParamPtrs{}
+	}
+	mmRevokeIdentityProviderGrants.defaultExpectation.paramPtrs.providerID = &providerID
+	mmRevokeIdentityProviderGrants.defaultExpectation.expectationOrigins.originProviderID = minimock.CallerInfo(1)
+
+	return mmRevokeIdentityProviderGrants
+}
+
+// Inspect accepts an inspector function that has same arguments as the Storage.RevokeIdentityProviderGrants
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Inspect(f func(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID)) *mStorageMockRevokeIdentityProviderGrants {
+	if mmRevokeIdentityProviderGrants.mock.inspectFuncRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("Inspect function is already set for StorageMock.RevokeIdentityProviderGrants")
+	}
+
+	mmRevokeIdentityProviderGrants.mock.inspectFuncRevokeIdentityProviderGrants = f
+
+	return mmRevokeIdentityProviderGrants
+}
+
+// Return sets up results that will be returned by Storage.RevokeIdentityProviderGrants
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Return(err error) *StorageMock {
+	if mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Set")
+	}
+
+	if mmRevokeIdentityProviderGrants.defaultExpectation == nil {
+		mmRevokeIdentityProviderGrants.defaultExpectation = &StorageMockRevokeIdentityProviderGrantsExpectation{mock: mmRevokeIdentityProviderGrants.mock}
+	}
+	mmRevokeIdentityProviderGrants.defaultExpectation.results = &StorageMockRevokeIdentityProviderGrantsResults{err}
+	mmRevokeIdentityProviderGrants.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmRevokeIdentityProviderGrants.mock
+}
+
+// Set uses given function f to mock the Storage.RevokeIdentityProviderGrants method
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Set(f func(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) (err error)) *StorageMock {
+	if mmRevokeIdentityProviderGrants.defaultExpectation != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("Default expectation is already set for the Storage.RevokeIdentityProviderGrants method")
+	}
+
+	if len(mmRevokeIdentityProviderGrants.expectations) > 0 {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("Some expectations are already set for the Storage.RevokeIdentityProviderGrants method")
+	}
+
+	mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants = f
+	mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrantsOrigin = minimock.CallerInfo(1)
+	return mmRevokeIdentityProviderGrants.mock
+}
+
+// When sets expectation for the Storage.RevokeIdentityProviderGrants which will trigger the result defined by the following
+// Then helper
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) When(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) *StorageMockRevokeIdentityProviderGrantsExpectation {
+	if mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("StorageMock.RevokeIdentityProviderGrants mock is already set by Set")
+	}
+
+	expectation := &StorageMockRevokeIdentityProviderGrantsExpectation{
+		mock:               mmRevokeIdentityProviderGrants.mock,
+		params:             &StorageMockRevokeIdentityProviderGrantsParams{ctx, tenantID, providerID},
+		expectationOrigins: StorageMockRevokeIdentityProviderGrantsExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmRevokeIdentityProviderGrants.expectations = append(mmRevokeIdentityProviderGrants.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Storage.RevokeIdentityProviderGrants return parameters for the expectation previously defined by the When method
+func (e *StorageMockRevokeIdentityProviderGrantsExpectation) Then(err error) *StorageMock {
+	e.results = &StorageMockRevokeIdentityProviderGrantsResults{err}
+	return e.mock
+}
+
+// Times sets number of times Storage.RevokeIdentityProviderGrants should be invoked
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Times(n uint64) *mStorageMockRevokeIdentityProviderGrants {
+	if n == 0 {
+		mmRevokeIdentityProviderGrants.mock.t.Fatalf("Times of StorageMock.RevokeIdentityProviderGrants mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmRevokeIdentityProviderGrants.expectedInvocations, n)
+	mmRevokeIdentityProviderGrants.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmRevokeIdentityProviderGrants
+}
+
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) invocationsDone() bool {
+	if len(mmRevokeIdentityProviderGrants.expectations) == 0 && mmRevokeIdentityProviderGrants.defaultExpectation == nil && mmRevokeIdentityProviderGrants.mock.funcRevokeIdentityProviderGrants == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmRevokeIdentityProviderGrants.mock.afterRevokeIdentityProviderGrantsCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmRevokeIdentityProviderGrants.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// RevokeIdentityProviderGrants implements mm_port.Storage
+func (mmRevokeIdentityProviderGrants *StorageMock) RevokeIdentityProviderGrants(ctx context.Context, tenantID uuid.UUID, providerID uuid.UUID) (err error) {
+	mm_atomic.AddUint64(&mmRevokeIdentityProviderGrants.beforeRevokeIdentityProviderGrantsCounter, 1)
+	defer mm_atomic.AddUint64(&mmRevokeIdentityProviderGrants.afterRevokeIdentityProviderGrantsCounter, 1)
+
+	mmRevokeIdentityProviderGrants.t.Helper()
+
+	if mmRevokeIdentityProviderGrants.inspectFuncRevokeIdentityProviderGrants != nil {
+		mmRevokeIdentityProviderGrants.inspectFuncRevokeIdentityProviderGrants(ctx, tenantID, providerID)
+	}
+
+	mm_params := StorageMockRevokeIdentityProviderGrantsParams{ctx, tenantID, providerID}
+
+	// Record call args
+	mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.mutex.Lock()
+	mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.callArgs = append(mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.callArgs, &mm_params)
+	mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.mutex.Unlock()
+
+	for _, e := range mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.err
+		}
+	}
+
+	if mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.Counter, 1)
+		mm_want := mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.params
+		mm_want_ptrs := mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.paramPtrs
+
+		mm_got := StorageMockRevokeIdentityProviderGrantsParams{ctx, tenantID, providerID}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmRevokeIdentityProviderGrants.t.Errorf("StorageMock.RevokeIdentityProviderGrants got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
+				mmRevokeIdentityProviderGrants.t.Errorf("StorageMock.RevokeIdentityProviderGrants got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
+			}
+
+			if mm_want_ptrs.providerID != nil && !minimock.Equal(*mm_want_ptrs.providerID, mm_got.providerID) {
+				mmRevokeIdentityProviderGrants.t.Errorf("StorageMock.RevokeIdentityProviderGrants got unexpected parameter providerID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.expectationOrigins.originProviderID, *mm_want_ptrs.providerID, mm_got.providerID, minimock.Diff(*mm_want_ptrs.providerID, mm_got.providerID))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmRevokeIdentityProviderGrants.t.Errorf("StorageMock.RevokeIdentityProviderGrants got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmRevokeIdentityProviderGrants.RevokeIdentityProviderGrantsMock.defaultExpectation.results
+		if mm_results == nil {
+			mmRevokeIdentityProviderGrants.t.Fatal("No results are set for the StorageMock.RevokeIdentityProviderGrants")
+		}
+		return (*mm_results).err
+	}
+	if mmRevokeIdentityProviderGrants.funcRevokeIdentityProviderGrants != nil {
+		return mmRevokeIdentityProviderGrants.funcRevokeIdentityProviderGrants(ctx, tenantID, providerID)
+	}
+	mmRevokeIdentityProviderGrants.t.Fatalf("Unexpected call to StorageMock.RevokeIdentityProviderGrants. %v %v %v", ctx, tenantID, providerID)
+	return
+}
+
+// RevokeIdentityProviderGrantsAfterCounter returns a count of finished StorageMock.RevokeIdentityProviderGrants invocations
+func (mmRevokeIdentityProviderGrants *StorageMock) RevokeIdentityProviderGrantsAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmRevokeIdentityProviderGrants.afterRevokeIdentityProviderGrantsCounter)
+}
+
+// RevokeIdentityProviderGrantsBeforeCounter returns a count of StorageMock.RevokeIdentityProviderGrants invocations
+func (mmRevokeIdentityProviderGrants *StorageMock) RevokeIdentityProviderGrantsBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmRevokeIdentityProviderGrants.beforeRevokeIdentityProviderGrantsCounter)
+}
+
+// Calls returns a list of arguments used in each call to StorageMock.RevokeIdentityProviderGrants.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmRevokeIdentityProviderGrants *mStorageMockRevokeIdentityProviderGrants) Calls() []*StorageMockRevokeIdentityProviderGrantsParams {
+	mmRevokeIdentityProviderGrants.mutex.RLock()
+
+	argCopy := make([]*StorageMockRevokeIdentityProviderGrantsParams, len(mmRevokeIdentityProviderGrants.callArgs))
+	copy(argCopy, mmRevokeIdentityProviderGrants.callArgs)
+
+	mmRevokeIdentityProviderGrants.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockRevokeIdentityProviderGrantsDone returns true if the count of the RevokeIdentityProviderGrants invocations corresponds
+// the number of defined expectations
+func (m *StorageMock) MinimockRevokeIdentityProviderGrantsDone() bool {
+	if m.RevokeIdentityProviderGrantsMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.RevokeIdentityProviderGrantsMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.RevokeIdentityProviderGrantsMock.invocationsDone()
+}
+
+// MinimockRevokeIdentityProviderGrantsInspect logs each unmet expectation
+func (m *StorageMock) MinimockRevokeIdentityProviderGrantsInspect() {
+	for _, e := range m.RevokeIdentityProviderGrantsMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to StorageMock.RevokeIdentityProviderGrants at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterRevokeIdentityProviderGrantsCounter := mm_atomic.LoadUint64(&m.afterRevokeIdentityProviderGrantsCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.RevokeIdentityProviderGrantsMock.defaultExpectation != nil && afterRevokeIdentityProviderGrantsCounter < 1 {
+		if m.RevokeIdentityProviderGrantsMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to StorageMock.RevokeIdentityProviderGrants at\n%s", m.RevokeIdentityProviderGrantsMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to StorageMock.RevokeIdentityProviderGrants at\n%s with params: %#v", m.RevokeIdentityProviderGrantsMock.defaultExpectation.expectationOrigins.origin, *m.RevokeIdentityProviderGrantsMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcRevokeIdentityProviderGrants != nil && afterRevokeIdentityProviderGrantsCounter < 1 {
+		m.t.Errorf("Expected call to StorageMock.RevokeIdentityProviderGrants at\n%s", m.funcRevokeIdentityProviderGrantsOrigin)
+	}
+
+	if !m.RevokeIdentityProviderGrantsMock.invocationsDone() && afterRevokeIdentityProviderGrantsCounter > 0 {
+		m.t.Errorf("Expected %d calls to StorageMock.RevokeIdentityProviderGrants at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.RevokeIdentityProviderGrantsMock.expectedInvocations), m.RevokeIdentityProviderGrantsMock.expectedInvocationsOrigin, afterRevokeIdentityProviderGrantsCounter)
+	}
+}
+
 type mStorageMockRevokeProviderGrants struct {
 	optional           bool
 	mock               *StorageMock
@@ -25410,6 +25793,8 @@ func (m *StorageMock) MinimockFinish() {
 
 			m.MinimockResolveTenantByUUIDInspect()
 
+			m.MinimockRevokeIdentityProviderGrantsInspect()
+
 			m.MinimockRevokeProviderGrantsInspect()
 
 			m.MinimockRevokeRefreshTokenFamilyInspect()
@@ -25515,6 +25900,7 @@ func (m *StorageMock) minimockDone() bool {
 		m.MinimockResetPasswordCountersDone() &&
 		m.MinimockResolveTenantByDomainDone() &&
 		m.MinimockResolveTenantByUUIDDone() &&
+		m.MinimockRevokeIdentityProviderGrantsDone() &&
 		m.MinimockRevokeProviderGrantsDone() &&
 		m.MinimockRevokeRefreshTokenFamilyDone() &&
 		m.MinimockRevokeTokenDone() &&

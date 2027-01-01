@@ -282,6 +282,8 @@ const (
 // PatchIdentityProviderCommand saves one section of a provider. Only the fields that belong to Section are read.
 // Every other part of the stored provider, including configuration the form never shows, keeps its value.
 type PatchIdentityProviderCommand struct {
+	// Actor is who makes the change. It must belong to the tenant of the command, and it is who the audit event names.
+	Actor    AdminActor
 	TenantID uuid.UUID
 	ID       uuid.UUID
 	Section  IdentityProviderSection
@@ -324,6 +326,28 @@ type PatchIdentityProviderCommand struct {
 	AllowDecoupling            bool
 }
 
+// CreateIdentityProviderCommand adds a provider to a tenant. It is always created as a normal provider: the system flag is only ever
+// set by the bootstrap.
+type CreateIdentityProviderCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	Provider model.IdentityProvider
+}
+
+// UpdateIdentityProviderCommand replaces a provider with a complete new definition.
+type UpdateIdentityProviderCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	Provider model.IdentityProvider
+}
+
+// DeleteIdentityProviderCommand removes a provider.
+type DeleteIdentityProviderCommand struct {
+	Actor    AdminActor
+	TenantID uuid.UUID
+	ID       uuid.UUID
+}
+
 // IdentityProviderDeletion describes what removing a provider would do, for the delete dialog.
 type IdentityProviderDeletion struct {
 	LinkedUsers int
@@ -335,9 +359,9 @@ type IdentityProviderUseCase interface {
 	GetIdentityProviders(ctx context.Context, tenantID uuid.UUID) ([]model.IdentityProvider, error)
 	GetPartitionsWithProviders(ctx context.Context, tenantID uuid.UUID) ([]model.PartitionWithProviders, error)
 	DiscoverOIDC(ctx context.Context, endpoint string) (*model.OIDCDiscoveryMetadata, error)
-	CreateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (*model.IdentityProvider, error)
-	UpdateIdentityProvider(ctx context.Context, tenantID uuid.UUID, provider model.IdentityProvider) (*model.IdentityProvider, error)
-	DeleteIdentityProvider(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) error
+	CreateIdentityProvider(ctx context.Context, cmd CreateIdentityProviderCommand) (*model.IdentityProvider, error)
+	UpdateIdentityProvider(ctx context.Context, cmd UpdateIdentityProviderCommand) (*model.IdentityProvider, error)
+	DeleteIdentityProvider(ctx context.Context, cmd DeleteIdentityProviderCommand) error
 
 	// GetIdentityProvider returns one provider of the tenant.
 	GetIdentityProvider(ctx context.Context, tenantID uuid.UUID, idpID uuid.UUID) (*model.IdentityProvider, error)

@@ -33,6 +33,10 @@ func (s *IdentityProviderService) GetIdentityProviderUsage(ctx context.Context, 
 // and the result is validated as a whole, so a section save can never drop configuration the form does not show
 // (domain aliases, lockout policy, discovery data and so on).
 func (s *IdentityProviderService) PatchIdentityProvider(ctx context.Context, cmd port.PatchIdentityProviderCommand) error {
+	tenant, err := authorizeTenantActor(ctx, s.storage, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return err
+	}
 	existing, err := s.storage.GetIdentityProviderByUUID(ctx, cmd.TenantID, cmd.ID)
 	if err != nil {
 		return fmt.Errorf("failed locating identity provider: %w", err)
@@ -53,7 +57,7 @@ func (s *IdentityProviderService) PatchIdentityProvider(ctx context.Context, cmd
 	if verr := validateIdentityProvider(updated); verr.HasErrors() {
 		return verr
 	}
-	return s.saveProvider(ctx, cmd.TenantID, updated)
+	return s.recordSave(ctx, tenant, cmd.Actor, *existing, updated)
 }
 
 // saveProvider persists a provider that already passed validation. The alias, type and partition are the
