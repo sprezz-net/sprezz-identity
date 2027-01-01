@@ -22,9 +22,11 @@ const (
 // PatchTenantCommand saves one section of a tenant. Only the fields of Section are read; everything else the
 // tenant holds (assurance levels, registration settings, encrypted secrets) is carried over unchanged.
 type PatchTenantCommand struct {
-	TenantID     uuid.UUID
-	ActingTenant uuid.UUID
-	Section      TenantSection
+	TenantID uuid.UUID
+	// Actor is who changes the tenant. Its TenantID is the tenant whose console or API the request was made on, which decides
+	// what the actor may do: the system tenant manages every tenant, any other only itself.
+	Actor   AdminActor
+	Section TenantSection
 
 	// General
 	Name   string
@@ -47,9 +49,9 @@ type PatchTenantCommand struct {
 
 // CreateTenantFromConsoleCommand adds a tenant from the admin console.
 type CreateTenantFromConsoleCommand struct {
-	ActingTenant uuid.UUID
-	Name         string
-	Domain       string
+	Actor  AdminActor
+	Name   string
+	Domain string
 }
 
 // TenantDetail is a tenant together with what it owns.

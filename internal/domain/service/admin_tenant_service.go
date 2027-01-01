@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strconv"
 	"strings"
 
 	"sprezz-identity/internal/domain/model"
@@ -22,6 +23,13 @@ type AdminTenantService struct {
 	adminStorage port.AdminStorage
 	clock        port.Clock
 	tenants      port.TenantUseCase
+	event        port.Event
+}
+
+// WithEvent gives the service the place where the events of the changes it makes are published. Without one nothing is.
+func (s *AdminTenantService) WithEvent(e port.Event) *AdminTenantService {
+	s.event = e
+	return s
 }
 
 var _ port.AdminTenantUseCase = (*AdminTenantService)(nil)
@@ -116,7 +124,10 @@ func (s *AdminTenantService) GetTenant(ctx context.Context, actingTenant, id uui
 // DeleteTenant delegates to the tenant service, which refuses system tenants, the acting tenant and a wrong
 // confirmation. Only the system tenant may delete anything.
 func (s *AdminTenantService) DeleteTenant(ctx context.Context, cmd port.DeleteTenantCommand) error {
-	actor, err := s.actor(ctx, cmd.ActingTenantID)
+	if err := cmd.Actor.Validate(); err != nil {
+		return err
+	}
+	actor, err := s.actor(ctx, cmd.Actor.TenantID)
 	if err != nil {
 		return err
 	}
@@ -129,7 +140,10 @@ func (s *AdminTenantService) DeleteTenant(ctx context.Context, cmd port.DeleteTe
 // CreateTenant adds a tenant. Only the system tenant may do this. Provisioning (partitions, the admin SSO link and
 // the default settings) is done by the tenant service, so a console-created tenant is identical to any other.
 func (s *AdminTenantService) CreateTenant(ctx context.Context, cmd port.CreateTenantFromConsoleCommand) (*model.Tenant, error) {
-	actor, err := s.actor(ctx, cmd.ActingTenant)
+	if err := cmd.Actor.Validate(); err != nil {
+		return nil, err
+	}
+	actor, err := s.actor(ctx, cmd.Actor.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -151,7 +165,18 @@ func (s *AdminTenantService) CreateTenant(ctx context.Context, cmd port.CreateTe
 		return nil, verr
 	}
 
-	return s.tenants.CreateTenant(ctx, port.CreateTenantCommand{TenantName: name, DomainName: domain})
+	created, err := s.tenants.CreateTenant(ctx, port.CreateTenantCommand{TenantName: name, DomainName: domain})
+	if err != nil {
+		return nil, err
+	}
+	// Created from the console of the system tenant: the first entry of the trail of the new tenant says who made it, and the
+	// system tenant keeps its record of having made it. Published after the creation, which has its own transaction.
+	publishTenantChange(ctx, s.event, adminChange{
+		kind: model.TenantCreatedEvent, tenant: created, actor: cmd.Actor,
+		target:  port.AuditTarget{Kind: "tenant", ID: created.ID.String()},
+		details: tenantDescribes(created),
+	}, actor)
+	return created, nil
 }
 
 // setActive activates or deactivates a tenant.
@@ -160,6 +185,10 @@ func (s *AdminTenantService) CreateTenant(ctx context.Context, cmd port.CreateTe
 // the console the change is made from. Deactivating ends every live session and refresh token of the tenant, so
 // the change takes effect now and not when the next token expires. Reactivating restores nothing; people sign in
 // again.
+//
+// The status, the ending of the sessions and the event are one transaction. A tenant is not switched off or on without the record
+// of who did it, and the record is not left behind for a change that failed. The sessions are ended in the same transaction, so a
+// tenant that is recorded as deactivated has none left.
 func (s *AdminTenantService) setActive(ctx context.Context, actor, target *model.Tenant, cmd port.PatchTenantCommand) error {
 	if !actor.IsSystem {
 		return port.ErrForbidden
@@ -176,16 +205,40 @@ func (s *AdminTenantService) setActive(ctx context.Context, actor, target *model
 
 	updated := *target
 	updated.IsActive = cmd.Active
-	if err := s.save(ctx, updated); err != nil {
+	updated.UpdatedAt = s.clock.Now()
+	kind := model.TenantActivatedEvent
+	if !cmd.Active {
+		kind = model.TenantDeactivatedEvent
+	}
+	change := adminChange{
+		kind: kind, tenant: target, actor: cmd.Actor,
+		target:  port.AuditTarget{Kind: "tenant", ID: target.ID.String()},
+		changes: changedAttributes([3]string{"active", strconv.FormatBool(target.IsActive), strconv.FormatBool(cmd.Active)}),
+		details: tenantDescribes(target),
+	}
+	change.severity = model.AuditSeverityWarning
+
+	var stored []port.AuditEvent
+	if err := s.storage.InTransaction(ctx, func(txRepo port.Storage) error {
+		txAdmin, ok := txRepo.(port.AdminStorage)
+		if !ok {
+			return fmt.Errorf("admin_tenant_service: storage repository context type assertion failure")
+		}
+		if err := txAdmin.CreateTenant(ctx, updated); err != nil {
+			return fmt.Errorf("admin_tenant_service: failed saving tenant: %w", err)
+		}
+		if !cmd.Active {
+			if err := txRepo.PurgeTenantSessionsAndTokens(ctx, target.ID); err != nil {
+				return fmt.Errorf("tenant deactivated, but ending its sessions failed: %w", err)
+			}
+		}
+		events, err := appendTenantChange(ctx, txRepo, change, actor)
+		stored = events
+		return err
+	}); err != nil {
 		return err
 	}
-
 	slog.Warn("tenant status changed", "tenant_id", target.ID, "tenant_domain", target.Domain, "active", cmd.Active, "by_tenant", actor.ID)
-	if cmd.Active {
-		return nil
-	}
-	if err := s.storage.PurgeTenantSessionsAndTokens(ctx, target.ID); err != nil {
-		return fmt.Errorf("tenant deactivated, but ending its sessions failed: %w", err)
-	}
+	logAdminChange(ctx, s.event, stored...)
 	return nil
 }

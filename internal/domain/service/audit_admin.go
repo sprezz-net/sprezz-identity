@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -23,6 +26,9 @@ type adminChange struct {
 	// details is what is specific to the event. It never holds a credential.
 	details map[string]string
 	reason  string
+	// severity defaults to notice. A change that ends access for people (a tenant switched off) or removes what cannot come back is a
+	// warning.
+	severity model.AuditSeverity
 }
 
 // event builds the audit event of the change.
@@ -38,10 +44,14 @@ func (c adminChange) event() port.AuditEvent {
 		// The actor belongs to another tenant: the platform changing a tenant, and not the tenant's own administrator.
 		details["actor_tenant"] = c.actor.TenantID.String()
 	}
+	severity := c.severity
+	if severity == "" {
+		severity = model.AuditSeverityNotice
+	}
 	return auditTenant(c.tenant, port.AuditEvent{
 		Type:     c.kind,
 		Outcome:  model.AuditOutcomeSuccess,
-		Severity: model.AuditSeverityNotice,
+		Severity: severity,
 		Actor:    c.actor.AuditActor(),
 		Target:   c.target,
 		Reason:   c.reason,
@@ -51,27 +61,50 @@ func (c adminChange) event() port.AuditEvent {
 }
 
 // publishAdminChange publishes a change after it was made. A failure to keep the event does not undo the change: it is counted
-// and said by the publisher, and the log has the copy. The changes that must not exist without their event are published in the
-// transaction of the change instead (publishAdminChangeIn).
+// and said by the publisher, and the log has the copy. The changes that must not exist without their event are written in the
+// transaction of the change instead (appendAdminChange), and logged after it commits (logAdminChange).
 func publishAdminChange(ctx context.Context, sink port.Event, change adminChange) {
 	port.PublishAudit(ctx, sink, change.event())
 }
 
-// publishAdminChangeIn publishes a change in the transaction of the change, and returns the error of the sink. The caller returns
-// it from the function that runs in the transaction, so a change whose event could not be kept is undone: the audit table is then
-// a dependency of the action, on purpose. It is for the changes that an attacker with access would want to make without a record.
-func publishAdminChangeIn(ctx context.Context, sink port.Event, change adminChange) error {
-	if sink == nil {
-		return nil
+// appendAdminChange writes the event of a change in the transaction of the change, and returns the event as it was stored. txRepo is
+// the storage that port.Storage.InTransaction handed to the function of the transaction: it is the one whose writes are part of it.
+// The caller returns the error from that function, so a change whose event could not be kept is undone, and an event about a
+// change that was rolled back is not left behind. The audit table is then a dependency of the action, on purpose: it is for the
+// changes that an attacker with access would want to make without a record.
+//
+// The event goes straight to the store and not through the publisher of the process. The publisher holds the storage outside the
+// transaction, so what it writes is on another connection and stays when the change is rolled back. The caller gives the returned
+// event to the publisher after the transaction committed (logAdminChange), marked as already stored, so that the log has it too.
+func appendAdminChange(ctx context.Context, txRepo port.Storage, change adminChange) (port.AuditEvent, error) {
+	store, ok := txRepo.(port.AuditStore)
+	if !ok {
+		return port.AuditEvent{}, errAuditStoreUnavailable
 	}
 	event := change.event()
+	event.OccurredAt = time.Now().UTC()
 	if event.Source == (port.RequestSource{}) {
 		event.Source = port.RequestSourceFrom(ctx)
 	}
-	if event.EventID == uuid.Nil {
-		event.EventID = uuid.New()
+	event.EventID = uuid.New()
+	event = event.Sanitized()
+	if err := store.AppendAuditEvent(ctx, event); err != nil {
+		return port.AuditEvent{}, fmt.Errorf("the change was undone because its audit event could not be kept: %w", err)
 	}
-	return sink.Publish(ctx, event)
+	event.Persisted = true
+	return event, nil
+}
+
+// errAuditStoreUnavailable is returned when the storage of a transaction cannot keep audit events. A change that must be recorded
+// is refused then, and not made without a record.
+var errAuditStoreUnavailable = errors.New("the storage of the transaction cannot keep audit events")
+
+// logAdminChange gives the events that were written in a transaction to the publisher, after the transaction committed. They are
+// marked as stored, so only the log writes them.
+func logAdminChange(ctx context.Context, sink port.Event, events ...port.AuditEvent) {
+	for _, event := range events {
+		port.PublishAudit(ctx, sink, event)
+	}
 }
 
 // attributeChange is one changed attribute as a change list entry. An attribute that did not change is left out by the caller.

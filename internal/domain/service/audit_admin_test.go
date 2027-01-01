@@ -100,19 +100,75 @@ func TestAdminChange_PublishingAfterTheChangeNeverFailsTheChange(t *testing.T) {
 	assert.Equal(t, 1, sink.tried)
 }
 
-// In the transaction of the change: the error of the sink is returned, so that the change is undone.
-func TestAdminChange_PublishingInTheTransactionReturnsTheFailureSoTheChangeIsUndone(t *testing.T) {
+// In the transaction of the change the event is written by the storage of the transaction, and a storage that cannot keep it
+// refuses the change. The event is marked as stored so that the publisher of the process only logs it.
+func TestAdminChange_AnEventWrittenInTheTransactionIsStoredAndMarkedSoThatOnlyTheLogGetsItAgain(t *testing.T) {
+	change := adminChangeOf(port.UserActor(adminTestTenant.ID, uuid.New(), "local"))
+	store := &txStore{}
+
+	event, err := appendAdminChange(context.Background(), store, change)
+
+	require.NoError(t, err)
+	require.Len(t, store.events, 1)
+	assert.Equal(t, event.EventID, store.events[0].EventID)
+	assert.NotEqual(t, uuid.Nil, event.EventID)
+	assert.False(t, event.OccurredAt.IsZero())
+	assert.True(t, event.Persisted, "the publisher of the process must not write it a second time")
+	assert.False(t, store.events[0].Persisted, "what is stored is the event, and the flag is about the publisher")
+}
+
+func TestAdminChange_AStoreThatRefusesTheEventRefusesTheChange(t *testing.T) {
 	change := adminChangeOf(port.UserActor(adminTestTenant.ID, uuid.New(), "local"))
 
-	err := publishAdminChangeIn(context.Background(), &failingSink{err: errors.New("store is down")}, change)
-	require.ErrorContains(t, err, "store is down")
+	_, err := appendAdminChange(context.Background(), &txStore{err: errors.New("store is down")}, change)
 
-	sink := &recordingEvent{}
-	require.NoError(t, publishAdminChangeIn(context.Background(), sink, change))
-	e := sink.only(t, model.ApplicationUpdatedEvent)
-	assert.NotEqual(t, uuid.Nil, e.EventID, "the event has an id, as every published event has")
-	assert.NoError(t, publishAdminChangeIn(context.Background(), nil, change), "without a sink there is nothing to keep")
+	require.ErrorContains(t, err, "store is down")
+	assert.ErrorContains(t, err, "the change was undone")
 }
+
+func TestAdminChange_AStorageThatCannotKeepAuditEventsRefusesTheChange(t *testing.T) {
+	change := adminChangeOf(port.UserActor(adminTestTenant.ID, uuid.New(), "local"))
+
+	_, err := appendAdminChange(context.Background(), portStorageOnly{}, change)
+
+	assert.ErrorIs(t, err, errAuditStoreUnavailable)
+}
+
+// What was written in the transaction is given to the publisher after the commit, and the publisher that keeps events leaves it
+// alone: the log has it, the table has it once.
+func TestAdminChange_TheLogGetsWhatTheTransactionStoredAndTheStorePublisherDoesNot(t *testing.T) {
+	sink := &recordingEvent{}
+	event, err := appendAdminChange(context.Background(), &txStore{}, adminChangeOf(port.UserActor(adminTestTenant.ID, uuid.New(), "local")))
+	require.NoError(t, err)
+
+	logAdminChange(context.Background(), sink, event)
+
+	logged := sink.only(t, model.ApplicationUpdatedEvent)
+	assert.True(t, logged.Persisted)
+	assert.Equal(t, event.EventID, logged.EventID, "the same event, with the id it was stored with")
+}
+
+// txStore is the storage of a transaction that keeps audit events.
+type txStore struct {
+	port.Storage
+	events []port.AuditEvent
+	err    error
+}
+
+func (s *txStore) AppendAuditEvent(_ context.Context, e port.AuditEvent) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.events = append(s.events, e)
+	return nil
+}
+
+func (s *txStore) ListAuditEvents(context.Context, port.AuditQuery) ([]port.AuditEvent, error) {
+	return nil, nil
+}
+
+// portStorageOnly is a storage that is not an audit store.
+type portStorageOnly struct{ port.Storage }
 
 // failingSink refuses every event.
 type failingSink struct {

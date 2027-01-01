@@ -19,10 +19,9 @@ type DeleteTenantCommand struct {
 	TenantID uuid.UUID
 	// Confirmation must exactly equal the tenant's domain name.
 	Confirmation string
-	// ActingTenantID is the tenant the request is executing under; it can never be deleted by its own session.
-	ActingTenantID uuid.UUID
-	// ActingUserID identifies the administrator for the final audit log record.
-	ActingUserID string
+	// Actor is who deletes the tenant. The tenant it belongs to can never be deleted by its own session, and it is named in the
+	// event that says the tenant is gone.
+	Actor AdminActor
 }
 
 type TenantUseCase interface {

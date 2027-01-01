@@ -41,6 +41,7 @@ type Storage struct {
 	signingKeys         map[uuid.UUID][]model.SigningKey
 	outboundHandshakes  map[string]model.OutboundHandshakeSession
 	clientSessions      map[string]time.Time // "tenant|session|client" -> when the client joined the session
+	auditEvents         map[uuid.UUID]port.AuditEvent
 	appEnv              string
 
 	// inTx is true for the copy of the store that a transaction works on: a transaction started on it is the same one.
@@ -73,6 +74,7 @@ func NewStorage(appEnv string) *Storage {
 		signingKeys:         make(map[uuid.UUID][]model.SigningKey),
 		outboundHandshakes:  make(map[string]model.OutboundHandshakeSession),
 		clientSessions:      make(map[string]time.Time),
+		auditEvents:         make(map[uuid.UUID]port.AuditEvent),
 		appEnv:              appEnv,
 	}
 }

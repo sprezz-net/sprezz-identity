@@ -26,7 +26,7 @@ func TestPatchTenant_EverySectionKeepsWhatItDoesNotShow(t *testing.T) {
 			f.storage.ResolveTenantByDomainMock.Optional().Return(&f.acme, nil)
 			saved := f.captureSave()
 
-			cmd.TenantID, cmd.ActingTenant = f.acme.ID, f.acme.ID
+			cmd.TenantID, cmd.Actor = f.acme.ID, f.actorOf(f.acme)
 			require.NoError(t, f.svc.PatchTenant(context.Background(), cmd))
 
 			assert.Equal(t, 2, saved.Config.DefaultAAL, "assurance level")
@@ -47,14 +47,14 @@ func TestPatchTenant_SectionFieldsLandWhereExpected(t *testing.T) {
 	saved := f.captureSave()
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "  Acme Corp ", Domain: " ACME2.Example.com ",
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral, Name: "  Acme Corp ", Domain: " ACME2.Example.com ",
 	}))
 	assert.Equal(t, "Acme Corp", saved.Name)
 	assert.Equal(t, "acme2.example.com", saved.Domain)
 	assert.Equal(t, []string{"openid", "profile"}, saved.Config.PredefinedScopes, "other sections are untouched")
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionScopes,
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionScopes,
 		PredefinedScopes: []string{" openid ", "email", "email"}, PredefinedAudiences: []string{"https://api.example.com"},
 	}))
 	assert.Equal(t, []string{"openid", "email"}, saved.Config.PredefinedScopes, "trimmed and de-duplicated")
@@ -83,7 +83,7 @@ func TestPatchTenant_Validation(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newTenantFixture(t)
 			f.forbidSave(t)
-			tc.cmd.TenantID, tc.cmd.ActingTenant = f.acme.ID, f.acme.ID
+			tc.cmd.TenantID, tc.cmd.Actor = f.acme.ID, f.actorOf(f.acme)
 
 			var verr *port.ValidationError
 			require.ErrorAs(t, f.svc.PatchTenant(context.Background(), tc.cmd), &verr)
@@ -105,7 +105,7 @@ func TestPatchTenant_AChangedDomainIsReportedToTheTenantService(t *testing.T) {
 	})
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme", Domain: "acme.example.net",
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral, Name: "Acme", Domain: "acme.example.net",
 	}))
 
 	assert.Equal(t, "acme.example.net", saved.Domain, "the new domain is saved first")
@@ -122,7 +122,7 @@ func TestPatchTenant_AnUnchangedDomainReportsNothing(t *testing.T) {
 	})
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme Corp", Domain: "acme.example.com",
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral, Name: "Acme Corp", Domain: "acme.example.com",
 	}))
 }
 
@@ -133,7 +133,7 @@ func TestPatchTenant_AFailureToMoveTheConsoleGroupIsReported(t *testing.T) {
 	f.tenants.FollowDomainChangeMock.Return(port.ErrGroupNotFound)
 
 	err := f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme", Domain: "acme.example.net",
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral, Name: "Acme", Domain: "acme.example.net",
 	})
 
 	assert.ErrorIs(t, err, port.ErrGroupNotFound, "the operator learns that the console group still points at the old domain")
@@ -145,7 +145,7 @@ func TestPatchTenant_DomainMustBeFree(t *testing.T) {
 	f.storage.ResolveTenantByDomainMock.Return(&f.globex, nil)
 
 	err := f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Acme", Domain: "globex.example.com",
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral, Name: "Acme", Domain: "globex.example.com",
 	})
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
@@ -157,11 +157,11 @@ func TestPatchTenant_NonSystemTenantsCannotEditOthers(t *testing.T) {
 	f.forbidSave(t)
 
 	err := f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.globex.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral, Name: "Hijacked", Domain: "globex.example.com",
+		TenantID: f.globex.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral, Name: "Hijacked", Domain: "globex.example.com",
 	})
 	assert.ErrorIs(t, err, port.ErrForbidden)
 
-	err = f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{TenantID: uuid.New(), ActingTenant: f.acme.ID, Section: port.TenantSectionGeneral})
+	err = f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{TenantID: uuid.New(), Actor: f.actorOf(f.acme), Section: port.TenantSectionGeneral})
 	assert.ErrorIs(t, err, port.ErrForbidden)
 }
 
@@ -171,7 +171,7 @@ func TestPatchTenant_SystemTenantCanEditOthers(t *testing.T) {
 	saved := f.captureSave()
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.globex.ID, ActingTenant: f.system.ID, Section: port.TenantSectionGeneral, Name: "Globex Inc", Domain: "globex.example.com",
+		TenantID: f.globex.ID, Actor: f.actorOf(f.system), Section: port.TenantSectionGeneral, Name: "Globex Inc", Domain: "globex.example.com",
 	}))
 	assert.Equal(t, f.globex.ID, saved.ID)
 	assert.Equal(t, "Globex Inc", saved.Name)
@@ -183,12 +183,12 @@ func TestPatchTenant_SystemTenantKeepsItsDomainAndAdminRedirects(t *testing.T) {
 	f.system.Config.RedirectWhitelist = []string{"https://admin.example.com/admin", "https://admin.example.com/oauth/federation/callback"}
 
 	err := f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.system.ID, ActingTenant: f.system.ID, Section: port.TenantSectionGeneral, Name: "Renamed", Domain: "other.example.com",
+		TenantID: f.system.ID, Actor: f.actorOf(f.system), Section: port.TenantSectionGeneral, Name: "Renamed", Domain: "other.example.com",
 	})
 	assert.ErrorIs(t, err, port.ErrSystemManaged, "the domain of the administrative tenant is fixed")
 
 	err = f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.system.ID, ActingTenant: f.system.ID, Section: port.TenantSectionRedirects,
+		TenantID: f.system.ID, Actor: f.actorOf(f.system), Section: port.TenantSectionRedirects,
 		RedirectWhitelist: []string{"https://admin.example.com/admin"},
 	})
 	var verr *port.ValidationError
@@ -201,7 +201,7 @@ func TestPatchTenant_SystemTenantMayStillBeRenamed(t *testing.T) {
 	saved := f.captureSave()
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.system.ID, ActingTenant: f.system.ID, Section: port.TenantSectionGeneral, Name: "Platform", Domain: "admin.example.com",
+		TenantID: f.system.ID, Actor: f.actorOf(f.system), Section: port.TenantSectionGeneral, Name: "Platform", Domain: "admin.example.com",
 	}))
 	assert.Equal(t, "Platform", saved.Name)
 	assert.True(t, saved.IsSystem)
@@ -213,6 +213,6 @@ func TestPatchTenant_SignupDelegatesSoClosingKeepsItsSideEffect(t *testing.T) {
 	f.tenants.ToggleSignupMock.Expect(context.Background(), f.acme.ID, false).Return(&f.acme, nil)
 
 	require.NoError(t, f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: f.acme.ID, ActingTenant: f.acme.ID, Section: port.TenantSectionSignup, AllowSignup: false,
+		TenantID: f.acme.ID, Actor: f.actorOf(f.acme), Section: port.TenantSectionSignup, AllowSignup: false,
 	}))
 }

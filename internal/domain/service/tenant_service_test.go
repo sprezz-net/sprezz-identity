@@ -364,9 +364,9 @@ func TestTenantService_DeleteTenant_SystemTenantIsNeverDeleted(t *testing.T) {
 
 	// Even a correct confirmation from another tenant's session must not succeed.
 	err := svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{
-		TenantID:       tenant.ID,
-		Confirmation:   tenant.Domain,
-		ActingTenantID: uuid.New(),
+		TenantID:     tenant.ID,
+		Confirmation: tenant.Domain,
+		Actor:        port.UserActor(uuid.New(), uuid.New(), "local"),
 	})
 	assert.ErrorIs(t, err, port.ErrSystemManaged)
 }
@@ -393,9 +393,9 @@ func TestTenantService_DeleteTenant_RequiresTypedConfirmation(t *testing.T) {
 			})
 
 			err := svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{
-				TenantID:       tenant.ID,
-				Confirmation:   tt.confirmation,
-				ActingTenantID: uuid.New(),
+				TenantID:     tenant.ID,
+				Confirmation: tt.confirmation,
+				Actor:        port.UserActor(uuid.New(), uuid.New(), "local"),
 			})
 
 			var verr *port.ValidationError
@@ -415,9 +415,9 @@ func TestTenantService_DeleteTenant_CannotDeleteActingTenant(t *testing.T) {
 	})
 
 	err := svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{
-		TenantID:       tenant.ID,
-		Confirmation:   tenant.Domain,
-		ActingTenantID: tenant.ID,
+		TenantID:     tenant.ID,
+		Confirmation: tenant.Domain,
+		Actor:        port.UserActor(tenant.ID, uuid.New(), "local"),
 	})
 
 	var verr *port.ValidationError
@@ -425,21 +425,18 @@ func TestTenantService_DeleteTenant_CannotDeleteActingTenant(t *testing.T) {
 }
 
 func TestTenantService_DeleteTenant_Success(t *testing.T) {
-	tenant := &model.Tenant{ID: uuid.New(), Name: "Customer Tenant", Domain: "customer.example.com", IsActive: true}
-	svc, adminStorage := newTenantDeleteFixture(t, tenant)
+	w := newConsoleWorld(t)
+	acme := w.createTenant(t, "customer.example.com")
 
-	adminStorage.DeleteTenantMock.Set(func(ctx context.Context, id uuid.UUID) error {
-		assert.Equal(t, tenant.ID, id)
-		return nil
+	err := w.svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{
+		TenantID:     acme.ID,
+		Confirmation: "customer.example.com",
+		Actor:        port.UserActor(w.admin.ID, uuid.New(), "local"),
 	})
 
-	err := svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{
-		TenantID:       tenant.ID,
-		Confirmation:   "customer.example.com",
-		ActingTenantID: uuid.New(),
-		ActingUserID:   "admin-user",
-	})
 	require.NoError(t, err)
+	_, err = w.storage.ResolveTenantByUUID(context.Background(), acme.ID)
+	assert.ErrorIs(t, err, port.ErrTenantNotFound)
 }
 
 func TestTenantService_DeleteTenant_UnknownTenant(t *testing.T) {
@@ -472,7 +469,7 @@ func TestDeleteTenant_RemovesItsConsoleGroupAndClientFromTheAdministrativeTenant
 		ID: uuid.New(), TenantID: w.admin.ID, ProfileID: profile.ID, GroupID: group.ID, ClientID: "dyn_acme", ApplicationName: "acme console", IsEnabled: true,
 	}))
 
-	err = w.svc.DeleteTenant(ctx, port.DeleteTenantCommand{TenantID: acme.ID, Confirmation: acme.Domain, ActingTenantID: w.admin.ID})
+	err = w.svc.DeleteTenant(ctx, port.DeleteTenantCommand{TenantID: acme.ID, Confirmation: acme.Domain, Actor: port.UserActor(w.admin.ID, uuid.New(), "local")})
 
 	require.NoError(t, err)
 	_, err = w.consoleGroup(t, acme)
@@ -489,7 +486,7 @@ func TestDeleteTenant_ATenantWithoutAConsoleGroupIsStillDeleted(t *testing.T) {
 	acme := w.createTenant(t, "acme.example.com")
 	require.NoError(t, w.storage.DeleteApplicationGroupWithApplications(ctx, w.admin.ID, model.ConsoleGroupName(acme.ID)))
 
-	err := w.svc.DeleteTenant(ctx, port.DeleteTenantCommand{TenantID: acme.ID, Confirmation: acme.Domain, ActingTenantID: w.admin.ID})
+	err := w.svc.DeleteTenant(ctx, port.DeleteTenantCommand{TenantID: acme.ID, Confirmation: acme.Domain, Actor: port.UserActor(w.admin.ID, uuid.New(), "local")})
 
 	assert.NoError(t, err, "removing what is not there is not an error")
 }

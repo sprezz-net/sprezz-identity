@@ -177,3 +177,66 @@ func TestIntegration_AReportOfLostEventsIsStoredInTheTrailOfTheTenantItNames(t *
 	assert.Equal(t, model.AuditSeverityWarning, got[0].Severity)
 	assert.Equal(t, model.AuditRetentionStandard, got[0].Type.RetentionClass())
 }
+
+// The strict admin changes write their event with the storage that InTransaction hands over. What that storage writes is undone
+// with the change, and what the outer storage writes while the transaction is open is on another connection and stays. This is why a
+// use case must use the storage of the transaction for an event that has to stand or fall with its change.
+func TestIntegration_AnEventOfTheTransactionStandsOrFallsWithTheChangeAndOneOfTheOuterStorageDoesNot(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "strict.audit.example.com", false)
+
+	_ = s.InTransaction(ctx, func(tx port.Storage) error {
+		require.NoError(t, tx.(port.AuditStore).AppendAuditEvent(ctx, auditEventFor(tenant, model.TenantDeactivatedEvent, time.Now().UTC())))
+		require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, model.TenantUpdatedEvent, time.Now().UTC())))
+		return assert.AnError
+	})
+
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, model.TenantUpdatedEvent, got[0].Type, "only the event of the outer storage is left: the one of the transaction was undone")
+
+	require.NoError(t, s.InTransaction(ctx, func(tx port.Storage) error {
+		return tx.(port.AuditStore).AppendAuditEvent(ctx, auditEventFor(tenant, model.TenantActivatedEvent, time.Now().UTC()))
+	}))
+	committed, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id, Type: model.TenantActivatedEvent})
+	require.NoError(t, err)
+	assert.Len(t, committed, 1, "and one of a transaction that commits is kept")
+}
+
+// Deleting a tenant removes its rows and keeps its trail. The event that says it is gone is written in the transaction of the delete:
+// it is in the trail of the tenant that no longer exists, because the table has no foreign key to it.
+func TestIntegration_TheEventThatSaysATenantIsGoneIsWrittenInTheTransactionOfTheDeleteAndOutlivesIt(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "goodbye.example.com", false)
+
+	require.NoError(t, s.InTransaction(ctx, func(tx port.Storage) error {
+		require.NoError(t, tx.(port.AdminStorage).DeleteTenant(ctx, tenant.id))
+		return tx.(port.AuditStore).AppendAuditEvent(ctx, auditEventFor(tenant, model.TenantDeletedEvent, time.Now().UTC()))
+	}))
+
+	_, err := s.ResolveTenantByUUID(ctx, tenant.id)
+	assert.ErrorIs(t, err, port.ErrTenantNotFound)
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: tenant.id, Type: model.TenantDeletedEvent})
+	require.NoError(t, err)
+	assert.Len(t, got, 1, "the trail of a tenant that is gone still says that it is gone")
+}
+
+// And when the event cannot be written the tenant is not deleted.
+func TestIntegration_ATenantIsNotDeletedWhenItsEventCannotBeWrittenInTheSameTransaction(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "stays.example.com", false)
+
+	err := s.InTransaction(ctx, func(tx port.Storage) error {
+		require.NoError(t, tx.(port.AdminStorage).DeleteTenant(ctx, tenant.id))
+		return assert.AnError // the event could not be written
+	})
+
+	require.ErrorIs(t, err, assert.AnError)
+	kept, err := s.ResolveTenantByUUID(ctx, tenant.id)
+	require.NoError(t, err)
+	assert.Equal(t, tenant.id, kept.ID)
+}

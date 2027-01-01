@@ -25,7 +25,8 @@ func (h *AdminTenantHandler) create(w http.ResponseWriter, r *http.Request) {
 		h.renderError(w, r, http.StatusBadRequest, ErrMalformedPayload)
 		return
 	}
-	cmd := port.CreateTenantFromConsoleCommand{ActingTenant: tenant.ID, Name: r.FormValue("name"), Domain: r.FormValue("domain")}
+	actor, _ := adminActor(r)
+	cmd := port.CreateTenantFromConsoleCommand{Actor: actor, Name: r.FormValue("name"), Domain: r.FormValue("domain")}
 
 	created, err := h.adminTenantUseCase.CreateTenant(r.Context(), cmd)
 	if err != nil {

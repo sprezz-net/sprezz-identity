@@ -25,6 +25,20 @@ type tenantFixture struct {
 	system  model.Tenant
 	acme    model.Tenant
 	globex  model.Tenant
+	// events is what the changes wrote to the audit store of the transaction, and published after it.
+	events *tenantEvents
+}
+
+// tenantEvents is the audit store of the fixture: what the transaction wrote, and what the publisher was given.
+type tenantEvents struct {
+	stored    []port.AuditEvent
+	published []port.AuditEvent
+	storeErr  error
+}
+
+func (e *tenantEvents) Publish(_ context.Context, ev port.AuditEvent) error {
+	e.published = append(e.published, ev)
+	return nil
 }
 
 func newTenantFixture(t *testing.T) *tenantFixture {
@@ -44,10 +58,50 @@ func newTenantFixture(t *testing.T) *tenantFixture {
 		AllowSignup: true, DefaultAAL: 2, ACREssential: true, EncryptedAdminSecret: "sealed",
 		ACRToLevels: map[string]model.Levels{"gold": {AAL: 3}},
 	}
-	f.svc = service.NewAdminTenantService(f.storage, f.admin, portmock.NewMockClock(time.Now()), f.tenants)
+	f.events = &tenantEvents{}
+	f.svc = service.NewAdminTenantService(f.storage, f.admin, portmock.NewMockClock(time.Now()), f.tenants).WithEvent(f.events)
 	f.resolveByID()
+	f.runTransactions()
 	f.admin.GetAllTenantUsageMock.Optional().Return([]model.TenantUsage{{TenantID: f.acme.ID, Users: 5, Applications: 2}}, nil)
 	return f
+}
+
+// txRepo is the storage that a transaction of the fixture hands to its function: the storage of the fixture, as an admin storage
+// and as an audit store, so that what the function writes is what the test reads.
+type txRepo struct {
+	*portmock.StorageMock
+	*portmock.AdminStorageMock
+	events *tenantEvents
+}
+
+func (r txRepo) AppendAuditEvent(_ context.Context, ev port.AuditEvent) error {
+	if r.events.storeErr != nil {
+		return r.events.storeErr
+	}
+	r.events.stored = append(r.events.stored, ev)
+	return nil
+}
+
+func (r txRepo) ListAuditEvents(context.Context, port.AuditQuery) ([]port.AuditEvent, error) {
+	return nil, nil
+}
+
+// runTransactions lets the transactions of the service run their function. A function that fails has its events dropped, as a
+// transaction that is rolled back drops what it wrote.
+func (f *tenantFixture) runTransactions() {
+	f.storage.InTransactionMock.Optional().Set(func(_ context.Context, fn func(port.Storage) error) error {
+		before := len(f.events.stored)
+		if err := fn(txRepo{f.storage, f.admin, f.events}); err != nil {
+			f.events.stored = f.events.stored[:before]
+			return err
+		}
+		return nil
+	})
+}
+
+// actorOf is a person of the tenant, as the console makes one from its session: an administrator of that tenant.
+func (f *tenantFixture) actorOf(t model.Tenant) port.AdminActor {
+	return port.UserActor(t.ID, uuid.New(), "local")
 }
 
 func (f *tenantFixture) all() []model.Tenant {
@@ -127,14 +181,14 @@ func TestGetTenant_NonSystemTenantsCannotReadOthers(t *testing.T) {
 func TestDeleteTenant_OnlyTheSystemTenantMayDelete(t *testing.T) {
 	f := newTenantFixture(t)
 	f.tenants.DeleteTenantMock.Optional().Set(func(ctx context.Context, cmd port.DeleteTenantCommand) error {
-		assert.Equal(t, f.system.ID, cmd.ActingTenantID)
+		assert.Equal(t, f.system.ID, cmd.Actor.TenantID)
 		return nil
 	})
 
-	err := f.svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{TenantID: f.globex.ID, ActingTenantID: f.acme.ID, Confirmation: f.globex.Domain})
+	err := f.svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{TenantID: f.globex.ID, Actor: f.actorOf(f.acme), Confirmation: f.globex.Domain})
 	assert.ErrorIs(t, err, port.ErrForbidden, "a customer tenant cannot delete another tenant")
 
-	require.NoError(t, f.svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{TenantID: f.globex.ID, ActingTenantID: f.system.ID, Confirmation: f.globex.Domain}))
+	require.NoError(t, f.svc.DeleteTenant(context.Background(), port.DeleteTenantCommand{TenantID: f.globex.ID, Actor: f.actorOf(f.system), Confirmation: f.globex.Domain}))
 }
 
 func TestCreateTenant_OnlyTheSystemTenantMayCreate(t *testing.T) {
@@ -146,10 +200,10 @@ func TestCreateTenant_OnlyTheSystemTenantMayCreate(t *testing.T) {
 		return &model.Tenant{ID: uuid.New(), Name: cmd.TenantName, Domain: cmd.DomainName, IsActive: true}, nil
 	})
 
-	_, err := f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{ActingTenant: f.acme.ID, Name: "Evil", Domain: "evil.example.com"})
+	_, err := f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{Actor: f.actorOf(f.acme), Name: "Evil", Domain: "evil.example.com"})
 	assert.ErrorIs(t, err, port.ErrForbidden)
 
-	_, err = f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{ActingTenant: f.system.ID, Name: " New Co ", Domain: " NEW.Example.com "})
+	_, err = f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{Actor: f.actorOf(f.system), Name: " New Co ", Domain: " NEW.Example.com "})
 	require.NoError(t, err)
 	assert.Equal(t, "New Co", got.TenantName, "input is trimmed")
 	assert.Equal(t, "new.example.com", got.DomainName, "the domain is normalized to lower case")
@@ -162,21 +216,21 @@ func TestCreateTenant_ValidationAndDuplicateDomain(t *testing.T) {
 		return nil, nil
 	})
 
-	_, err := f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{ActingTenant: f.system.ID, Name: "", Domain: "https://x.example.com"})
+	_, err := f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{Actor: f.actorOf(f.system), Name: "", Domain: "https://x.example.com"})
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
 	assert.Contains(t, verr.Fields, "name")
 	assert.Contains(t, verr.Fields, "domain")
 
 	f.storage.ResolveTenantByDomainMock.Return(&f.acme, nil)
-	_, err = f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{ActingTenant: f.system.ID, Name: "Dup", Domain: "acme.example.com"})
+	_, err = f.svc.CreateTenant(context.Background(), port.CreateTenantFromConsoleCommand{Actor: f.actorOf(f.system), Name: "Dup", Domain: "acme.example.com"})
 	require.ErrorAs(t, err, &verr)
 	assert.Contains(t, verr.Fields["domain"], "already uses")
 }
 
 func (f *tenantFixture) status(target model.Tenant, acting model.Tenant, active bool) error {
 	return f.svc.PatchTenant(context.Background(), port.PatchTenantCommand{
-		TenantID: target.ID, ActingTenant: acting.ID, Section: port.TenantSectionStatus, Active: active,
+		TenantID: target.ID, Actor: f.actorOf(acting), Section: port.TenantSectionStatus, Active: active,
 	})
 }
 
@@ -242,16 +296,19 @@ func TestStatus_TheAdministrativeTenantCanNeverBeDeactivated(t *testing.T) {
 	assert.ErrorIs(t, f.status(f.globex, f.system, false), port.ErrSystemManaged, "no system tenant can be switched off")
 }
 
-func TestStatus_APurgeFailureIsReportedAfterTheTenantIsAlreadyOff(t *testing.T) {
+// The status, the ending of the sessions and the record are one transaction, so a tenant that is recorded as off has no session
+// left, and a failure of any step leaves the tenant as it was and the trail without a record of a change that did not happen.
+func TestStatus_APurgeFailureUndoesTheChangeAndLeavesNoRecord(t *testing.T) {
 	f := newTenantFixture(t)
-	saved := f.captureSave()
+	f.captureSave()
 	f.storage.PurgeTenantSessionsAndTokensMock.Return(errors.New("connection reset"))
 
 	err := f.status(f.acme, f.system, false)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "ending its sessions failed")
-	assert.False(t, saved.IsActive, "the gate is already closed; only the cleanup needs a retry")
+	assert.Empty(t, f.events.stored, "the event of a change that was rolled back is not left behind")
+	assert.Empty(t, f.events.published)
 }
 
 func TestStatus_AnInactiveActingTenantHasNoConsole(t *testing.T) {

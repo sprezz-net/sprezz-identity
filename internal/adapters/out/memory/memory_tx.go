@@ -69,6 +69,7 @@ func (s *Storage) clone() *Storage {
 		signingKeys:         cloneMap(s.signingKeys, slices.Clone),
 		outboundHandshakes:  cloneMap(s.outboundHandshakes, same),
 		clientSessions:      cloneMap(s.clientSessions, same),
+		auditEvents:         cloneMap(s.auditEvents, cloneAuditEvent),
 	}
 }
 
@@ -99,6 +100,7 @@ func (s *Storage) merge(snapshot, tx *Storage) {
 	mergeMap(s.signingKeys, snapshot.signingKeys, tx.signingKeys)
 	mergeMap(s.outboundHandshakes, snapshot.outboundHandshakes, tx.outboundHandshakes)
 	mergeMap(s.clientSessions, snapshot.clientSessions, tx.clientSessions)
+	mergeMap(s.auditEvents, snapshot.auditEvents, tx.auditEvents)
 }
 
 // cloneMap copies a map, and each value with copyValue: a value that is a pointer, a slice or a map has to be copied,

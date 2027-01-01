@@ -60,6 +60,10 @@ type AuditEvent struct {
 	Changes []model.AttributeChange
 	// Details holds what is specific to the event type, for example the name of a limit or the kid of a key.
 	Details map[string]string
+	// Persisted is set by a use case that wrote the event itself, in the transaction of the change it is about, so that the event and
+	// the change stand or fall together. The publisher that keeps events skips such an event, and the others (the log) publish it as
+	// usual: it is given to them after the transaction committed, with the same id and time it was stored with.
+	Persisted bool
 }
 
 // Sanitized returns the event as it may be stored and logged: texts cut and cleaned, detail keys that name a credential

@@ -18,6 +18,13 @@ type TenantService struct {
 	idpService   *IdentityProviderService
 	appEnv       string
 	adminDomain  string
+	event        port.Event
+}
+
+// WithEvent gives the service the place where the events of the changes it makes are published. Without one nothing is.
+func (s *TenantService) WithEvent(e port.Event) *TenantService {
+	s.event = e
+	return s
 }
 
 // Explicitly assert that TenantService implements port.TenantUseCase
@@ -251,7 +258,10 @@ func (s *TenantService) DeleteTenant(ctx context.Context, cmd port.DeleteTenantC
 		return port.ErrSystemManaged
 	}
 
-	if cmd.TenantID == cmd.ActingTenantID {
+	if err := cmd.Actor.Validate(); err != nil {
+		return err
+	}
+	if cmd.TenantID == cmd.Actor.TenantID {
 		verr := port.NewValidationError()
 		verr.Add("confirmation", "a tenant cannot be deleted from its own session")
 		return verr
@@ -263,23 +273,41 @@ func (s *TenantService) DeleteTenant(ctx context.Context, cmd port.DeleteTenantC
 		return verr
 	}
 
-	// The database audit trail is deleted together with the tenant, so leave a final record in the application log.
 	slog.Warn("deleting tenant",
 		"tenant_id", tenant.ID,
 		"tenant_name", tenant.Name,
 		"tenant_domain", tenant.Domain,
-		"acting_user", cmd.ActingUserID,
+		"acting_user", cmd.Actor.ID,
 	)
 
-	// The console client of this tenant lives in the administrative tenant, which the delete below does not reach.
-	// Both steps can be repeated, so a failure of either leaves a state the next attempt completes.
-	if err := removeConsoleGroup(ctx, s.storage, s.adminStorage, s.adminDomain, cmd.TenantID); err != nil {
-		return fmt.Errorf("tenant_service: failed to remove the console client of the tenant: %w", err)
+	// The steps and the event are one transaction: the tenant is not deleted without the record that says who deleted it, and the
+	// record is not left behind for a deletion that failed. The trail of the tenant outlives the tenant (it has no foreign key), so
+	// the event that says it is gone is in the trail of the tenant that is gone, and in the one of the tenant that deleted it.
+	var stored []port.AuditEvent
+	err = s.storage.InTransaction(ctx, func(txRepo port.Storage) error {
+		txAdmin, ok := txRepo.(port.AdminStorage)
+		if !ok {
+			return fmt.Errorf("tenant_service: storage repository context type assertion failure")
+		}
+		// The console client of this tenant lives in the administrative tenant, which the delete below does not reach.
+		if err := removeConsoleGroup(ctx, txRepo, txAdmin, s.adminDomain, cmd.TenantID); err != nil {
+			return fmt.Errorf("tenant_service: failed to remove the console client of the tenant: %w", err)
+		}
+		if err := txAdmin.DeleteTenant(ctx, cmd.TenantID); err != nil {
+			return fmt.Errorf("tenant_service: failed to delete tenant: %w", err)
+		}
+		events, err := appendTenantChange(ctx, txRepo, adminChange{
+			kind: model.TenantDeletedEvent, tenant: tenant, actor: cmd.Actor,
+			target:  port.AuditTarget{Kind: "tenant", ID: tenant.ID.String()},
+			details: tenantDescribes(tenant), severity: model.AuditSeverityWarning,
+		}, s.actorTenant(ctx, cmd.Actor))
+		stored = events
+		return err
+	})
+	if err != nil {
+		return err
 	}
-
-	if err := s.adminStorage.DeleteTenant(ctx, cmd.TenantID); err != nil {
-		return fmt.Errorf("tenant_service: failed to delete tenant: %w", err)
-	}
+	logAdminChange(ctx, s.event, stored...)
 	return nil
 }
 

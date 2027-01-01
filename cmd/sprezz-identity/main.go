@@ -330,7 +330,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 
 	// Needed for resolution and cross-layered bootstrapping references
 	identityProviderUseCase := service.NewIdentityProviderService(storage, storage, cryptoSigner, sysClock, fedClient)
-	tenantUseCase := service.NewTenantService(storage, storage, sysClock, identityProviderUseCase, cfg.AppEnv, cfg.IdentityServer.AdminTenantDomain)
+	tenantUseCase := service.NewTenantService(storage, storage, sysClock, identityProviderUseCase, cfg.AppEnv, cfg.IdentityServer.AdminTenantDomain).WithEvent(audit)
 
 	// 6. Execute system master data bootstrapping scripts
 	bootstrap := service.NewTenantBootstrapService(storage, storage, tenantUseCase, sysClock, cfg.AppEnv)
@@ -413,7 +413,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 		userRegistrationUseCase: userRegistrationUseCase,
 		localAuthUseCase:        localAuthUseCase,
 		adminApplicationUseCase: adminApplicationUseCase,
-		adminTenantUseCase:      service.NewAdminTenantService(storage, storage, sysClock, tenantUseCase),
+		adminTenantUseCase:      service.NewAdminTenantService(storage, storage, sysClock, tenantUseCase).WithEvent(audit),
 		adminUserUseCase:        service.NewAdminUserService(storage, storage, cryptoSigner, sysClock, userProfileUseCase),
 		identityProviderUseCase: identityProviderUseCase,
 	}, nil

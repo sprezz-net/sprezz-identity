@@ -125,7 +125,7 @@ Hard-deleting a tenant removes everything that belongs to it. Database-level ref
 - **The Audit Trail Is Not Deleted**: `audit_event_log.tenant_id` has no foreign key (migration 00042). Deleting a tenant neither deletes its audit trail nor is blocked by it; rows name the tenant by `tenant_uuid` and `tenant_domain`, which stay meaningful afterwards. The trail is removed only by retention, a partition at a time (section 8.12.4).
 - **System Tenant Protection**: The administrative tenant is flagged `is_system` by the bootstrap service and can never be deleted, by any caller. Enforcement lives in the domain service layer, not only in the UI.
 - **Typed Confirmation**: Deleting any other tenant requires the administrator to type the tenant's domain name. The domain service verifies the confirmation, so every caller is covered. The confirmation dialog states that signing keys, sessions, applications, identity providers and users are deleted with the tenant, and that its audit trail is kept.
-- **Final Record**: The service writes a final structured log record (tenant ID, name, domain, acting administrator) before the delete executes. Publishing it as a `TenantDeletedEvent` is planned (section 8.12).
+- **Final Record**: The delete and its `TenantDeletedEvent` are one transaction: a tenant is not deleted without the record that says who deleted it, and the record is not left behind for a delete that failed. The event is a warning, it is in the trail of the tenant that is gone (which outlives it) and in the trail of the system tenant that deleted it, and it names the administrator, the tenant and its domain. A structured log record is written before the delete as well (section 8.12).
 - **Soft-Deletion**: Deactivation by setting `is_active = FALSE` remains available and preserves all data, client records and blacklists.
 
 ### 2.4 System-Managed Objects
@@ -1429,6 +1429,25 @@ with access would want to make without a record, which are published **in the tr
 event could not be kept is undone (the audit table is then a dependency of that action, on purpose). The events carry the
 attributes that changed with their old and new values, and never a secret: the values of a sensitive attribute are redacted when
 the event is sanitized.
+
+**Tenant events.** `TenantCreatedEvent`, `TenantUpdatedEvent`, `TenantDomainChangedEvent`, `TenantActivatedEvent`,
+`TenantDeactivatedEvent` and `TenantDeletedEvent` are published by `AdminTenantService` and `TenantService`. An event says which
+attributes changed with their old and new value (`name`, `domain`, `redirect_whitelist`, `default_redirect_uri`, the scopes and
+audiences, `allow_signup`, `active`) and leaves out what stayed the same; a save that changes nothing is no event. The system tenant
+manages the others, so a change of another tenant is **in two trails**: the one of the tenant that was changed, which must be able
+to see what the platform did to it, with `details.actor_tenant`, and the one of the system tenant, which keeps its own record. A
+tenant that changes itself has one event.
+
+**In the transaction of the change** (so that it is not made without its record, and the record is not left behind for a change that
+failed): the delete of a tenant, switching a tenant on or off (together with ending its sessions, so a tenant that is recorded as off
+has none left), a new domain, and any change of the redirect whitelist. These are what an attacker with access would do to take over
+where people sign in or to lock them out. The event is written with the storage that `InTransaction` hands over
+(`appendAdminChange`), never with the publisher of the process, which holds the storage outside the transaction and would write on
+another connection, where it survives a rollback. It is then given to the publisher once the transaction has committed, marked as
+already stored (`AuditEvent.Persisted`), so that the log has it and the store does not write it twice. If the audit store is down,
+these changes are **refused**: an administrator gets an error and can retry, and the audit table is a dependency of those actions on
+purpose. **After the change**: a new name, the scopes and audiences, registration, and the creation of a tenant, which has its own
+transaction; a failure to keep those is counted and reported (`AuditPublisherStatsEvent`) and does not undo them.
 
 **Sessions that ended by time.** Nobody ends such a session, so there is no actor and no single moment: the event is a count.
 `service.SessionJanitor` runs on the tick of the pruning worker. It asks the storage to remove the sessions past their

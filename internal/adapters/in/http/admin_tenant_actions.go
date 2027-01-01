@@ -60,7 +60,8 @@ func (h *AdminTenantHandler) saveSection(w http.ResponseWriter, r *http.Request)
 	}
 
 	cmd := tenantPatchFromForm(r, section)
-	cmd.TenantID, cmd.ActingTenant = id, tenant.ID
+	cmd.TenantID = id
+	cmd.Actor, _ = adminActor(r) // a request without a verified administrator has no actor, and the use case refuses it
 	saveErr := h.adminTenantUseCase.PatchTenant(r.Context(), cmd)
 	h.renderTenantSection(w, r, tenant, id, section, saveErr)
 }
@@ -111,10 +112,8 @@ func (h *AdminTenantHandler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd := port.DeleteTenantCommand{TenantID: id, ActingTenantID: tenant.ID, Confirmation: r.FormValue("confirmation")}
-	if session, ok := AdminSessionFromContext(r.Context()); ok {
-		cmd.ActingUserID = session.UserID.String()
-	}
+	actor, _ := adminActor(r)
+	cmd := port.DeleteTenantCommand{TenantID: id, Actor: actor, Confirmation: r.FormValue("confirmation")}
 	if err := h.adminTenantUseCase.DeleteTenant(r.Context(), cmd); err != nil {
 		h.renderTenantDeleteError(w, r, props, err)
 		return

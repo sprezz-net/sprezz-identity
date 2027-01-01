@@ -147,6 +147,9 @@ func (p *StorePublisher) Publish(ctx context.Context, event port.AuditEvent) err
 	if event.Type.HandOff() {
 		return refuseHandOff(event)
 	}
+	if event.Persisted {
+		return nil // the use case wrote it in its own transaction; it is given to the log only
+	}
 	e := prepare(p.clock, event)
 	if e.Type.Noisy() {
 		select {
