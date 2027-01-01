@@ -153,3 +153,27 @@ func TestIntegration_ARollupOfAnsweredCallsIsStoredInTheNoisyClassAndReadPerTena
 	require.NoError(t, err)
 	assert.Empty(t, elsewhere, "another tenant never sees it")
 }
+
+// The report of what the trail lost is an ordinary standard event: it is stored in the trail of the tenant it names, and read back
+// with its numbers, so an operator finds it where the rest of the server's events are.
+func TestIntegration_AReportOfLostEventsIsStoredInTheTrailOfTheTenantItNames(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	admin := seedTenant(t, s, "stats-admin.example.com", false)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	report := port.AuditEvent{
+		EventID: uuid.New(), TenantID: admin.id, TenantDomain: "stats-admin.example.com", Type: model.AuditPublisherStatsEvent, OccurredAt: at,
+		Outcome: model.AuditOutcomeFailure, Severity: model.AuditSeverityWarning, Actor: port.AuditActor{Kind: model.AuditActorSystem, ID: "audit-publisher"},
+		Details: map[string]string{"dropped": "12", "failed": "3", "folded": "0", "window_seconds": "300", "node": "pod-a"},
+	}
+
+	require.NoError(t, s.AppendAuditEvent(ctx, report))
+
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: admin.id, Type: model.AuditPublisherStatsEvent})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "12", got[0].Details["dropped"])
+	assert.Equal(t, "pod-a", got[0].Details["node"])
+	assert.Equal(t, model.AuditSeverityWarning, got[0].Severity)
+	assert.Equal(t, model.AuditRetentionStandard, got[0].Type.RetentionClass())
+}

@@ -292,12 +292,16 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 	// caller goes on.
 	// The events that an attacker can repeat at will are let through once a minute per kind, address and actor, with the
 	// count of the rest on the next one: a flood of refusals is a few events, not a line of the log for each request.
-	audit := auditpublisher.NewTally(auditpublisher.NewThrottle(auditpublisher.NewCompositePublisher(
-		auditpublisher.NewSlogPublisher(slog.Default(), sysClock),
-		auditpublisher.NewStorePublisher(ctx, storage, sysClock, auditpublisher.DefaultQueueSize),
-	), sysClock, auditpublisher.DefaultThrottleWindow, auditpublisher.DefaultThrottleKeys),
+	auditStore := auditpublisher.NewStorePublisher(ctx, storage, sysClock, auditpublisher.DefaultQueueSize)
+	auditSinks := auditpublisher.NewCompositePublisher(auditpublisher.NewSlogPublisher(slog.Default(), sysClock), auditStore)
+	audit := auditpublisher.NewTally(auditpublisher.NewThrottle(auditSinks, sysClock, auditpublisher.DefaultThrottleWindow, auditpublisher.DefaultThrottleKeys),
 		sysClock, auditpublisher.DefaultTallyWindow, auditpublisher.DefaultTallyKeys, nodeName())
 	go audit.Run(ctx)
+	// What the trail did not get (events dropped under load, refused by the store, or folded by a rollup) is said in the trail of
+	// the administrative tenant, and only when there was something to say. It goes straight to the sinks, not through the
+	// throttle, and it is not a noisy event, so it is never queued or dropped.
+	go auditpublisher.NewStatsReporter(auditSinks, sysClock, auditStore, audit, nodeName(),
+		adminTrail(storage, cfg.IdentityServer.AdminTenantDomain)).Run(ctx, auditpublisher.DefaultStatsInterval)
 
 	httpClient := &http.Client{
 		Timeout: 10 * time.Second,

@@ -28,6 +28,10 @@ const (
 	AuditLogViewedEvent                AuditEventType = "AuditLogViewedEvent"
 	AuditLogExportedEvent              AuditEventType = "AuditLogExportedEvent"
 	AuditRetentionPurgedEvent          AuditEventType = "AuditRetentionPurgedEvent"
+	// AuditPublisherStatsEvent says how many events this node lost since it last said: dropped because the queue to the store was
+	// full, refused by the store, or counted under "(other)" by a rollup. It is published only when something was lost, in the trail
+	// of the administrative tenant, because the numbers are about the server and not about one tenant.
+	AuditPublisherStatsEvent AuditEventType = "AuditPublisherStatsEvent"
 )
 
 // AllAuditEventTypes is the registry of every event type. A test holds it to the rule that every name ends in Event and
@@ -53,6 +57,6 @@ func AllAuditEventTypes() []AuditEventType {
 		ApplicationGroupUpdatedEvent, ApplicationGroupDeletedEvent, IdentityProviderCreatedEvent,
 		IdentityProviderUpdatedEvent, IdentityProviderDeletedEvent, AdminUserCreatedEvent, AdminUserUpdatedEvent,
 		AdminUserBlockedEvent, AdminUserDeletedEvent, AdminPasswordResetEvent, AuditLogViewedEvent,
-		AuditLogExportedEvent, AuditRetentionPurgedEvent,
+		AuditLogExportedEvent, AuditRetentionPurgedEvent, AuditPublisherStatsEvent,
 	}
 }

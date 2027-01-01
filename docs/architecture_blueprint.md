@@ -1276,6 +1276,19 @@ untracked, because reporting too much is better than hiding something new. What 
 event of its key is not in the trail; the count is in memory until the process ends. So the log line of a noisy event is
 not "never dropped" any more: it is one per minute per key, with the count of the rest.
 
+**The trail says when it is not complete.** A noisy event that the queue has no room for is dropped and counted, and an event
+that the store refuses is counted: both counts used to be read by nobody, so a trail that had lost events looked complete.
+`audit.StatsReporter` reads them (with the count of calls that a rollup had to fold under `(other)`) every five minutes and,
+**only when something changed**, publishes one `AuditPublisherStatsEvent`: `dropped`, `failed` and `folded` since the last report,
+the `window_seconds` they cover and the `node` that lost them (a healthy server writes none). It is published in the trail of
+the **administrative tenant**, because the numbers are about the server and not about one tenant, with the system as actor, a
+warning, and the outcome `failure`. It is a standard event, so it goes straight to the sinks and is never queued or dropped by the
+mechanism it reports on. Losing events usually means the database is slow or down, so the report can fail too: the log goes
+first, and a report that a sink refused is carried by the next one (`details.includes_earlier_report`), so nothing is
+forgotten. A reader of the log takes the latest of such a run and not the sum. The numbers are per node, so a reader adds the
+nodes. The events that the throttle holds back are not lost in this sense: their count is in the next event that passes
+(`details.suppressed`).
+
 **The table is append-only.** A trigger (migration 00042) refuses `UPDATE` and `DELETE`. Retention is the one
 exception and has to set `sprezz.audit_purge = 'on'` in its transaction.
 
