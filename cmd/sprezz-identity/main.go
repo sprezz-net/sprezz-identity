@@ -414,7 +414,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 		localAuthUseCase:        localAuthUseCase,
 		adminApplicationUseCase: adminApplicationUseCase,
 		adminTenantUseCase:      service.NewAdminTenantService(storage, storage, sysClock, tenantUseCase).WithEvent(audit),
-		adminUserUseCase:        service.NewAdminUserService(storage, storage, cryptoSigner, sysClock, userProfileUseCase),
+		adminUserUseCase:        service.NewAdminUserService(storage, storage, cryptoSigner, sysClock, userProfileUseCase).WithEvent(audit),
 		identityProviderUseCase: identityProviderUseCase,
 	}, nil
 }

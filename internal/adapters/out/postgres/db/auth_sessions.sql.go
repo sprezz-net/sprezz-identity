@@ -123,6 +123,23 @@ func (q *Queries) RevokeAuthSessionsOfProvider(ctx context.Context, arg RevokeAu
 	return err
 }
 
+const revokeAuthSessionsOfSubject = `-- name: RevokeAuthSessionsOfSubject :exec
+DELETE FROM auth_sessions
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
+  AND subject = $2
+`
+
+type RevokeAuthSessionsOfSubjectParams struct {
+	TenantUuid pgtype.UUID `json:"tenant_uuid"`
+	Subject    string      `json:"subject"`
+}
+
+// Deletes the authorization codes of a user that were not exchanged yet, whatever provider they came through.
+func (q *Queries) RevokeAuthSessionsOfSubject(ctx context.Context, arg RevokeAuthSessionsOfSubjectParams) error {
+	_, err := q.db.Exec(ctx, revokeAuthSessionsOfSubject, arg.TenantUuid, arg.Subject)
+	return err
+}
+
 const saveAuthSession = `-- name: SaveAuthSession :exec
 WITH tenant AS (
     SELECT id

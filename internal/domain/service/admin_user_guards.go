@@ -44,7 +44,7 @@ func (s *AdminUserService) otherUsableAdmins(ctx context.Context, tenantID uuid.
 
 // guardLosingAccess refuses a change that would stop an administrator from signing in when that administrator is
 // the acting one, or the last one who can. It does nothing for ordinary users and for changes that keep access.
-func (s *AdminUserService) guardLosingAccess(ctx context.Context, before, after *model.UserProfile, acting uuid.UUID) error {
+func (s *AdminUserService) guardLosingAccess(ctx context.Context, before, after *model.UserProfile, actor port.AdminActor) error {
 	wasAllowed, _ := before.IsLoginAllowed()
 	if !wasAllowed {
 		return nil
@@ -59,7 +59,7 @@ func (s *AdminUserService) guardLosingAccess(ctx context.Context, before, after 
 	if err != nil || !isAdmin {
 		return err
 	}
-	if before.ID == acting {
+	if actor.IsUser(before.ID) {
 		return port.ErrOwnAccount
 	}
 	others, err := s.otherUsableAdmins(ctx, before.TenantID, before.PartitionID, before.ID)

@@ -211,6 +211,7 @@ func (w *refreshWorld) thumbprintOf(t *testing.T, key clientKey) string {
 // signInWithProof is signIn with a DPoP header on the token request.
 func (w *refreshWorld) signInWithProof(proof string, scopes ...string) (*model.TokenSetResponse, error) {
 	w.t.Helper()
+	w.ensureUser()
 	code := uuid.NewString()
 	require.NoError(w.t, w.storage.SaveAuthSession(context.Background(), model.AuthorizationCodeSession{
 		Code: code, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: w.userID.String(),

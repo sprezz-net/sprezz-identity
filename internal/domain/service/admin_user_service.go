@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"sprezz-identity/internal/domain/model"
@@ -20,6 +21,7 @@ type AdminUserService struct {
 	crypto       port.Crypto
 	clock        port.Clock
 	profiles     port.UserProfileUseCase
+	event        port.Event
 }
 
 var _ port.AdminUserUseCase = (*AdminUserService)(nil)
@@ -119,6 +121,10 @@ func (s *AdminUserService) fillPasswordState(ctx context.Context, d *port.UserDe
 // CreateUser adds a user to a partition. The partition must have a local accounts provider, because that is where
 // the password and the first sign-in method live.
 func (s *AdminUserService) CreateUser(ctx context.Context, cmd port.CreateUserCommand) (*model.UserProfile, error) {
+	tenant, err := s.authorize(ctx, cmd.Actor, cmd.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	profile := model.UserProfile{
 		TenantID: cmd.TenantID, PartitionID: cmd.PartitionID,
 		PreferredUsername: strings.TrimSpace(cmd.Username),
@@ -161,5 +167,9 @@ func (s *AdminUserService) CreateUser(ctx context.Context, cmd port.CreateUserCo
 	if err != nil {
 		return nil, fmt.Errorf("admin_user_service: failed creating user: %w", err)
 	}
+	change := userChange(model.AdminUserCreatedEvent, tenant, cmd.Actor, *created)
+	change.details["lifecycle_state"] = string(created.LifecycleState)
+	change.details["has_password"] = strconv.FormatBool(cmd.Password != "") // that there is one, never what it is
+	publishAdminChange(ctx, s.event, change)
 	return created, nil
 }

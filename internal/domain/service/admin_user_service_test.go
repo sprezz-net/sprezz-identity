@@ -32,6 +32,10 @@ type userFixture struct {
 	crypto   *portmock.CryptoMock
 	profiles *portmock.UserProfileUseCaseMock
 	tenantID uuid.UUID
+	// actor is an administrator of the tenant, as the console makes one from its session.
+	actor port.AdminActor
+	// events is what the transactions wrote to the audit store, and what was published after them.
+	events *tenantEvents
 }
 
 func newUserFixture(t *testing.T) *userFixture {
@@ -39,19 +43,43 @@ func newUserFixture(t *testing.T) *userFixture {
 	mc := minimock.NewController(t)
 	storage, admin, crypto := portmock.NewStorageMock(mc), portmock.NewAdminStorageMock(mc), portmock.NewCryptoMock(mc)
 	profiles := portmock.NewUserProfileUseCaseMock(mc)
+	tenantID := uuid.New()
+	events := &tenantEvents{}
 	f := &userFixture{
-		svc:      service.NewAdminUserService(storage, admin, crypto, portmock.NewMockClock(time.Now()), profiles),
+		svc:      service.NewAdminUserService(storage, admin, crypto, portmock.NewMockClock(time.Now()), profiles).WithEvent(events),
 		storage:  storage,
 		admin:    admin,
 		crypto:   crypto,
 		profiles: profiles,
-		tenantID: uuid.New(),
+		tenantID: tenantID,
+		actor:    port.UserActor(tenantID, uuid.New(), "local"),
+		events:   events,
 	}
+	storage.ResolveTenantByUUIDMock.Optional().Return(&model.Tenant{ID: tenantID, Domain: "users.example.com", IsActive: true}, nil)
+	// What a change does to the access of the user is recorded by the test that looks at it; the others let it happen.
+	storage.RevokeUserAccessMock.Optional().Set(func(_ context.Context, _ uuid.UUID, id uuid.UUID) error {
+		events.revoked = append(events.revoked, id)
+		return nil
+	})
+	storage.RevokeProviderGrantsMock.Optional().Return(nil)
+	storage.InTransactionMock.Optional().Set(func(_ context.Context, fn func(port.Storage) error) error {
+		before := len(events.stored)
+		if err := fn(txRepo{storage, admin, events}); err != nil {
+			events.stored = events.stored[:before]
+			return err
+		}
+		return nil
+	})
 	storage.GetPartitionsMock.Optional().Return([]model.Partition{
 		{ID: userTestPartition, Name: "customers", AliasName: "customers"},
 		{ID: userTestAdminPartition, Name: "admins", AliasName: model.AdminPartitionAliasName},
 	}, nil)
 	return f
+}
+
+// actorUser is the administrator with this profile id: the person who is signed in to the console of the tenant.
+func (f *userFixture) actorUser(id uuid.UUID) port.AdminActor {
+	return port.AdminActor{Kind: model.AuditActorUser, ID: id.String(), TenantID: f.tenantID, Via: "local"}
 }
 
 func (f *userFixture) user(username string, partition int64) model.UserProfile {
@@ -120,7 +148,7 @@ func TestCreateUser_UsesTheLocalProviderAndActivatesOnlyWithAPassword(t *testing
 			})
 
 			_, err := f.svc.CreateUser(context.Background(), port.CreateUserCommand{
-				TenantID: f.tenantID, PartitionID: userTestPartition, Username: " dee ", Email: "dee@example.com", Password: tc.password,
+				Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, Username: " dee ", Email: "dee@example.com", Password: tc.password,
 			})
 
 			require.NoError(t, err)
@@ -140,7 +168,7 @@ func TestCreateUser_Refusals(t *testing.T) {
 		})
 
 		_, err := f.svc.CreateUser(context.Background(), port.CreateUserCommand{
-			TenantID: f.tenantID, PartitionID: userTestPartition, Username: "a b", Email: "nope", Password: "short",
+			Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, Username: "a b", Email: "nope", Password: "short",
 		})
 		var verr *port.ValidationError
 		require.ErrorAs(t, err, &verr)
@@ -154,7 +182,7 @@ func TestCreateUser_Refusals(t *testing.T) {
 		f.storage.GetIdentityProvidersMock.Return(nil, nil)
 
 		_, err := f.svc.CreateUser(context.Background(), port.CreateUserCommand{
-			TenantID: f.tenantID, PartitionID: userTestPartition, Username: "dee", Email: "dee@example.com",
+			Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, Username: "dee", Email: "dee@example.com",
 		})
 		var verr *port.ValidationError
 		require.ErrorAs(t, err, &verr)
@@ -169,7 +197,7 @@ func TestCreateUser_Refusals(t *testing.T) {
 		f.storage.FindProfileByEmailMock.Return(nil, errNotFound)
 
 		_, err := f.svc.CreateUser(context.Background(), port.CreateUserCommand{
-			TenantID: f.tenantID, PartitionID: userTestPartition, Username: "dee", Email: "dee@example.com",
+			Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, Username: "dee", Email: "dee@example.com",
 		})
 		var verr *port.ValidationError
 		require.ErrorAs(t, err, &verr)
@@ -190,7 +218,7 @@ func TestPatchUserProfile_OnlyTheNamedUserChanges(t *testing.T) {
 	})
 
 	require.NoError(t, f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: bob.ID, Section: port.UserSectionProfile,
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: bob.ID, Section: port.UserSectionProfile,
 		Username: "bobby", FirstName: " Bob ", LastName: "Builder", Email: "bobby@example.com",
 	}))
 
@@ -221,6 +249,7 @@ func TestPatchUserProfile_Validation(t *testing.T) {
 			f.forbidWrites(t)
 
 			tc.cmd.TenantID, tc.cmd.PartitionID, tc.cmd.ID, tc.cmd.Section = f.tenantID, userTestPartition, alice.ID, port.UserSectionProfile
+			tc.cmd.Actor = f.actor
 			var verr *port.ValidationError
 			require.ErrorAs(t, f.svc.PatchUser(context.Background(), tc.cmd), &verr)
 			assert.Contains(t, verr.Fields, tc.field)
@@ -237,7 +266,7 @@ func TestPatchUserProfile_TakenUsernameOrEmailIsReportedPerField(t *testing.T) {
 	f.storage.FindProfileByEmailMock.Return(&alice, nil)
 
 	err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: bob.ID, Section: port.UserSectionProfile,
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: bob.ID, Section: port.UserSectionProfile,
 		Username: "alice", Email: "alice@example.com",
 	})
 
@@ -254,7 +283,7 @@ func TestPatchUserStatus_RejectsUnknownLifecycle(t *testing.T) {
 	f.forbidWrites(t)
 
 	err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionStatus, Lifecycle: "HACKED",
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionStatus, Lifecycle: "HACKED",
 	})
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)
@@ -267,9 +296,9 @@ func TestPatchUser_UnknownSectionAndUnknownUser(t *testing.T) {
 	f.stubUsers(alice)
 
 	var verr *port.ValidationError
-	require.ErrorAs(t, f.svc.PatchUser(context.Background(), port.PatchUserCommand{TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: "bogus"}), &verr)
+	require.ErrorAs(t, f.svc.PatchUser(context.Background(), port.PatchUserCommand{Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: "bogus"}), &verr)
 
-	err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{TenantID: f.tenantID, PartitionID: userTestPartition, ID: uuid.New(), Section: port.UserSectionProfile})
+	err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: uuid.New(), Section: port.UserSectionProfile})
 	assert.ErrorIs(t, err, port.ErrUserProfileNotFound)
 }
 
@@ -293,7 +322,7 @@ func TestPatchUserPassword_HashesSavesAndEndsTheLockout(t *testing.T) {
 	f.storage.ResetPasswordCountersMock.Expect(context.Background(), f.tenantID, userTestPartition, alice.ID, local.ID).Return(nil)
 
 	require.NoError(t, f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: "a-new-password",
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: "a-new-password",
 	}))
 	assert.Equal(t, "hashed", saved.Argon2Hash)
 	assert.Equal(t, alice.ID, saved.UserProfileID)
@@ -310,7 +339,7 @@ func TestPatchUserPassword_AFailedSaveIsReported(t *testing.T) {
 	f.storage.SavePasswordCredentialMock.Return(errors.New("connection reset"))
 
 	err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: "a-new-password",
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: "a-new-password",
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed saving password")
@@ -328,7 +357,7 @@ func TestPatchUserPassword_PolicyIsEnforced(t *testing.T) {
 			})
 
 			err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-				TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: password,
+				Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: password,
 			})
 			var verr *port.ValidationError
 			require.ErrorAs(t, err, &verr)
@@ -344,7 +373,7 @@ func TestPatchUserPassword_PartitionWithoutLocalProvider(t *testing.T) {
 	f.storage.GetIdentityProvidersMock.Return(nil, nil)
 
 	err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: "a-new-password",
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Section: port.UserSectionPassword, NewPassword: "a-new-password",
 	})
 	var verr *port.ValidationError
 	require.ErrorAs(t, err, &verr)

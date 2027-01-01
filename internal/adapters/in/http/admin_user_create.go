@@ -32,8 +32,9 @@ func (h *AdminUserHandler) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	partitionID, _ := strconv.ParseInt(r.FormValue("partition_id"), 10, 64)
+	actor, _ := adminActor(r)
 	cmd := port.CreateUserCommand{
-		TenantID: tenant.ID, PartitionID: partitionID,
+		Actor: actor, TenantID: tenant.ID, PartitionID: partitionID,
 		Username: r.FormValue("username"), FirstName: r.FormValue("first_name"), LastName: r.FormValue("last_name"),
 		Email: r.FormValue("email"), EmailVerified: r.FormValue("email_verified") == "true", Password: r.FormValue("password"),
 	}

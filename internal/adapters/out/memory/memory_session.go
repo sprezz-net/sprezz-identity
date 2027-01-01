@@ -284,6 +284,30 @@ func (s *Storage) RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, 
 	return nil
 }
 
+// RevokeUserAccess ends the sessions, the refresh tokens and the unexchanged authorization codes of a user.
+func (s *Storage) RevokeUserAccess(ctx context.Context, tenantID uuid.UUID, userProfileID uuid.UUID) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	subject := userProfileID.String()
+	for key, session := range s.ssoSessions {
+		if session.TenantID == tenantID && session.UserProfileID == userProfileID {
+			delete(s.ssoSessions, key)
+			s.deleteFlowsOfSessionLocked(session.ID)
+		}
+	}
+	for id, token := range s.refreshTokens {
+		if token.TenantID == tenantID && token.Subject == subject {
+			delete(s.refreshTokens, id)
+		}
+	}
+	for code, session := range s.sessions {
+		if session.TenantID == tenantID && session.Subject == subject {
+			delete(s.sessions, code)
+		}
+	}
+	return nil
+}
+
 func (s *Storage) PurgeTenantSessionsAndTokens(ctx context.Context, tenantID uuid.UUID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

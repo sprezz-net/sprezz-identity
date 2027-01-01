@@ -68,6 +68,12 @@ type Storage interface {
 	// issued are not touched here.
 	RevokeProviderGrants(ctx context.Context, tenantID uuid.UUID, subject string, providerID uuid.UUID) error
 
+	// RevokeUserAccess ends everything a user holds that lets them act as themselves: every browser session, every refresh token
+	// (the whole family of each) and every authorization code that was not exchanged yet, whatever provider they came through. It is
+	// what a blocked, deactivated or deleted user, or one whose password was reset, must lose at once. Access tokens that were already
+	// issued stay valid until they expire: they are not stored. Called inside InTransaction it is part of that transaction.
+	RevokeUserAccess(ctx context.Context, tenantID uuid.UUID, userProfileID uuid.UUID) error
+
 	// Browser SSO sessions. The token hash is the SHA-256 of the cookie secret; the secret itself is never stored.
 	// A session is pending (a sign-in in progress, no user) or active.
 	SaveSSOSession(ctx context.Context, session model.SSOSession, tokenHash []byte) error

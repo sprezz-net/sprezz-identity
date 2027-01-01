@@ -11,7 +11,6 @@ import (
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
 
-	"github.com/gojuno/minimock/v3"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,7 +214,8 @@ func TestUserSection_ProfileSavesTheNamedUserAndAnswersWithThatCard(t *testing.T
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, u.ID, got.ID, "the save names the user from the URL")
 	assert.Equal(t, testUserPartition, got.PartitionID)
-	assert.Equal(t, f.userID, got.ActingUserID, "the signed-in administrator is passed to the guards")
+	assert.Equal(t, f.userID.String(), got.Actor.ID, "the signed-in administrator is the actor, and the guards use it")
+	assert.Equal(t, f.tenantID, got.Actor.TenantID)
 	assert.Equal(t, port.UserSectionProfile, got.Section)
 	assert.Equal(t, "ann2", got.Username)
 	body := rec.Body.String()
@@ -307,7 +307,7 @@ func TestUserDelete_RequiresTheTypedUsernameAndPassesTheActingAdmin(t *testing.T
 	assert.Equal(t, http.StatusUnprocessableEntity, rec.Code)
 	assert.Contains(t, rec.Body.String(), "type the username exactly")
 	assert.Equal(t, "wrong", got.Confirmation, "the typed text reaches the service, which decides")
-	assert.Equal(t, f.userID, got.ActingUserID)
+	assert.Equal(t, f.userID.String(), got.Actor.ID)
 	assert.Equal(t, u.ID, got.ID)
 }
 
@@ -341,12 +341,18 @@ func TestUserUnlock_ReloadsThePage(t *testing.T) {
 	f := newPagesFixture(t)
 	u := testUser("ann")
 	f.stubUserPage(u, port.UserDetail{})
-	f.users.UnlockUserMock.Expect(minimock.AnyContext, f.tenantID, testUserPartition, u.ID).Return(nil)
+	var unlock port.UnlockUserCommand
+	f.users.UnlockUserMock.Set(func(_ context.Context, cmd port.UnlockUserCommand) error {
+		unlock = cmd
+		return nil
+	})
 
 	rec := f.do(http.MethodPost, userPath(u)+"/unlock", url.Values{}, htmx())
 
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), "Account unlocked")
+	assert.Equal(t, f.userID.String(), unlock.Actor.ID, "the administrator who unlocks is the actor")
+	assert.Equal(t, u.ID, unlock.ID)
 }
 
 func TestUserUnlink_AnswersWithTheRefreshedListOrTheRefusal(t *testing.T) {

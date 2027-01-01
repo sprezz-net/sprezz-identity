@@ -17,7 +17,8 @@ func (h *AdminUserHandler) unlock(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.adminUserUseCase.UnlockUser(r.Context(), tenant.ID, partition, id); err != nil {
+	actor, _ := adminActor(r)
+	if err := h.adminUserUseCase.UnlockUser(r.Context(), port.UnlockUserCommand{TenantID: tenant.ID, PartitionID: partition, ID: id, Actor: actor}); err != nil {
 		h.renderDomainError(w, r, err)
 		return
 	}
@@ -43,8 +44,9 @@ func (h *AdminUserHandler) unlink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	actor, _ := adminActor(r)
 	unlinkErr := h.adminUserUseCase.UnlinkIdentity(r.Context(), port.UnlinkIdentityCommand{
-		TenantID: tenant.ID, PartitionID: partition, UserID: id, IdentityProviderID: idp,
+		Actor: actor, TenantID: tenant.ID, PartitionID: partition, UserID: id, IdentityProviderID: idp,
 	})
 	props, err := h.loadPage(r, tenant, partition, id)
 	if err != nil {
@@ -74,10 +76,8 @@ func (h *AdminUserHandler) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cmd := port.DeleteUserCommand{TenantID: tenant.ID, PartitionID: partition, ID: id, Confirmation: r.FormValue("confirmation")}
-	if session, ok := AdminSessionFromContext(r.Context()); ok {
-		cmd.ActingUserID = session.UserID
-	}
+	actor, _ := adminActor(r)
+	cmd := port.DeleteUserCommand{TenantID: tenant.ID, PartitionID: partition, ID: id, Actor: actor, Confirmation: r.FormValue("confirmation")}
 	if err := h.adminUserUseCase.DeleteUser(r.Context(), cmd); err != nil {
 		h.renderUserDeleteError(w, r, props, err)
 		return

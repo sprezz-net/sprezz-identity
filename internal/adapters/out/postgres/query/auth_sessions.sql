@@ -88,3 +88,9 @@ WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid
 -- name: PurgeAuthSessionsByTenant :exec
 DELETE FROM auth_sessions
 WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid);
+
+-- name: RevokeAuthSessionsOfSubject :exec
+-- Deletes the authorization codes of a user that were not exchanged yet, whatever provider they came through.
+DELETE FROM auth_sessions
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
+  AND subject = @subject;

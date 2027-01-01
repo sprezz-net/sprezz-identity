@@ -63,9 +63,9 @@ type AdminUserUseCaseMock struct {
 	beforeUnlinkIdentityCounter uint64
 	UnlinkIdentityMock          mAdminUserUseCaseMockUnlinkIdentity
 
-	funcUnlockUser          func(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) (err error)
+	funcUnlockUser          func(ctx context.Context, cmd mm_port.UnlockUserCommand) (err error)
 	funcUnlockUserOrigin    string
-	inspectFuncUnlockUser   func(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID)
+	inspectFuncUnlockUser   func(ctx context.Context, cmd mm_port.UnlockUserCommand)
 	afterUnlockUserCounter  uint64
 	beforeUnlockUserCounter uint64
 	UnlockUserMock          mAdminUserUseCaseMockUnlockUser
@@ -2279,18 +2279,14 @@ type AdminUserUseCaseMockUnlockUserExpectation struct {
 
 // AdminUserUseCaseMockUnlockUserParams contains parameters of the AdminUserUseCase.UnlockUser
 type AdminUserUseCaseMockUnlockUserParams struct {
-	ctx         context.Context
-	tenantID    uuid.UUID
-	partitionID int64
-	id          uuid.UUID
+	ctx context.Context
+	cmd mm_port.UnlockUserCommand
 }
 
 // AdminUserUseCaseMockUnlockUserParamPtrs contains pointers to parameters of the AdminUserUseCase.UnlockUser
 type AdminUserUseCaseMockUnlockUserParamPtrs struct {
-	ctx         *context.Context
-	tenantID    *uuid.UUID
-	partitionID *int64
-	id          *uuid.UUID
+	ctx *context.Context
+	cmd *mm_port.UnlockUserCommand
 }
 
 // AdminUserUseCaseMockUnlockUserResults contains results of the AdminUserUseCase.UnlockUser
@@ -2300,11 +2296,9 @@ type AdminUserUseCaseMockUnlockUserResults struct {
 
 // AdminUserUseCaseMockUnlockUserOrigins contains origins of expectations of the AdminUserUseCase.UnlockUser
 type AdminUserUseCaseMockUnlockUserExpectationOrigins struct {
-	origin            string
-	originCtx         string
-	originTenantID    string
-	originPartitionID string
-	originId          string
+	origin    string
+	originCtx string
+	originCmd string
 }
 
 // Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
@@ -2318,7 +2312,7 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Optional() *mAdminUserUseCa
 }
 
 // Expect sets up expected params for AdminUserUseCase.UnlockUser
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Expect(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) *mAdminUserUseCaseMockUnlockUser {
+func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Expect(ctx context.Context, cmd mm_port.UnlockUserCommand) *mAdminUserUseCaseMockUnlockUser {
 	if mmUnlockUser.mock.funcUnlockUser != nil {
 		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Set")
 	}
@@ -2331,7 +2325,7 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Expect(ctx context.Context,
 		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by ExpectParams functions")
 	}
 
-	mmUnlockUser.defaultExpectation.params = &AdminUserUseCaseMockUnlockUserParams{ctx, tenantID, partitionID, id}
+	mmUnlockUser.defaultExpectation.params = &AdminUserUseCaseMockUnlockUserParams{ctx, cmd}
 	mmUnlockUser.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
 	for _, e := range mmUnlockUser.expectations {
 		if minimock.Equal(e.params, mmUnlockUser.defaultExpectation.params) {
@@ -2365,8 +2359,8 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) ExpectCtxParam1(ctx context
 	return mmUnlockUser
 }
 
-// ExpectTenantIDParam2 sets up expected param tenantID for AdminUserUseCase.UnlockUser
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) ExpectTenantIDParam2(tenantID uuid.UUID) *mAdminUserUseCaseMockUnlockUser {
+// ExpectCmdParam2 sets up expected param cmd for AdminUserUseCase.UnlockUser
+func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) ExpectCmdParam2(cmd mm_port.UnlockUserCommand) *mAdminUserUseCaseMockUnlockUser {
 	if mmUnlockUser.mock.funcUnlockUser != nil {
 		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Set")
 	}
@@ -2382,60 +2376,14 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) ExpectTenantIDParam2(tenant
 	if mmUnlockUser.defaultExpectation.paramPtrs == nil {
 		mmUnlockUser.defaultExpectation.paramPtrs = &AdminUserUseCaseMockUnlockUserParamPtrs{}
 	}
-	mmUnlockUser.defaultExpectation.paramPtrs.tenantID = &tenantID
-	mmUnlockUser.defaultExpectation.expectationOrigins.originTenantID = minimock.CallerInfo(1)
-
-	return mmUnlockUser
-}
-
-// ExpectPartitionIDParam3 sets up expected param partitionID for AdminUserUseCase.UnlockUser
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) ExpectPartitionIDParam3(partitionID int64) *mAdminUserUseCaseMockUnlockUser {
-	if mmUnlockUser.mock.funcUnlockUser != nil {
-		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Set")
-	}
-
-	if mmUnlockUser.defaultExpectation == nil {
-		mmUnlockUser.defaultExpectation = &AdminUserUseCaseMockUnlockUserExpectation{}
-	}
-
-	if mmUnlockUser.defaultExpectation.params != nil {
-		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Expect")
-	}
-
-	if mmUnlockUser.defaultExpectation.paramPtrs == nil {
-		mmUnlockUser.defaultExpectation.paramPtrs = &AdminUserUseCaseMockUnlockUserParamPtrs{}
-	}
-	mmUnlockUser.defaultExpectation.paramPtrs.partitionID = &partitionID
-	mmUnlockUser.defaultExpectation.expectationOrigins.originPartitionID = minimock.CallerInfo(1)
-
-	return mmUnlockUser
-}
-
-// ExpectIdParam4 sets up expected param id for AdminUserUseCase.UnlockUser
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) ExpectIdParam4(id uuid.UUID) *mAdminUserUseCaseMockUnlockUser {
-	if mmUnlockUser.mock.funcUnlockUser != nil {
-		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Set")
-	}
-
-	if mmUnlockUser.defaultExpectation == nil {
-		mmUnlockUser.defaultExpectation = &AdminUserUseCaseMockUnlockUserExpectation{}
-	}
-
-	if mmUnlockUser.defaultExpectation.params != nil {
-		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Expect")
-	}
-
-	if mmUnlockUser.defaultExpectation.paramPtrs == nil {
-		mmUnlockUser.defaultExpectation.paramPtrs = &AdminUserUseCaseMockUnlockUserParamPtrs{}
-	}
-	mmUnlockUser.defaultExpectation.paramPtrs.id = &id
-	mmUnlockUser.defaultExpectation.expectationOrigins.originId = minimock.CallerInfo(1)
+	mmUnlockUser.defaultExpectation.paramPtrs.cmd = &cmd
+	mmUnlockUser.defaultExpectation.expectationOrigins.originCmd = minimock.CallerInfo(1)
 
 	return mmUnlockUser
 }
 
 // Inspect accepts an inspector function that has same arguments as the AdminUserUseCase.UnlockUser
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Inspect(f func(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID)) *mAdminUserUseCaseMockUnlockUser {
+func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Inspect(f func(ctx context.Context, cmd mm_port.UnlockUserCommand)) *mAdminUserUseCaseMockUnlockUser {
 	if mmUnlockUser.mock.inspectFuncUnlockUser != nil {
 		mmUnlockUser.mock.t.Fatalf("Inspect function is already set for AdminUserUseCaseMock.UnlockUser")
 	}
@@ -2460,7 +2408,7 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Return(err error) *AdminUse
 }
 
 // Set uses given function f to mock the AdminUserUseCase.UnlockUser method
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Set(f func(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) (err error)) *AdminUserUseCaseMock {
+func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Set(f func(ctx context.Context, cmd mm_port.UnlockUserCommand) (err error)) *AdminUserUseCaseMock {
 	if mmUnlockUser.defaultExpectation != nil {
 		mmUnlockUser.mock.t.Fatalf("Default expectation is already set for the AdminUserUseCase.UnlockUser method")
 	}
@@ -2476,14 +2424,14 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) Set(f func(ctx context.Cont
 
 // When sets expectation for the AdminUserUseCase.UnlockUser which will trigger the result defined by the following
 // Then helper
-func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) When(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) *AdminUserUseCaseMockUnlockUserExpectation {
+func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) When(ctx context.Context, cmd mm_port.UnlockUserCommand) *AdminUserUseCaseMockUnlockUserExpectation {
 	if mmUnlockUser.mock.funcUnlockUser != nil {
 		mmUnlockUser.mock.t.Fatalf("AdminUserUseCaseMock.UnlockUser mock is already set by Set")
 	}
 
 	expectation := &AdminUserUseCaseMockUnlockUserExpectation{
 		mock:               mmUnlockUser.mock,
-		params:             &AdminUserUseCaseMockUnlockUserParams{ctx, tenantID, partitionID, id},
+		params:             &AdminUserUseCaseMockUnlockUserParams{ctx, cmd},
 		expectationOrigins: AdminUserUseCaseMockUnlockUserExpectationOrigins{origin: minimock.CallerInfo(1)},
 	}
 	mmUnlockUser.expectations = append(mmUnlockUser.expectations, expectation)
@@ -2518,17 +2466,17 @@ func (mmUnlockUser *mAdminUserUseCaseMockUnlockUser) invocationsDone() bool {
 }
 
 // UnlockUser implements mm_port.AdminUserUseCase
-func (mmUnlockUser *AdminUserUseCaseMock) UnlockUser(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) (err error) {
+func (mmUnlockUser *AdminUserUseCaseMock) UnlockUser(ctx context.Context, cmd mm_port.UnlockUserCommand) (err error) {
 	mm_atomic.AddUint64(&mmUnlockUser.beforeUnlockUserCounter, 1)
 	defer mm_atomic.AddUint64(&mmUnlockUser.afterUnlockUserCounter, 1)
 
 	mmUnlockUser.t.Helper()
 
 	if mmUnlockUser.inspectFuncUnlockUser != nil {
-		mmUnlockUser.inspectFuncUnlockUser(ctx, tenantID, partitionID, id)
+		mmUnlockUser.inspectFuncUnlockUser(ctx, cmd)
 	}
 
-	mm_params := AdminUserUseCaseMockUnlockUserParams{ctx, tenantID, partitionID, id}
+	mm_params := AdminUserUseCaseMockUnlockUserParams{ctx, cmd}
 
 	// Record call args
 	mmUnlockUser.UnlockUserMock.mutex.Lock()
@@ -2547,7 +2495,7 @@ func (mmUnlockUser *AdminUserUseCaseMock) UnlockUser(ctx context.Context, tenant
 		mm_want := mmUnlockUser.UnlockUserMock.defaultExpectation.params
 		mm_want_ptrs := mmUnlockUser.UnlockUserMock.defaultExpectation.paramPtrs
 
-		mm_got := AdminUserUseCaseMockUnlockUserParams{ctx, tenantID, partitionID, id}
+		mm_got := AdminUserUseCaseMockUnlockUserParams{ctx, cmd}
 
 		if mm_want_ptrs != nil {
 
@@ -2556,19 +2504,9 @@ func (mmUnlockUser *AdminUserUseCaseMock) UnlockUser(ctx context.Context, tenant
 					mmUnlockUser.UnlockUserMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
 			}
 
-			if mm_want_ptrs.tenantID != nil && !minimock.Equal(*mm_want_ptrs.tenantID, mm_got.tenantID) {
-				mmUnlockUser.t.Errorf("AdminUserUseCaseMock.UnlockUser got unexpected parameter tenantID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmUnlockUser.UnlockUserMock.defaultExpectation.expectationOrigins.originTenantID, *mm_want_ptrs.tenantID, mm_got.tenantID, minimock.Diff(*mm_want_ptrs.tenantID, mm_got.tenantID))
-			}
-
-			if mm_want_ptrs.partitionID != nil && !minimock.Equal(*mm_want_ptrs.partitionID, mm_got.partitionID) {
-				mmUnlockUser.t.Errorf("AdminUserUseCaseMock.UnlockUser got unexpected parameter partitionID, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmUnlockUser.UnlockUserMock.defaultExpectation.expectationOrigins.originPartitionID, *mm_want_ptrs.partitionID, mm_got.partitionID, minimock.Diff(*mm_want_ptrs.partitionID, mm_got.partitionID))
-			}
-
-			if mm_want_ptrs.id != nil && !minimock.Equal(*mm_want_ptrs.id, mm_got.id) {
-				mmUnlockUser.t.Errorf("AdminUserUseCaseMock.UnlockUser got unexpected parameter id, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
-					mmUnlockUser.UnlockUserMock.defaultExpectation.expectationOrigins.originId, *mm_want_ptrs.id, mm_got.id, minimock.Diff(*mm_want_ptrs.id, mm_got.id))
+			if mm_want_ptrs.cmd != nil && !minimock.Equal(*mm_want_ptrs.cmd, mm_got.cmd) {
+				mmUnlockUser.t.Errorf("AdminUserUseCaseMock.UnlockUser got unexpected parameter cmd, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmUnlockUser.UnlockUserMock.defaultExpectation.expectationOrigins.originCmd, *mm_want_ptrs.cmd, mm_got.cmd, minimock.Diff(*mm_want_ptrs.cmd, mm_got.cmd))
 			}
 
 		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
@@ -2583,9 +2521,9 @@ func (mmUnlockUser *AdminUserUseCaseMock) UnlockUser(ctx context.Context, tenant
 		return (*mm_results).err
 	}
 	if mmUnlockUser.funcUnlockUser != nil {
-		return mmUnlockUser.funcUnlockUser(ctx, tenantID, partitionID, id)
+		return mmUnlockUser.funcUnlockUser(ctx, cmd)
 	}
-	mmUnlockUser.t.Fatalf("Unexpected call to AdminUserUseCaseMock.UnlockUser. %v %v %v %v", ctx, tenantID, partitionID, id)
+	mmUnlockUser.t.Fatalf("Unexpected call to AdminUserUseCaseMock.UnlockUser. %v %v", ctx, cmd)
 	return
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -342,6 +343,12 @@ func (s *OAuthService) rotateRefreshToken(
 		return nil, err
 	}
 
+	// A user that may not sign in may not refresh either: a blocked, deactivated or deleted account gets no new tokens, whatever
+	// its refresh token still says. The check precedes the use of the token, so a refused request leaves the token as it was.
+	if err := s.refuseUnusableUser(ctx, tenant, tokenRecord); err != nil {
+		return nil, err
+	}
+
 	// A token bound to a key is refreshed only with a proof of that key, and the check precedes the use of the token: a
 	// request with the wrong key leaves the token as it was.
 	confirmation, err := s.refreshConfirmation(ctx, tenant, cmd.DPoPProof, tokenRecord.ConfirmationJKT)
@@ -404,6 +411,27 @@ func (s *OAuthService) refuseUnusableClient(cmd port.RotateRefreshTokenCommand) 
 	}
 	if !slices.Contains(cmd.ApplicationProfile.GrantTypes, model.GrantTypeRefreshToken) {
 		return fmt.Errorf("%w: the client may not use the refresh token grant", port.ErrInvalidGrant)
+	}
+	return nil
+}
+
+// refuseUnusableUser refuses the refresh grant for a user who may not sign in (the gate of every other way in) or who is gone. A
+// failure to read the user is a failure of the server and is not taken for a refusal, so a fault of the storage does not look
+// like a blocked account.
+func (s *OAuthService) refuseUnusableUser(ctx context.Context, tenant *model.Tenant, token *model.RefreshToken) error {
+	subject, err := uuid.Parse(token.Subject)
+	if err != nil {
+		return nil // a subject that is not a user profile (a client) has no account to gate
+	}
+	user, err := s.storage.GetUserProfileByIDAndPartitionAlias(ctx, tenant.ID, token.PartitionAlias, subject)
+	if errors.Is(err, port.ErrUserProfileNotFound) {
+		return fmt.Errorf("%w: the user of this refresh token no longer exists", port.ErrInvalidGrant)
+	}
+	if err != nil {
+		return fmt.Errorf("oauth_service: could not read the user of the refresh token: %w", err)
+	}
+	if allowed, gateErr := user.IsLoginAllowed(); !allowed {
+		return fmt.Errorf("%w: the user is not allowed to sign in: %w", port.ErrInvalidGrant, gateErr)
 	}
 	return nil
 }

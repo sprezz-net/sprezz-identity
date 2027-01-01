@@ -32,7 +32,7 @@ func TestDeleteUser_RequiresTheTypedUsername(t *testing.T) {
 	f.forbidWrites(t)
 
 	err := f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, ActingUserID: uuid.New(), Confirmation: "bob",
+		Actor: f.actorUser(uuid.New()), TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Confirmation: "bob",
 	})
 
 	var verr *port.ValidationError
@@ -47,7 +47,7 @@ func TestDeleteUser_OrdinaryUserIsDeleted(t *testing.T) {
 	f.admin.DeleteUserProfileMock.Return(nil)
 
 	require.NoError(t, f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, ActingUserID: uuid.New(), Confirmation: "alice",
+		Actor: f.actorUser(uuid.New()), TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Confirmation: "alice",
 	}))
 }
 
@@ -60,7 +60,7 @@ func TestDeleteUser_AdministratorsAreProtected(t *testing.T) {
 		f.forbidWrites(t)
 
 		err := f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{
-			TenantID: f.tenantID, PartitionID: userTestAdminPartition, ID: root.ID, ActingUserID: root.ID, Confirmation: "root",
+			Actor: f.actorUser(root.ID), TenantID: f.tenantID, PartitionID: userTestAdminPartition, ID: root.ID, Confirmation: "root",
 		})
 		assert.ErrorIs(t, err, port.ErrOwnAccount)
 	})
@@ -74,7 +74,7 @@ func TestDeleteUser_AdministratorsAreProtected(t *testing.T) {
 		f.forbidWrites(t)
 
 		err := f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{
-			TenantID: f.tenantID, PartitionID: userTestAdminPartition, ID: last.ID, ActingUserID: uuid.New(), Confirmation: "last",
+			Actor: f.actorUser(uuid.New()), TenantID: f.tenantID, PartitionID: userTestAdminPartition, ID: last.ID, Confirmation: "last",
 		})
 		assert.ErrorIs(t, err, port.ErrLastAdministrator, "a blocked administrator does not count as a remaining one")
 	})
@@ -86,7 +86,7 @@ func TestDeleteUser_AdministratorsAreProtected(t *testing.T) {
 		f.admin.DeleteUserProfileMock.Return(nil)
 
 		require.NoError(t, f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{
-			TenantID: f.tenantID, PartitionID: userTestAdminPartition, ID: b.ID, ActingUserID: a.ID, Confirmation: "b",
+			Actor: f.actorUser(a.ID), TenantID: f.tenantID, PartitionID: userTestAdminPartition, ID: b.ID, Confirmation: "b",
 		}))
 	})
 }
@@ -95,14 +95,14 @@ func TestDeleteUser_UnknownUser(t *testing.T) {
 	f := newUserFixture(t)
 	f.stubUsers()
 
-	err := f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{TenantID: f.tenantID, PartitionID: userTestPartition, ID: uuid.New(), Confirmation: "x"})
+	err := f.svc.DeleteUser(context.Background(), port.DeleteUserCommand{Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, ID: uuid.New(), Confirmation: "x"})
 	assert.ErrorIs(t, err, port.ErrUserProfileNotFound)
 }
 
 func TestPatchUserStatus_BlockingAdministratorsIsGuarded(t *testing.T) {
 	block := func(f *userFixture, target, acting model.UserProfile) error {
 		return f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-			TenantID: f.tenantID, PartitionID: target.PartitionID, ID: target.ID, ActingUserID: acting.ID,
+			Actor: f.actorUser(acting.ID), TenantID: f.tenantID, PartitionID: target.PartitionID, ID: target.ID,
 			Section: port.UserSectionStatus, Blocked: true, Lifecycle: model.LifecycleActivated,
 		})
 	}
@@ -141,7 +141,7 @@ func TestPatchUserStatus_BlockingAdministratorsIsGuarded(t *testing.T) {
 		f.forbidWrites(t)
 
 		err := f.svc.PatchUser(context.Background(), port.PatchUserCommand{
-			TenantID: f.tenantID, PartitionID: me.PartitionID, ID: me.ID, ActingUserID: me.ID,
+			Actor: f.actorUser(me.ID), TenantID: f.tenantID, PartitionID: me.PartitionID, ID: me.ID,
 			Section: port.UserSectionStatus, Lifecycle: model.LifecycleDeactivated,
 		})
 		assert.ErrorIs(t, err, port.ErrOwnAccount)
@@ -159,7 +159,7 @@ func TestUnlinkIdentity_KeepsTheLastSignInMethod(t *testing.T) {
 	})
 
 	f.storage.GetUserIdentitiesByProfileIDMock.Return([]model.UserIdentity{{IdentityProviderID: sso}}, nil)
-	cmd := port.UnlinkIdentityCommand{TenantID: f.tenantID, PartitionID: userTestPartition, UserID: alice.ID, IdentityProviderID: sso}
+	cmd := port.UnlinkIdentityCommand{Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, UserID: alice.ID, IdentityProviderID: sso}
 	assert.ErrorIs(t, f.svc.UnlinkIdentity(context.Background(), cmd), port.ErrLastSignInMethod)
 
 	f.storage.GetUserIdentitiesByProfileIDMock.Return([]model.UserIdentity{{IdentityProviderID: sso}, {IdentityProviderID: local}}, nil)
@@ -176,7 +176,7 @@ func TestUnlinkIdentity_RemovesOneOfSeveral(t *testing.T) {
 	f.admin.DecoupleIdentityMock.Expect(context.Background(), alice.ID, sso).Return(nil)
 
 	require.NoError(t, f.svc.UnlinkIdentity(context.Background(), port.UnlinkIdentityCommand{
-		TenantID: f.tenantID, PartitionID: userTestPartition, UserID: alice.ID, IdentityProviderID: sso,
+		Actor: f.actor, TenantID: f.tenantID, PartitionID: userTestPartition, UserID: alice.ID, IdentityProviderID: sso,
 	}))
 }
 
@@ -217,5 +217,5 @@ func TestUnlockUser_ClearsTheLocalLockout(t *testing.T) {
 	local := f.stubLocalProvider()
 	f.storage.ResetPasswordCountersMock.Expect(context.Background(), f.tenantID, userTestPartition, alice.ID, local.ID).Return(nil)
 
-	require.NoError(t, f.svc.UnlockUser(context.Background(), f.tenantID, userTestPartition, alice.ID))
+	require.NoError(t, f.svc.UnlockUser(context.Background(), port.UnlockUserCommand{TenantID: f.tenantID, PartitionID: userTestPartition, ID: alice.ID, Actor: f.actor}))
 }

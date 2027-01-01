@@ -20,11 +20,13 @@ const (
 
 // PatchUserCommand saves one section of a user. Only the fields of Section are read.
 type PatchUserCommand struct {
-	TenantID     uuid.UUID
-	PartitionID  int64
-	ID           uuid.UUID
-	ActingUserID uuid.UUID
-	Section      UserSection
+	TenantID    uuid.UUID
+	PartitionID int64
+	ID          uuid.UUID
+	// Actor is who changes the user. It must belong to the tenant of the command, and it is who the "not your own account" rule is
+	// about.
+	Actor   AdminActor
+	Section UserSection
 
 	// Profile
 	Username  string
@@ -44,6 +46,7 @@ type PatchUserCommand struct {
 // CreateUserCommand adds a user from the admin console. Without a password the user is created but cannot sign in
 // until one is set.
 type CreateUserCommand struct {
+	Actor         AdminActor
 	TenantID      uuid.UUID
 	PartitionID   int64
 	Username      string
@@ -59,12 +62,21 @@ type DeleteUserCommand struct {
 	TenantID     uuid.UUID
 	PartitionID  int64
 	ID           uuid.UUID
-	ActingUserID uuid.UUID
+	Actor        AdminActor
 	Confirmation string
+}
+
+// UnlockUserCommand clears the lockout of a user.
+type UnlockUserCommand struct {
+	TenantID    uuid.UUID
+	PartitionID int64
+	ID          uuid.UUID
+	Actor       AdminActor
 }
 
 // UnlinkIdentityCommand removes one sign-in method from a user.
 type UnlinkIdentityCommand struct {
+	Actor              AdminActor
 	TenantID           uuid.UUID
 	PartitionID        int64
 	UserID             uuid.UUID
@@ -96,7 +108,7 @@ type AdminUserUseCase interface {
 	CreateUser(ctx context.Context, cmd CreateUserCommand) (*model.UserProfile, error)
 	PatchUser(ctx context.Context, cmd PatchUserCommand) error
 	// UnlockUser clears the failed-password counters and the temporary lockout of a user.
-	UnlockUser(ctx context.Context, tenantID uuid.UUID, partitionID int64, id uuid.UUID) error
+	UnlockUser(ctx context.Context, cmd UnlockUserCommand) error
 	UnlinkIdentity(ctx context.Context, cmd UnlinkIdentityCommand) error
 	DeleteUser(ctx context.Context, cmd DeleteUserCommand) error
 }

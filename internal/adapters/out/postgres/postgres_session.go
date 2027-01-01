@@ -447,6 +447,26 @@ func (s *PostgresStorage) RevokeProviderGrants(ctx context.Context, tenantID uui
 	})
 }
 
+// RevokeUserAccess ends the sessions, the refresh tokens and the unexchanged authorization codes of a user, in one transaction of
+// its own or the one it is called in.
+func (s *PostgresStorage) RevokeUserAccess(ctx context.Context, tenantID uuid.UUID, userProfileID uuid.UUID) error {
+	return s.joinTx(ctx, "revoke user access", func(q *sqlcdb.Queries) error {
+		if err := q.DeleteSSOSessionsByUser(ctx, sqlcdb.DeleteSSOSessionsByUserParams{
+			UserProfileID: toPGUUID(userProfileID), TenantUuid: toPGUUID(tenantID),
+		}); err != nil {
+			return fmt.Errorf("revoke user access: failed to end the sessions: %w", err)
+		}
+		subject := userProfileID.String()
+		if err := q.RevokeRefreshTokensOfSubject(ctx, sqlcdb.RevokeRefreshTokensOfSubjectParams{TenantUuid: toPGUUID(tenantID), Subject: subject}); err != nil {
+			return fmt.Errorf("revoke user access: failed to clear the refresh tokens: %w", err)
+		}
+		if err := q.RevokeAuthSessionsOfSubject(ctx, sqlcdb.RevokeAuthSessionsOfSubjectParams{TenantUuid: toPGUUID(tenantID), Subject: subject}); err != nil {
+			return fmt.Errorf("revoke user access: failed to clear the authorization codes: %w", err)
+		}
+		return nil
+	})
+}
+
 // PurgeTenantSessionsAndTokens performs a cascading atomic wipe of all active user tokens and sessions for a tenant.
 func (s *PostgresStorage) PurgeTenantSessionsAndTokens(ctx context.Context, tenantID uuid.UUID) error {
 	pgTenantID := toPGUUID(tenantID)

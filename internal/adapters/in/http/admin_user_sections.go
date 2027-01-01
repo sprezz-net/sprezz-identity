@@ -53,9 +53,7 @@ func (h *AdminUserHandler) saveSection(w http.ResponseWriter, r *http.Request) {
 
 	cmd := userPatchFromForm(r, section)
 	cmd.TenantID, cmd.PartitionID, cmd.ID = tenant.ID, partition, id
-	if session, ok := AdminSessionFromContext(r.Context()); ok {
-		cmd.ActingUserID = session.UserID
-	}
+	cmd.Actor, _ = adminActor(r) // a request without a verified administrator has no actor, and the use case refuses it
 	saveErr := h.adminUserUseCase.PatchUser(r.Context(), cmd)
 	h.renderUserSection(w, r, tenant, partition, id, section, saveErr)
 }

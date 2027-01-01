@@ -34,6 +34,8 @@ type tenantEvents struct {
 	stored    []port.AuditEvent
 	published []port.AuditEvent
 	storeErr  error
+	// revoked is the users whose access was ended (sessions, refresh tokens, codes), in order.
+	revoked []uuid.UUID
 }
 
 func (e *tenantEvents) Publish(_ context.Context, ev port.AuditEvent) error {

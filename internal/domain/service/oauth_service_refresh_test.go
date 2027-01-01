@@ -90,10 +90,35 @@ func newRefreshWorld(t *testing.T) *refreshWorld {
 	return &refreshWorld{t: t, svc: svc, storage: storage, clock: clock, tenant: &tenant, app: &app, profile: &profile, group: &group, partition: partition, userID: uuid.New()}
 }
 
+// ensureUser makes sure the user who signs in exists and may sign in, as every real sign-in has one: a refresh looks the user up.
+func (w *refreshWorld) ensureUser() {
+	w.t.Helper()
+	if _, err := w.storage.GetUserProfileByID(context.Background(), w.tenant.ID, w.partition.ID, w.userID); err != nil {
+		w.setUser(func(*model.UserProfile) {})
+	}
+}
+
+// setUser saves the user of the world, changed by the function: an account that is blocked or deactivated is made with it.
+func (w *refreshWorld) setUser(change func(*model.UserProfile)) {
+	w.t.Helper()
+	user := model.UserProfile{
+		ID: w.userID, TenantID: w.tenant.ID, PartitionID: w.partition.ID, PreferredUsername: "refresher", Email: "refresher@example.com",
+		LifecycleState: model.LifecycleActivated,
+	}
+	change(&user)
+	ctx := context.Background()
+	if _, err := w.storage.GetUserProfileByID(ctx, w.tenant.ID, w.partition.ID, w.userID); err == nil {
+		require.NoError(w.t, w.storage.UpdateUserProfile(ctx, w.tenant.ID, w.partition.ID, user))
+		return
+	}
+	require.NoError(w.t, w.storage.SaveUserProfile(ctx, w.tenant.ID, w.partition.ID, user))
+}
+
 // signIn stores the authorization code a sign-in leaves behind and trades it for tokens, as the token endpoint does.
 func (w *refreshWorld) signIn(scopes ...string) *model.TokenSetResponse {
 	w.t.Helper()
 	ctx := context.Background()
+	w.ensureUser()
 	code := uuid.NewString()
 	require.NoError(w.t, w.storage.SaveAuthSession(ctx, model.AuthorizationCodeSession{
 		Code: code, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: w.userID.String(),

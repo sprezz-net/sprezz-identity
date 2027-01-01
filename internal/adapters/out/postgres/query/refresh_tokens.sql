@@ -87,3 +87,9 @@ WHERE token_family_id = @token_family_id;
 -- name: PurgeRefreshTokensByTenant :exec
 DELETE FROM refresh_tokens
 WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid);
+
+-- name: RevokeRefreshTokensOfSubject :exec
+-- Deletes every refresh token of a user, whatever provider it came through, the whole family of each.
+DELETE FROM refresh_tokens
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = @tenant_uuid::uuid)
+  AND subject = @subject;

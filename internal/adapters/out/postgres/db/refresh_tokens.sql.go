@@ -137,6 +137,23 @@ func (q *Queries) RevokeRefreshTokensOfProvider(ctx context.Context, arg RevokeR
 	return err
 }
 
+const revokeRefreshTokensOfSubject = `-- name: RevokeRefreshTokensOfSubject :exec
+DELETE FROM refresh_tokens
+WHERE tenant_id = (SELECT id FROM tenants WHERE tenant_uuid = $1::uuid)
+  AND subject = $2
+`
+
+type RevokeRefreshTokensOfSubjectParams struct {
+	TenantUuid pgtype.UUID `json:"tenant_uuid"`
+	Subject    string      `json:"subject"`
+}
+
+// Deletes every refresh token of a user, whatever provider it came through, the whole family of each.
+func (q *Queries) RevokeRefreshTokensOfSubject(ctx context.Context, arg RevokeRefreshTokensOfSubjectParams) error {
+	_, err := q.db.Exec(ctx, revokeRefreshTokensOfSubject, arg.TenantUuid, arg.Subject)
+	return err
+}
+
 const saveRefreshToken = `-- name: SaveRefreshToken :exec
 WITH tenant AS (
     SELECT id
