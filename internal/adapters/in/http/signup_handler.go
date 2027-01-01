@@ -172,13 +172,15 @@ func (h *SignupHandler) HandleSignUpSubmit(w http.ResponseWriter, r *http.Reques
 
 	// Signing up signs in: the pending session of this flow is promoted, with a fresh secret.
 	created, err := h.ssoUseCase.PromoteSession(r.Context(), port.PromoteSessionCommand{
-		TenantID:           tenant.ID,
-		SessionID:          session.ID,
-		PartitionID:        session.PartitionID,
-		UserProfileID:      newProfile.ID,
-		IdentityProviderID: provider.ID,
-		RequestHost:        r.Host,
-		Method:             model.SignOnSignUp,
+		TenantID:            tenant.ID,
+		SessionID:           session.ID,
+		PartitionID:         session.PartitionID,
+		UserProfileID:       newProfile.ID,
+		IdentityProviderID:  provider.ID,
+		RequestHost:         r.Host,
+		Method:              model.SignOnSignUp,
+		ExternalSubject:     newProfile.ID.String(), // the identity CreateUserProfile made is keyed by the profile id
+		IdentityPartitionID: newProfile.PartitionID,
 	})
 	if err != nil {
 		slog.Error("Self-service registration: failed to promote the session", "error", err, "tenant_id", tenant.ID)

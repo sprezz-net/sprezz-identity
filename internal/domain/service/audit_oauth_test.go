@@ -46,7 +46,6 @@ func TestAudit_RightCredentialsAloneAreNotYetASignOnEvent(t *testing.T) {
 	f.storage.GetPasswordCredentialByProfileIDMock.Return(&model.PasswordCredential{UserProfileID: f.userID, Argon2Hash: "real-hash"}, nil)
 	f.crypto.CompareCredentialMock.Return(true, nil)
 	f.storage.GetUserProfileByIDMock.Return(&model.UserProfile{ID: f.userID, LifecycleState: model.LifecycleActivated}, nil)
-	f.storage.TrackUserLoginMock.Return(nil)
 
 	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
 

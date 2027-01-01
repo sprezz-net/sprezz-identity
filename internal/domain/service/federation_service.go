@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -398,15 +397,9 @@ func (s *FederationService) completeFederatedCallback(
 
 	trace.userID = targetUser.ID
 
-	// Delegate both first-time account stitching and all subsequent returning federated login
-	// tracker counters atomically down to our smart database port wrapper.
-	err = s.storage.TrackUserLogin(ctx, cmd.TenantID, handshake.PartitionID, targetUser.ID, idp.ID, subject, now)
-	if err != nil {
-		slog.Error("FederationService: failed to execute unified login metrics tracking", "err", err)
-		// We don't drop the active browser single-sign-on execution loop on a simple log query slip
-	}
-
-	// Verify profile account state transitions before authorizing entrance permissions
+	// Verify profile account state transitions before authorizing entrance permissions. Nothing is linked or counted
+	// before this: the identity is linked to the profile, and the login counted, when the session exists
+	// (SSOSessionService.PromoteSession), so an account that may not sign in is never linked to the provider's subject.
 	allowed, err := targetUser.IsLoginAllowed()
 	if !allowed {
 		return nil, err
@@ -451,5 +444,6 @@ func (s *FederationService) completeFederatedCallback(
 		ReachedIAL:           assurance.IAL,
 		FlowSessionID:        handshake.SessionID,
 		IdentityProviderID:   idp.ID,
+		ExternalSubject:      subject,
 	}, nil
 }

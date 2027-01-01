@@ -87,7 +87,7 @@ func newSignupFixture(t *testing.T) *signupFixture {
 		if f.register != nil {
 			f.register(cmd)
 		}
-		return &model.UserProfile{ID: f.userID}, nil
+		return &model.UserProfile{ID: f.userID, PartitionID: 5}, nil
 	})
 	f.serve = func(req *http.Request) *httptest.ResponseRecorder {
 		req.Host = "test.com"
@@ -184,6 +184,8 @@ func TestSignUpSubmit_TheBrowserThatStartedTheSignInRegistersAndIsSignedIn(t *te
 	assert.Equal(t, f.userID, f.promoted.UserProfileID)
 	assert.Equal(t, int64(5), f.promoted.PartitionID)
 	assert.Equal(t, model.SignOnSignUp, f.promoted.Method, "the sign-in says how the user proved who they are")
+	assert.Equal(t, f.userID.String(), f.promoted.ExternalSubject, "the identity made at sign-up is keyed by the profile id")
+	assert.Equal(t, int64(5), f.promoted.IdentityPartitionID)
 	assert.NotEmpty(t, rec.Header().Get(model.HeaderHxRedirect))
 	var cookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {

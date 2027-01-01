@@ -219,12 +219,14 @@ func (h *LoginHandler) HandleLoginSubmit(w http.ResponseWriter, r *http.Request)
 	// 2. Signing in promotes the pending session: same session ID, a fresh secret and the full lifetime. The cookie
 	// the sign-in ran under stops working at this moment.
 	created, err := h.ssoUseCase.PromoteSession(r.Context(), port.PromoteSessionCommand{
-		TenantID:           tenantUUID,
-		SessionID:          session.ID,
-		PartitionID:        session.PartitionID,
-		UserProfileID:      loginResp.UserProfileID,
-		IdentityProviderID: providerID,
-		RequestHost:        r.Host,
+		TenantID:            tenantUUID,
+		SessionID:           session.ID,
+		PartitionID:         session.PartitionID,
+		UserProfileID:       loginResp.UserProfileID,
+		IdentityProviderID:  providerID,
+		RequestHost:         r.Host,
+		ExternalSubject:     loginResp.ExternalSubject,
+		IdentityPartitionID: loginResp.PartitionID,
 	})
 	if err != nil {
 		slog.Error("Local login: failed to promote the session", "error", err, "tenant_id", tenantUUID)

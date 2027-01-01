@@ -238,7 +238,6 @@ func TestAudit_AnAccountThatMayNotSignInIsNamedAndHasTheReasonOfTheAccount(t *te
 			profile := tt.profile
 			profile.ID = w.userID
 			w.storage.GetUserProfileByIDMock.Return(&profile, nil)
-			w.storage.TrackUserLoginMock.Return(nil)
 
 			require.Error(t, w.callback())
 
@@ -259,7 +258,6 @@ func TestAudit_AFailedFederatedSignInHoldsNothingThatTheProviderOrTheBrowserSent
 	w.claims(map[string]any{"sub": "upstream-subject-1", "email": upstreamSecretEmail, "email_verified": true})
 	w.storage.GetUserIdentityByProviderAndExternalIDMock.Return(&model.UserIdentity{UserProfileID: w.userID}, nil)
 	w.storage.GetUserProfileByIDMock.Return(&model.UserProfile{ID: w.userID, Blocked: true}, nil)
-	w.storage.TrackUserLoginMock.Return(nil)
 
 	require.Error(t, w.callback())
 
@@ -293,7 +291,6 @@ func TestAudit_AFederatedCallbackThatSucceedsPublishesNothingItself(t *testing.T
 	w.claims(map[string]any{"sub": "s", "email": upstreamSecretEmail, "email_verified": true})
 	w.storage.GetUserIdentityByProviderAndExternalIDMock.Return(&model.UserIdentity{UserProfileID: w.userID}, nil)
 	w.storage.GetUserProfileByIDMock.Return(&model.UserProfile{ID: w.userID, LifecycleState: model.LifecycleActivated}, nil)
-	w.storage.TrackUserLoginMock.Return(nil)
 	w.storage.SaveFederatedSessionMock.Return(nil)
 
 	require.NoError(t, w.callback())

@@ -167,20 +167,6 @@ func TestFederationService_ExecuteFederatedCallback_JITProvisioning(t *testing.T
 		return nil
 	})
 
-	// 9. Mock TrackUserLogin
-	storage.TrackUserLoginMock.Set(func(ctx context.Context, tenantID uuid.UUID, partitionID int64, profileID uuid.UUID, providerID uuid.UUID, externalSub string, loginTime time.Time) error {
-		if tenantID != tenantUUID {
-			t.Errorf("expected TrackUserLogin tenantID '%s', got '%s'", tenantUUID, tenantID)
-		}
-		if partitionID != 2 {
-			t.Errorf("expected TrackUserLogin partitionID '2', got '%d'", partitionID)
-		}
-		if externalSub != "upstream-sub-123" {
-			t.Errorf("expected TrackUserLogin external identity subject 'upstream-sub-123', got '%s'", externalSub)
-		}
-		return nil
-	})
-
 	// 10. Mock SaveFederatedSession
 	storage.SaveFederatedSessionMock.Set(func(ctx context.Context, session model.FederatedSession) error {
 		return nil

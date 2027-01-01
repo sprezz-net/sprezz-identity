@@ -50,9 +50,13 @@ type Storage interface {
 	UpsertUserIdentity(ctx context.Context, tenantID uuid.UUID, partitionID int64, identity model.UserIdentity) error
 	UpdatePasswordLockoutState(ctx context.Context, tenantID uuid.UUID, partitionID int64, userProfileID uuid.UUID, providerID uuid.UUID, failedCount int, lastAttempt *time.Time, blockedUntil *time.Time) error
 	ResetPasswordCounters(ctx context.Context, tenantID uuid.UUID, partitionID int64, userProfileID uuid.UUID, providerID uuid.UUID) error
-	// TrackUserLogin records a successful authentication event atomically.
-	// If the identity link doesn't exist (First-Time Coupling), it provisions it with a count of 1.
-	// If it does exist (Subsequent Logins), it increments the count (Count++) and updates the timestamp.
+	// TrackUserLogin records a successful sign-in atomically, and links the identity to the profile when it is not linked yet.
+	// If the link doesn't exist (first-time coupling), it creates it with a count of 1.
+	// If it does exist (subsequent logins), it increments the count (Count++) and updates the timestamp.
+	//
+	// Linking is a trust decision, so it is made only for a sign-in that has happened: the domain calls it when the session
+	// exists (SSOSessionService.PromoteSession), after the account gate, and for a token exchange that has no browser session
+	// after the same gate. It must not be called for a sign-in that was refused.
 	TrackUserLogin(ctx context.Context, tenantID uuid.UUID, partitionID int64, profileID uuid.UUID, providerID uuid.UUID, externalSub string, loginTime time.Time) error
 
 	// Password Credential Verification Gating Methods

@@ -163,21 +163,18 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 		_ = s.storage.ResetPasswordCounters(ctx, cmd.TenantID, cmd.PartitionID, identity.UserProfileID, cmd.ProviderID)
 	}
 
-	// Increment overall usage parameters
-	err = s.storage.TrackUserLogin(ctx, cmd.TenantID, cmd.PartitionID, identity.UserProfileID, cmd.ProviderID, cmd.Identifier, s.clock.Now())
-	if err != nil {
-		slog.Error("LocalAuthService: failed to execute unified login metrics tracking", "err", err)
-	}
-
-	// The SignOnEvent is not published here: it is published when the session exists (SSOSessionService.PromoteSession).
+	// Neither the SignOnEvent nor the count of the login is written here: the credentials being right is not yet a sign-in.
+	// Both happen when the session exists (SSOSessionService.PromoteSession), so a sign-in that produces no session is neither
+	// published nor counted.
 
 	sessionID := uuid.New().String()
 
 	return &port.LocalLoginResponse{
-		UserProfileID: profile.ID,
-		PartitionID:   profile.PartitionID,
-		SessionID:     sessionID,
-		Subject:       profile.ID.String(),
+		UserProfileID:   profile.ID,
+		PartitionID:     profile.PartitionID,
+		SessionID:       sessionID,
+		Subject:         profile.ID.String(),
+		ExternalSubject: cmd.Identifier,
 	}, nil
 }
 

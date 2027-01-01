@@ -71,13 +71,15 @@ func (h *CallbackHandler) HandleFederationCallback(w http.ResponseWriter, r *htt
 
 	// Signing in promotes the pending session: same session ID, a fresh secret, and the full lifetime.
 	created, err := h.ssoUseCase.PromoteSession(r.Context(), port.PromoteSessionCommand{
-		TenantID:           tenantUUID,
-		SessionID:          response.FlowSessionID,
-		PartitionID:        response.PartitionID,
-		UserProfileID:      response.UserProfileID,
-		IdentityProviderID: response.IdentityProviderID,
-		RequestHost:        r.Host,
-		Method:             model.SignOnFederated,
+		TenantID:            tenantUUID,
+		SessionID:           response.FlowSessionID,
+		PartitionID:         response.PartitionID,
+		UserProfileID:       response.UserProfileID,
+		IdentityProviderID:  response.IdentityProviderID,
+		RequestHost:         r.Host,
+		Method:              model.SignOnFederated,
+		ExternalSubject:     response.ExternalSubject,
+		IdentityPartitionID: response.PartitionID,
 	})
 	if err != nil {
 		slog.Error("HandleFederationCallback: PromoteSession failed", "err", err)

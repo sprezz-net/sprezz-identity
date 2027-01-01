@@ -54,7 +54,7 @@ func newCallbackFixture(t *testing.T) *callbackFixture {
 			if id == f.flowID {
 				return &port.FederatedCallbackResponse{
 					UserProfileID: f.userID, PartitionID: 123, TargetLandingURI: "https://test.com/dashboard",
-					FlowSessionID: f.flowID, IdentityProviderID: uuid.New(),
+					FlowSessionID: f.flowID, IdentityProviderID: uuid.New(), ExternalSubject: "upstream-subject-1",
 				}, nil
 			}
 		}
@@ -98,6 +98,8 @@ func TestFederationCallback_TheBrowserThatStartedTheSignInCompletesIt(t *testing
 	assert.Equal(t, f.userID, f.promoted.UserProfileID)
 	assert.Equal(t, int64(123), f.promoted.PartitionID)
 	assert.Equal(t, model.SignOnFederated, f.promoted.Method, "the sign-in says how the user proved who they are")
+	assert.Equal(t, "upstream-subject-1", f.promoted.ExternalSubject, "the login is counted under the subject of the provider")
+	assert.Equal(t, int64(123), f.promoted.IdentityPartitionID, "in the partition the domain named")
 
 	var session *http.Cookie
 	for _, c := range rec.Result().Cookies() {

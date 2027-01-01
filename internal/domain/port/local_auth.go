@@ -30,6 +30,8 @@ type LocalLoginResponse struct {
 	PartitionID   int64
 	SessionID     string
 	Subject       string
+	// ExternalSubject is the identifier the user signed in with. The login is counted under it when the session exists.
+	ExternalSubject string
 }
 
 type GetLoginContextCommand struct {

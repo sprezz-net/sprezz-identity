@@ -475,7 +475,8 @@ func fallbackNonPasswordProvider(providers []model.IdentityProvider) *model.Iden
 // findUserProfile resolves the local user of a federated sign-in, in the order section 5.7 gives: the identity the provider
 // subject is already linked to; a user of the partition with the same verified email; and, when the provider allows it, a user
 // that is created for the occasion. It links nothing: the link is made when the login is counted (TrackUserLogin), which
-// happens after the user has passed the sign-in gate, so a user who may not sign in is never linked.
+// happens after the user has passed the sign-in gate (for a browser sign-in, when its session exists), so a user who may not
+// sign in is never linked.
 func (s *OAuthService) findUserProfile(ctx context.Context, tenantID uuid.UUID, provider *model.IdentityProvider, externalSub, email string, emailVerified bool) (*model.UserProfile, error) {
 	if profile := s.linkedProfile(ctx, tenantID, provider, externalSub); profile != nil {
 		return profile, nil

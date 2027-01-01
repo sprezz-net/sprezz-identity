@@ -73,6 +73,13 @@ type PromoteSessionCommand struct {
 	// Method is how the user proved who they are. It decides the audit event of the sign-in: the session is the moment a
 	// sign-in has happened, so the event is published with it. An empty Method is a password sign-in.
 	Method model.SignOnMethod
+	// ExternalSubject and IdentityPartitionID say which identity of the user signed in: the identifier the provider knows the
+	// user by (the typed name for a password sign-in) and the partition the user lives in, which is not always the partition of
+	// the cookie. The login is counted, and the identity linked to the profile, when the session exists and not before, so a
+	// sign-in that is refused or that produces no session counts nothing and links nothing. Without an ExternalSubject nothing
+	// is recorded.
+	ExternalSubject     string
+	IdentityPartitionID int64
 }
 
 // SSOSessionUseCase owns the browser single-sign-on session: the cookie that carries it and the server-side record

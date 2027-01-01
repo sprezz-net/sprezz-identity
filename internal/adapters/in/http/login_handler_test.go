@@ -135,7 +135,7 @@ func (f *loginFixture) credentials() url.Values {
 // stubSignIn makes the credentials valid and records the promotion.
 func (f *loginFixture) stubSignIn(created *port.CreatedSession) {
 	f.lauc.AuthenticateLocalCredentialsMock.Set(func(ctx context.Context, cmd port.LocalLoginCommand) (*port.LocalLoginResponse, error) {
-		return &port.LocalLoginResponse{UserProfileID: f.userID, PartitionID: cmd.PartitionID, Subject: f.userID.String()}, nil
+		return &port.LocalLoginResponse{UserProfileID: f.userID, PartitionID: cmd.PartitionID, Subject: f.userID.String(), ExternalSubject: "typed-name"}, nil
 	})
 	f.sso.PromoteSessionMock.Set(func(ctx context.Context, cmd port.PromoteSessionCommand) (*port.CreatedSession, error) {
 		f.promoted = &cmd
@@ -165,6 +165,8 @@ func TestLoginSubmit_TheBrowserThatStartedTheSignInCompletesIt(t *testing.T) {
 	assert.Equal(t, f.userID, f.promoted.UserProfileID)
 	assert.Equal(t, f.provider.ID, f.promoted.IdentityProviderID)
 	assert.Empty(t, f.promoted.Method, "a password sign-in leaves the method empty, which means password")
+	assert.Equal(t, "typed-name", f.promoted.ExternalSubject, "the login is counted under what the domain said")
+	assert.Equal(t, f.promoted.PartitionID, f.promoted.IdentityPartitionID, "in the partition the domain said")
 
 	var session *http.Cookie
 	for _, c := range rec.Result().Cookies() {

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -310,8 +311,27 @@ func (s *SSOSessionService) PromoteSession(ctx context.Context, cmd port.Promote
 		s.auditSignOnNotCompleted(ctx, cmd)
 		return nil, err
 	}
+	s.recordLogin(ctx, cmd, created.Session.AuthTime)
 	s.auditSignedOn(ctx, cmd, created.Session)
 	return created, nil
+}
+
+// recordLogin counts the login and links the identity to the profile, once the session exists. It is the only place a browser
+// sign-in is counted, so what is counted is what was published: a sign-in that is refused (the account gate comes first) or that
+// produces no session never reaches it, and never links the provider's subject to an account.
+//
+// A failure here is logged and does not fail the sign-in: the person is signed in, and the counter is not worth locking them out for.
+func (s *SSOSessionService) recordLogin(ctx context.Context, cmd port.PromoteSessionCommand, at time.Time) {
+	if cmd.ExternalSubject == "" || cmd.IdentityProviderID == uuid.Nil {
+		return
+	}
+	partitionID := cmd.IdentityPartitionID
+	if partitionID == 0 {
+		partitionID = cmd.PartitionID
+	}
+	if err := s.storage.TrackUserLogin(ctx, cmd.TenantID, partitionID, cmd.UserProfileID, cmd.IdentityProviderID, cmd.ExternalSubject, at); err != nil {
+		slog.Error("SSOSessionService: failed to record the login", "tenant_id", cmd.TenantID, "session_id", cmd.SessionID, "err", err)
+	}
 }
 
 func (s *SSOSessionService) promoteSession(ctx context.Context, cmd port.PromoteSessionCommand) (*port.CreatedSession, error) {

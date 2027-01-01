@@ -51,6 +51,7 @@ type FederatedCallbackResponse struct {
 	ReachedIAL           int       // Trust metric passed cleanly up to the delivery shell
 	FlowSessionID        uuid.UUID // The pending SSO session to promote into the signed-in session
 	IdentityProviderID   uuid.UUID // The provider the user signed in with
+	ExternalSubject      string    // The subject the provider knows the user by; the login is counted under it when the session exists
 }
 
 // FederatedCallbackUseCase handles the entire inbound external provider callback journey
