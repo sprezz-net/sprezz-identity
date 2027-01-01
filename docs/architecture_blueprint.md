@@ -1409,6 +1409,27 @@ time**, published as a count and not one by one (see below). The revocation of e
 session of a user comes with the administration events, because it is done by an administrator and belongs in the same
 transaction as the change that causes it.
 
+**Administration events come from the use case, with an actor.** The use cases of the administration are the contract of the
+console and of any other adapter that will manage a tenant (a scripted API for the administrators of a tenant is planned), so
+the event of a change is published **by the use case**, once, whatever adapter asked. Every command that changes something
+carries a `port.AdminActor` (`Kind` user or client, `ID`, the `TenantID` it belongs to and, for a person, `Via`, the alias of
+the provider the session was made through). The adapter fills it in from what it verified: the console from its session
+(`AdminSession.Actor`), an API from its token. The domain never makes one, and **a use case refuses an actor that does not say
+who acts** (`ErrActorRequired`), so that a new adapter or a script that forgets it fails and is not recorded as anonymous.
+
+A platform operator is not a foreign actor in the console of a tenant: they sign in on the domain of the tenant through
+`admin-sso` and are provisioned there as a profile of the tenant's `sprezz_admin` partition (3.2.3). So the event is in the
+trail of the tenant whose console it is, the actor is that profile, and `details.via` is `admin-sso` for an operator and the
+alias of a local provider for an administrator of the tenant, which tells a tenant its own administrators from the platform. Only
+the management of tenants from the console of the system tenant acts on a tenant other than its own; that event carries
+`details.actor_tenant`.
+
+The event is published after the change and a failure to keep it is counted and reported, except for the changes that an attacker
+with access would want to make without a record, which are published **in the transaction of the change** so that a change whose
+event could not be kept is undone (the audit table is then a dependency of that action, on purpose). The events carry the
+attributes that changed with their old and new values, and never a secret: the values of a sensitive attribute are redacted when
+the event is sanitized.
+
 **Sessions that ended by time.** Nobody ends such a session, so there is no actor and no single moment: the event is a count.
 `service.SessionJanitor` runs on the tick of the pruning worker. It asks the storage to remove the sessions past their
 absolute or idle deadline (`SweepExpiredSSOSessions`, one `DELETE ... RETURNING` grouped by tenant and kind) and publishes one
