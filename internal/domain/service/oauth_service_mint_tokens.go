@@ -44,20 +44,13 @@ func (s *OAuthService) signAccessToken(ctx context.Context, tenant *model.Tenant
 	return signed, claims.TokenID, nil
 }
 
-// signIDToken makes the OIDC ID token (OIDCTokenClaims) [5.7]. It is empty when the scopes do not hold openid, or when the
-// subject is not a user.
+// signIDToken makes the OIDC ID token (OIDCTokenClaims) [5.7]. It is empty when the scopes do not hold openid. The claims of the
+// person come from the user that the grant read and gated (cmd.User): the token is never made from a user that could not be read
+// or that may not sign in, and a fault of the storage is not a token without a name and an address.
 func (s *OAuthService) signIDToken(ctx context.Context, tenant *model.Tenant, cmd mintTokensCommand, profile *model.ApplicationProfile, now time.Time) (string, error) {
 	if !slices.Contains(cmd.Scopes, "openid") {
 		return "", nil
 	}
-	parsedSubUUID, err := uuid.Parse(cmd.Subject)
-	if err != nil {
-		return "", nil
-	}
-
-	// Pull user details securely scoping via the stateless alias partition filter
-	userProfile, _ := s.storage.GetUserProfileByIDAndPartitionAlias(ctx, tenant.ID, cmd.PartitionAlias, parsedSubUUID)
-
 	idTokenClaims := model.OIDCTokenClaims{
 		BaseTokenClaims: model.BaseTokenClaims{
 			Issuer:                tenant.GetBaseURI(),
@@ -78,14 +71,12 @@ func (s *OAuthService) signIDToken(ctx context.Context, tenant *model.Tenant, cm
 		AuthTime: now.Unix(),   // Binds local baseline token completion anchor
 	}
 
-	if userProfile != nil {
-		idTokenClaims.Name = userProfile.Name
-		idTokenClaims.GivenName = userProfile.FirstName
-		idTokenClaims.FamilyName = userProfile.LastName
-		idTokenClaims.PreferredUsername = userProfile.PreferredUsername
-		idTokenClaims.Email = userProfile.Email
-		idTokenClaims.EmailVerified = userProfile.EmailVerified
-	}
+	idTokenClaims.Name = cmd.User.Name
+	idTokenClaims.GivenName = cmd.User.FirstName
+	idTokenClaims.FamilyName = cmd.User.LastName
+	idTokenClaims.PreferredUsername = cmd.User.PreferredUsername
+	idTokenClaims.Email = cmd.User.Email
+	idTokenClaims.EmailVerified = cmd.User.EmailVerified
 
 	signed, err := s.crypto.SignIDToken(ctx, idTokenClaims, cmd.Scopes, profile.SigningAlgorithm)
 	if err != nil {

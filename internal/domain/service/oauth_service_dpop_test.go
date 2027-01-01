@@ -94,6 +94,7 @@ func TestDPoP_ABadProofIsRefused(t *testing.T) {
 func TestDPoP_ABadProofDoesNotSpendTheCode(t *testing.T) {
 	w := newRefreshWorld(t)
 	key := newClientKey(t, "ES256")
+	w.ensureUser()
 	code := "code-kept"
 	require.NoError(t, w.storage.SaveAuthSession(context.Background(), model.AuthorizationCodeSession{
 		Code: code, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: w.userID.String(),

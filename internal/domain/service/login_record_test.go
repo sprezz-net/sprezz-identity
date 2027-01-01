@@ -233,6 +233,7 @@ func TestLoginRecord_ASuccessfulPasswordSignInHandsTheTypedIdentifierToTheSessio
 // and a session with several clients has several exchanges: none of them counts, and none of them links.
 func TestLoginRecord_ExchangingAnAuthorizationCodeCountsNothing(t *testing.T) {
 	w := newRefreshWorld(t)
+	w.ensureUser()
 	user := model.UserProfile{ID: w.userID}
 	upstream := uuid.New()
 	code := func() string {

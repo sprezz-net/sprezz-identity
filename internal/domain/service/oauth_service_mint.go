@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -18,6 +19,12 @@ type mintTarget struct {
 
 // mintTokensFromSession converts an authorized authentication context into a signed stateless JWT pair [5.7].
 func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.Tenant, cmd mintTokensCommand) (*model.TokenSetResponse, error) {
+	// A grant for a person reads and gates the user before it gets here. One that did not is a mistake of the code, and it is
+	// refused, because the alternative is a token for somebody who was never looked at.
+	if !cmd.IsMachineToMachine && cmd.User == nil {
+		return nil, errors.New("oauth_service: tokens for a person were asked for without the person")
+	}
+
 	target, err := s.resolveMintTarget(ctx, tenant, cmd)
 	if err != nil {
 		return nil, err

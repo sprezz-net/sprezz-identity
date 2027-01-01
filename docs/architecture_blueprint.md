@@ -1482,9 +1482,17 @@ browser session, every refresh token (the whole family of each) and every author
 provider they came through. It is called in the transaction of the change when a user is **blocked, deactivated or made unable to
 sign in, deleted, or has a password reset**. Access tokens that were already issued are not stored and are not revoked, but introspection and userinfo look at the
 user too (see 6.2), so for a resource server that introspects they stop at once; one that validates the JWT itself honours them until
-they expire. The refresh grant also looks at the user (`gatedUser`, one rule for the three): a blocked, deactivated, not yet activated or deleted
-user gets no new tokens with a refresh token that is still there, and the refused request does not use the token, so it works again
-when the account is given back. A failure to read the user is a failure of the server and is not taken for a refusal.
+they expire. **Every grant that issues tokens to a person reads and gates the user once, when it issues them** (`userOfGrant`, on top of
+`gatedUser`, the rule that introspection and userinfo use as well): the authorization code (whether or not `openid` was asked for, because
+the code is redeemed after the sign-in and the user can be blocked or deleted in between), the refresh token and the token exchange. A
+blocked, deactivated, not yet activated or deleted user gets `invalid_grant` and nothing is signed or stored. The user that was read is
+handed to the minting (`mintTokensCommand.User`), which does not read it again and makes the claims of the ID token from it; a command for a
+person without one is refused, so a new grant cannot skip the gate. A refused refresh does not use the token, so it works again when the
+account is given back. A refused or failed code redemption uses up the code, as any failed redemption does (an authorization code is
+single use), and the client starts the flow again; keeping the code for a retry after a fault of the storage would need the consumption
+and the check in one transaction that commits on a refusal and rolls back on a fault, which was left out. A failure to read the user is a
+failure of the server (a 500 `server_error` at the token endpoint) and is never taken for a refusal. An ID token is never made without
+the name and the address of a user that could not be read.
 
 **User events.** `AdminUserCreatedEvent`, `AdminUserUpdatedEvent`, `AdminUserBlockedEvent`, `AdminUserUnblockedEvent` (a user who
 could not sign in and now can: unblocked, approved or activated), `AdminUserDeletedEvent`, `AdminPasswordResetEvent`,

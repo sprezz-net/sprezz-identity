@@ -42,6 +42,25 @@ func (s *OAuthService) gatedUser(ctx context.Context, tenantID uuid.UUID, partit
 	return user, nil
 }
 
+// userOfGrant loads and gates the person that a grant issues tokens to, once, before anything is stored or signed: the same gate as
+// every other way in (IsLoginAllowed), applied at the moment of issuing and not only when the sign-in happened, because a user can
+// be blocked or deleted after. what names the grant's credential for the message ("refresh token"). A refusal is an invalid_grant.
+// A failure to read the user is returned as it is and is no refusal, so a fault of the storage does not look like a blocked account.
+func (s *OAuthService) userOfGrant(ctx context.Context, tenantID uuid.UUID, partitionAlias, subject, what string) (*model.UserProfile, error) {
+	id, err := uuid.Parse(subject)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the subject of this %s is not a user", port.ErrInvalidGrant, what)
+	}
+	user, err := s.gatedUser(ctx, tenantID, partitionAlias, id)
+	switch {
+	case errors.Is(err, errUserGone):
+		return nil, fmt.Errorf("%w: the user of this %s no longer exists", port.ErrInvalidGrant, what)
+	case errors.Is(err, errUserNotAllowed):
+		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
+	}
+	return user, err
+}
+
 // gateTokenUser applies the gate to the user of an access token that is otherwise good. A token that is not a user's (a client
 // credentials token has the client as subject, and no partition) has no account to gate. The cause is empty when the token may go on.
 func (s *OAuthService) gateTokenUser(ctx context.Context, tenantID uuid.UUID, token *model.IntrospectionResponse) (inactiveCause, error) {

@@ -89,9 +89,13 @@ func TestMintTokens_WhatEachKindOfSubjectGets(t *testing.T) {
 	w := newRefreshWorld(t)
 	w.ensureUser()
 	mint := func(machine bool, subject string, scopes ...string) *model.TokenSetResponse {
+		var user *model.UserProfile
+		if !machine && subject == w.userID.String() {
+			user, _ = w.storage.GetUserProfileByID(context.Background(), w.tenant.ID, w.partition.ID, w.userID)
+		}
 		tokens, err := w.svc.mintTokensFromSession(context.Background(), w.tenant, mintTokensCommand{
 			ClientID: refreshTestClient, Subject: subject, Scopes: scopes, PartitionAlias: w.partition.AliasName,
-			IsMachineToMachine: machine, Grant: model.GrantTypeAuthorizationCode,
+			IsMachineToMachine: machine, Grant: model.GrantTypeAuthorizationCode, User: user,
 		})
 		require.NoError(t, err)
 		return tokens
@@ -110,6 +114,20 @@ func TestMintTokens_WhatEachKindOfSubjectGets(t *testing.T) {
 	assert.Empty(t, noOpenID.IDToken, "no openid, no ID token")
 	assert.NotEmpty(t, noOpenID.RefreshToken)
 
-	notAUser := mint(false, "not-a-uuid", "openid")
-	assert.Empty(t, notAUser.IDToken, "a subject that is not a user has no ID token")
+}
+
+// Tokens for a person are never minted for somebody who was not looked at: a command for a person without the user is a mistake of
+// the grant, and it is refused before anything is signed or stored.
+func TestMintTokens_ACommandForAPersonWithoutThePersonIsRefusedAndStoresNothing(t *testing.T) {
+	w := newRefreshWorld(t)
+	w.ensureUser()
+
+	tokens, err := w.svc.mintTokensFromSession(context.Background(), w.tenant, mintTokensCommand{
+		ClientID: refreshTestClient, Subject: w.userID.String(), Scopes: []string{"openid", "offline_access"},
+		PartitionAlias: w.partition.AliasName, Grant: model.GrantTypeAuthorizationCode,
+	})
+
+	assert.Nil(t, tokens)
+	require.ErrorContains(t, err, "without the person")
+	assert.NotErrorIs(t, err, port.ErrInvalidGrant, "it is a fault of the code and not a refusal of the client")
 }

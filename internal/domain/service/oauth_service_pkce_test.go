@@ -61,6 +61,7 @@ func (w *refreshWorld) issuedCode(t *testing.T, redirect string) *model.Authoriz
 // tradeCode stores the authorization code a sign-in leaves behind, bound to challenge (none when empty), and trades it
 // with verifier.
 func (w *refreshWorld) tradeCode(challenge, verifier string) (*model.TokenSetResponse, error) {
+	w.ensureUser()
 	code := uuid.NewString()
 	require.NoError(w.t, w.storage.SaveAuthSession(context.Background(), model.AuthorizationCodeSession{
 		Code: code, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: w.userID.String(),
@@ -216,6 +217,7 @@ func TestPKCE_AChallengeThatWasSentIsEnforcedEvenWhereNotRequired(t *testing.T) 
 func TestPKCE_ARefusedVerifierSpendsTheCode(t *testing.T) {
 	w := newRefreshWorld(t)
 	w.pkceProfile(t, true, true)
+	w.ensureUser()
 	code := uuid.NewString()
 	require.NoError(t, w.storage.SaveAuthSession(context.Background(), model.AuthorizationCodeSession{
 		Code: code, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: w.userID.String(),

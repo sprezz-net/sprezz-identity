@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -85,11 +84,19 @@ func (s *OAuthService) exchangeCodeForTokens(
 		}
 	}
 
-	// 7. The login is not counted here. A sign-in is counted once, when its session exists (SSOSessionService.PromoteSession); a
+	// 7. The person the code was issued to may have been blocked or deleted since: a code is redeemed after the sign-in, and the
+	// gate of every other way in is applied now, whether or not openid was asked for. The code is used up by a refusal or a fault, as
+	// by any failed redemption, and the client starts the flow again.
+	user, err := s.userOfGrant(ctx, cmd.TenantID, partition.AliasName, authSession.Subject, "authorization code")
+	if err != nil {
+		return nil, err
+	}
+
+	// 8. The login is not counted here. A sign-in is counted once, when its session exists (SSOSessionService.PromoteSession); a
 	// code exchange is a client redeeming what that sign-in produced, and a session with several clients has several exchanges.
 	// Counting them made the login count of a user a number of token exchanges.
 
-	// 8. Invoke our consolidated token emission routine using the type-safe command structure [1.14]
+	// 9. Invoke our consolidated token emission routine using the type-safe command structure [1.14]
 	// Sourced flatly out of your temporary database storage row object, carrying forward both ACR and AMR footprints.
 	return s.mintTokensFromSession(ctx, tenant, mintTokensCommand{
 		PartitionAlias:        partition.AliasName,
@@ -108,6 +115,7 @@ func (s *OAuthService) exchangeCodeForTokens(
 		ApplicationProfile:    cmd.ApplicationProfile,
 		ApplicationGroup:      cmd.ApplicationGroup,
 		Grant:                 model.GrantTypeAuthorizationCode,
+		User:                  user,
 	})
 }
 
@@ -145,7 +153,8 @@ func (s *OAuthService) rotateRefreshToken(
 
 	// A user that may not sign in may not refresh either: a blocked, deactivated or deleted account gets no new tokens, whatever
 	// its refresh token still says. The check precedes the use of the token, so a refused request leaves the token as it was.
-	if err := s.refuseUnusableUser(ctx, tenant, tokenRecord); err != nil {
+	user, err := s.userOfGrant(ctx, tenant.ID, tokenRecord.PartitionAlias, tokenRecord.Subject, "refresh token")
+	if err != nil {
 		return nil, err
 	}
 
@@ -184,6 +193,7 @@ func (s *OAuthService) rotateRefreshToken(
 		ApplicationProfile:    cmd.ApplicationProfile,
 		ApplicationGroup:      cmd.ApplicationGroup,
 		Grant:                 model.GrantTypeRefreshToken,
+		User:                  user,
 	})
 }
 
@@ -213,24 +223,6 @@ func (s *OAuthService) refuseUnusableClient(cmd port.RotateRefreshTokenCommand) 
 		return fmt.Errorf("%w: the client may not use the refresh token grant", port.ErrInvalidGrant)
 	}
 	return nil
-}
-
-// refuseUnusableUser refuses the refresh grant for a user who may not sign in (the gate of every other way in) or who is gone. A
-// failure to read the user is a failure of the server and is not taken for a refusal, so a fault of the storage does not look
-// like a blocked account.
-func (s *OAuthService) refuseUnusableUser(ctx context.Context, tenant *model.Tenant, token *model.RefreshToken) error {
-	subject, err := uuid.Parse(token.Subject)
-	if err != nil {
-		return nil // a subject that is not a user profile (a client) has no account to gate
-	}
-	_, err = s.gatedUser(ctx, tenant.ID, token.PartitionAlias, subject)
-	switch {
-	case errors.Is(err, errUserGone):
-		return fmt.Errorf("%w: the user of this refresh token no longer exists", port.ErrInvalidGrant)
-	case errors.Is(err, errUserNotAllowed):
-		return fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
-	}
-	return err
 }
 
 // revokeCompromisedFamily ends what a replayed refresh token belonged to: every token of its family, and the browser

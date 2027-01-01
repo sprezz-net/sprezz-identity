@@ -36,6 +36,9 @@ type mintTokensCommand struct {
 	ExistingTokenFamilyID string
 	OverrideAudiences     []string
 	IsMachineToMachine    bool
+	// User is the person the tokens are for, read and gated by the grant (userOfGrant) before anything is minted: minting does not read
+	// the user again, and it refuses a command for a person that does not bring one. It is nil for a machine.
+	User *model.UserProfile
 	// Grant is the grant that asks for the tokens, for the event of their issuance.
 	Grant model.GrantType
 	// AuditExtra is what the event of a grant adds to what every grant says (the issuer of an exchanged token, say).

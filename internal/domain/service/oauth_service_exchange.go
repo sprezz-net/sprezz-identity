@@ -70,6 +70,7 @@ func (s *OAuthService) exchangeExternalToken(
 		ApplicationProfile:    client.profile,
 		ApplicationGroup:      client.group,
 		Grant:                 model.GrantTypeTokenExchange,
+		User:                  user,
 		AuditExtra:            map[string]string{"subject_token_type": string(subjectTokenType), "external_issuer": subject.rawIssuer},
 	})
 }
