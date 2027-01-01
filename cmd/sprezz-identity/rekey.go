@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -13,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	auditpublisher "sprezz-identity/internal/adapters/out/audit"
 	"sprezz-identity/internal/adapters/out/clock"
 	"sprezz-identity/internal/adapters/out/crypto"
 	"sprezz-identity/internal/adapters/out/postgres"
@@ -104,7 +106,14 @@ func runRekey(args []string, cfg *config.Config, stdout, stderr io.Writer) int {
 		return exitFailed
 	}
 
-	report, err := crypto.NewRekeyer(signer, storage).Rekey(ctx, opts)
+	// A run that writes leaves a trail: to the log and to the audit table. The rekey events are written before Rekey goes on
+	// (they are not of the kind that is queued), so none is lost when the command exits.
+	sysClock := clock.NewSystemClock()
+	audit := auditpublisher.NewCompositePublisher(
+		auditpublisher.NewSlogPublisher(slog.Default(), sysClock),
+		auditpublisher.NewStorePublisher(ctx, storage, sysClock, auditpublisher.DefaultQueueSize),
+	)
+	report, err := crypto.NewRekeyer(signer, storage).WithAudit(audit).Rekey(ctx, opts)
 	printRekeyReport(stdout, opts, report)
 	if err != nil {
 		say(stderr, "rekey: %v\n", err)

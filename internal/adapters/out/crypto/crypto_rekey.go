@@ -23,6 +23,8 @@ const maxRekeyAttempts = 3
 type Rekeyer struct {
 	signer  *JWTSigner
 	storage port.KeyRekeyStorage
+	// event is where a run that writes is published. Nil means it is not.
+	event port.Event
 }
 
 // Ensure Rekeyer satisfies port.KeyRekeyer at compile time.
@@ -48,11 +50,14 @@ func (r *Rekeyer) Rekey(ctx context.Context, opts port.RekeyOptions) (port.Rekey
 		return port.RekeyReport{}, err
 	}
 	var report port.RekeyReport
+	r.auditRunStarted(ctx, tenants, len(selected), opts)
 	for _, tenant := range selected {
 		if err := ctx.Err(); err != nil {
 			return report, fmt.Errorf("rekey: stopped before %s: %w", tenant.Domain, err)
 		}
-		report.Tenants = append(report.Tenants, r.rekeyTenant(ctx, tenant, opts))
+		result := r.rekeyTenant(ctx, tenant, opts)
+		r.auditTenantDone(ctx, tenant, result, opts)
+		report.Tenants = append(report.Tenants, result)
 	}
 	return report, nil
 }

@@ -1329,7 +1329,11 @@ Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is
 `account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
-`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`.
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`).
+
+**Reuse of a refresh token.** Revoking the family deletes its tokens, so the first replay is the one that is detected and is one event per theft; later attempts with the same token find nothing and are refused as an unknown token. The event names the family and the session, never the token or a part of it, and its outcome is `failure` (not `denied`) when the family could not be revoked.
+
+**The `rekey` command** publishes only a run that writes (`-apply`): a dry run changes nothing and must not leave a record that says it did. A run is started once, in the trail of the administrative tenant; each tenant that changed, or failed, is told in its own trail, with counts and a failure code and never a key, a nonce or the text of an error. The command writes to the table itself (not through the queue, which is for events an attacker can repeat), so its events are stored before it exits. The actor is `system` / `rekey-command`: nothing in the process knows which operator ran it.
 
 **Defined, to be published:**
 
@@ -1340,11 +1344,10 @@ client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationF
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
 - OAuth: `RequestAuthorizationCodeEvent`, `AuthorizationDeniedEvent`, `PushedAuthorizationRequestEvent`,
   `ConsentGrantedEvent`, `ConsentRevokedEvent`, `IssueTokenEvent`, `RefreshTokenRotatedEvent`,
-  `RefreshTokenReuseDetectedEvent` (critical), `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
+  `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
   `TokenExchangeEvent`, `ClientCredentialsGrantEvent`, `DynamicClientRegisteredEvent`.
 - Other refusals: `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent`,
   `OversizedRequestRefusedEvent`.
-- Keys: `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent`.
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -329,7 +330,7 @@ func (s *OAuthService) RotateRefreshToken(
 
 	// Presenting a used token is the signal of a stolen one: end the family and the session behind it.
 	if tokenRecord.IsUsed {
-		return nil, s.revokeCompromisedFamily(ctx, tokenRecord)
+		return nil, s.revokeCompromisedFamily(ctx, tenant, tokenRecord, "token_already_used")
 	}
 	if err := s.refuseUnusableClient(cmd); err != nil {
 		return nil, err
@@ -348,7 +349,7 @@ func (s *OAuthService) RotateRefreshToken(
 		return nil, fmt.Errorf("oauth_service: token status invalidation pass failed: %w", err)
 	}
 	if !claimed {
-		return nil, s.revokeCompromisedFamily(ctx, tokenRecord)
+		return nil, s.revokeCompromisedFamily(ctx, tenant, tokenRecord, "concurrent_use")
 	}
 
 	// The child tokens carry what the first ones did, read from the record: the audiences the user authorised stay, even
@@ -402,17 +403,54 @@ func (s *OAuthService) refuseUnusableClient(cmd port.RotateRefreshTokenCommand) 
 
 // revokeCompromisedFamily ends what a replayed refresh token belonged to: every token of its family, and the browser
 // session, so the party that holds the stolen token and the one that holds the real one both have to sign in again. It
-// returns the error the request is answered with.
-func (s *OAuthService) revokeCompromisedFamily(ctx context.Context, tokenRecord *model.RefreshToken) error {
+// publishes the reuse (critical: a refresh token used twice is the best sign there is of a stolen one) and returns the
+// error the request is answered with. how says which way the reuse was found: the token was already used, or two requests
+// used it at the same moment.
+func (s *OAuthService) revokeCompromisedFamily(ctx context.Context, tenant *model.Tenant, tokenRecord *model.RefreshToken, how string) error {
+	revoked := true
 	if err := s.storage.RevokeRefreshTokenFamily(ctx, tokenRecord.TokenFamilyID); err != nil {
+		revoked = false
 		slog.Error("RotateRefreshToken: failed to revoke a compromised token family", "family", tokenRecord.TokenFamilyID, "err", err)
 	}
+	sessionEnded := false
 	if sessionID, err := uuid.Parse(tokenRecord.SessionID); err == nil {
 		if err := s.ssoUseCase.RevokeSession(ctx, tokenRecord.TenantID, sessionID); err != nil {
 			slog.Error("RotateRefreshToken: failed to end the session of a compromised token family", "session_id", tokenRecord.SessionID, "err", err)
+		} else {
+			sessionEnded = true
 		}
 	}
+	s.auditRefreshTokenReuse(ctx, tenant, tokenRecord, how, revoked, sessionEnded)
 	return fmt.Errorf("%w: structural compromise detected - token family revoked", port.ErrInvalidGrant)
+}
+
+// auditRefreshTokenReuse publishes a RefreshTokenReuseDetectedEvent. The token is never recorded, not even in part: the
+// family id, which names the lineage, and the id of the session tell an investigator which tokens and which sign-in were
+// affected. The outcome is a denial when the family was revoked, and a failure when it could not be.
+func (s *OAuthService) auditRefreshTokenReuse(ctx context.Context, tenant *model.Tenant, tokenRecord *model.RefreshToken, how string, revoked, sessionEnded bool) {
+	outcome := model.AuditOutcomeDenied
+	if !revoked {
+		outcome = model.AuditOutcomeFailure
+	}
+	event := auditTenant(tenant, port.AuditEvent{
+		Type:     model.RefreshTokenReuseDetectedEvent,
+		Outcome:  outcome,
+		Severity: model.AuditSeverityCritical,
+		Actor:    port.AuditActor{Kind: model.AuditActorClient, ID: tokenRecord.ClientID},
+		Target:   port.AuditTarget{Kind: "user", ID: tokenRecord.Subject},
+		ClientID: tokenRecord.ClientID,
+		Reason:   how,
+		Details: map[string]string{
+			"token_family":   tokenRecord.TokenFamilyID,
+			"session_id":     tokenRecord.SessionID,
+			"family_revoked": strconv.FormatBool(revoked),
+			"session_ended":  strconv.FormatBool(sessionEnded),
+		},
+	})
+	if event.TenantID == uuid.Nil {
+		event.TenantID = tokenRecord.TenantID
+	}
+	port.PublishAudit(ctx, s.event, event)
 }
 
 // confirmationJKT is the thumbprint of the key a token is bound to; an unbound token has none.
