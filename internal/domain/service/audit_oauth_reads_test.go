@@ -25,9 +25,10 @@ func (w *refreshWorld) userInfoWith(header string) error {
 	return err
 }
 
-// A resource server introspects on every request it gets. An event for each would be an access log, so the ones that are
-// fine are not published, and that is the rule this test holds.
-func TestAudit_AnIntrospectionThatIsAnsweredIsNotPublishedWhateverTheAnswer(t *testing.T) {
+// A resource server introspects on every request it gets, so an answered call is not an event of the trail: it is said to the
+// counter of the audit adapter, as a hand-off event that no sink stores, and the counter publishes a minute of them as one
+// rollup per client. The refusals are the events of the trail. This is what the domain says for each kind of answer.
+func TestAudit_AnAnsweredIntrospectionIsHandedOffWithItsAnswerAndNothingElse(t *testing.T) {
 	w, sink := auditedRevocationWorld(t)
 	tokens := w.signIn("openid", "offline_access")
 	require.NoError(t, w.revoke(refreshTestClient, tokens.AccessToken))
@@ -44,7 +45,64 @@ func TestAudit_AnIntrospectionThatIsAnsweredIsNotPublishedWhateverTheAnswer(t *t
 	require.NoError(t, err)
 	assert.True(t, got.Active)
 
-	assert.Empty(t, sink.types(), "a token that is active, revoked, expired or foreign is a normal answer")
+	called := sink.only(t, model.IntrospectTokenCalledEvent)
+	assert.Equal(t, "active", called.Details["answer"])
+	assert.Equal(t, refreshTestClient, called.ClientID)
+	assert.Equal(t, w.tenant.ID, called.TenantID)
+	assert.Empty(t, sink.ofTypeIn(model.IntrospectTokenFailedEvent), "an inactive token is a normal answer, and not a refusal")
+	assert.Empty(t, called.Target.ID, "the subject of the token is not handed over")
+	for _, v := range mapValues(called.Details) {
+		assert.NotContains(t, v, fresh.AccessToken)
+	}
+}
+
+func TestAudit_AnInactiveAnswerIsHandedOffAsInactive(t *testing.T) {
+	w, sink := auditedRevocationWorld(t)
+
+	got, err := w.introspect("garbage", true)
+
+	require.NoError(t, err)
+	assert.False(t, got.Active)
+	assert.Equal(t, "inactive", sink.only(t, model.IntrospectTokenCalledEvent).Details["answer"])
+}
+
+// A call that was refused is the event of the refusal, and is not counted as an answered call too.
+func TestAudit_ARefusedIntrospectionIsNotAlsoHandedOffAsAnAnsweredOne(t *testing.T) {
+	w, sink := auditedRevocationWorld(t)
+
+	_, _ = w.introspect("whatever", false)
+	_, _ = w.introspect("", true)
+
+	assert.Empty(t, sink.ofTypeIn(model.IntrospectTokenCalledEvent))
+	assert.Len(t, sink.ofTypeIn(model.IntrospectTokenFailedEvent), 2)
+}
+
+// The same for userinfo: one hand-off for an answered request, with the client of the token and nothing of the user.
+func TestAudit_AnAnsweredUserInfoRequestIsHandedOffWithTheClientOnly(t *testing.T) {
+	w, tokens := userInfoWorld(t, nil)
+	sink := &recordingEvent{}
+	w.svc.event = sink
+
+	_, err := w.svc.ProcessUserInfoRequest(context.Background(), port.UserInfoRequestCommand{
+		TenantID: w.tenant.ID, AuthorizationHeader: "Bearer " + tokens.AccessToken, HTTPMethod: "GET",
+	})
+
+	require.NoError(t, err)
+	called := sink.only(t, model.UserInfoRequestCalledEvent)
+	assert.Equal(t, refreshTestClient, called.ClientID)
+	assert.Equal(t, w.tenant.ID, called.TenantID)
+	assert.Empty(t, called.Target.ID)
+	assert.Empty(t, called.Details)
+}
+
+// A refused userinfo request is the event of the refusal only.
+func TestAudit_ARefusedUserInfoRequestIsNotAlsoHandedOff(t *testing.T) {
+	w, sink := auditedRevocationWorld(t)
+
+	_ = w.userInfoWith("Bearer garbage")
+
+	assert.Empty(t, sink.ofTypeIn(model.UserInfoRequestCalledEvent))
+	assert.Len(t, sink.ofTypeIn(model.UserInfoRequestFailedEvent), 1)
 }
 
 func TestAudit_AnIntrospectionWithoutAuthenticationIsRefusedAndPublished(t *testing.T) {

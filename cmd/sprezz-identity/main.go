@@ -292,10 +292,12 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 	// caller goes on.
 	// The events that an attacker can repeat at will are let through once a minute per kind, address and actor, with the
 	// count of the rest on the next one: a flood of refusals is a few events, not a line of the log for each request.
-	audit := auditpublisher.NewThrottle(auditpublisher.NewCompositePublisher(
+	audit := auditpublisher.NewTally(auditpublisher.NewThrottle(auditpublisher.NewCompositePublisher(
 		auditpublisher.NewSlogPublisher(slog.Default(), sysClock),
 		auditpublisher.NewStorePublisher(ctx, storage, sysClock, auditpublisher.DefaultQueueSize),
-	), sysClock, auditpublisher.DefaultThrottleWindow, auditpublisher.DefaultThrottleKeys)
+	), sysClock, auditpublisher.DefaultThrottleWindow, auditpublisher.DefaultThrottleKeys),
+		sysClock, auditpublisher.DefaultTallyWindow, auditpublisher.DefaultTallyKeys, nodeName())
+	go audit.Run(ctx)
 
 	httpClient := &http.Client{
 		Timeout: 10 * time.Second,

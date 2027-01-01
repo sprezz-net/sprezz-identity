@@ -101,9 +101,25 @@ func TestAuditEventTypes_TheNoisyClassIsTheOneTheDatabaseKnows(t *testing.T) {
 			noisy++
 		}
 	}
-	assert.Equal(t, 18, noisy, "a new noisy event type is kept for the noisy time from its first row: check the migrations that list them")
+	assert.Equal(t, 20, noisy, "a new noisy event type is kept for the noisy time from its first row: check the migrations that list them")
 }
 
 func TestMinAuditRetentionIsAMonth(t *testing.T) {
 	assert.Equal(t, 30*24, int(MinAuditRetention.Hours()))
+}
+
+// A hand-off event is never stored, so it must never be one that also has a retention class of its own: the two cannot both be
+// true of an event, and a rollup is the event that the trail keeps.
+func TestAuditEventTypes_AHandOffEventIsNeverStoredAndItsRollupIs(t *testing.T) {
+	for _, kind := range AllAuditEventTypes() {
+		if kind.HandOff() {
+			assert.False(t, kind.Noisy(), "%s is not stored, so it has no class", kind)
+			assert.True(t, strings.HasSuffix(string(kind), "CalledEvent"), "%s: a hand-off is named for what was called", kind)
+		}
+	}
+	assert.True(t, IntrospectTokenCalledEvent.HandOff())
+	assert.True(t, UserInfoRequestCalledEvent.HandOff())
+	assert.False(t, IntrospectTokenRollupEvent.HandOff(), "the rollup is the event of the trail")
+	assert.True(t, IntrospectTokenRollupEvent.Noisy())
+	assert.True(t, UserInfoRequestRollupEvent.Noisy())
 }

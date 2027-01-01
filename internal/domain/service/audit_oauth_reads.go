@@ -39,6 +39,39 @@ func (s *OAuthService) auditIntrospectionRefused(ctx context.Context, cmd port.I
 	})
 }
 
+// auditIntrospectionAnswered says that an introspection was answered, with active true or false. It is the hand-off to the
+// counter of the audit adapter (model.AuditEventType.HandOff): the event is not stored, a minute of them is published as one
+// IntrospectTokenRollupEvent per client. It holds the client and the answer, and never the token, because the rollup keeps
+// nothing else. A call that was refused has its own event and is not counted here.
+func (s *OAuthService) auditIntrospectionAnswered(ctx context.Context, cmd port.IntrospectTokenCommand, active bool) {
+	answer := answerActive
+	if !active {
+		answer = answerInactive
+	}
+	port.PublishAudit(ctx, s.event, port.AuditEvent{
+		TenantID: cmd.TenantID,
+		Type:     model.IntrospectTokenCalledEvent,
+		ClientID: cmd.ClientID,
+		Details:  map[string]string{"answer": answer},
+	})
+}
+
+// auditUserInfoAnswered says that a userinfo request was answered. The same hand-off as for an introspection: it is counted
+// per client, never stored, and never holds the token or the subject.
+func (s *OAuthService) auditUserInfoAnswered(ctx context.Context, tenantID uuid.UUID, clientID string) {
+	port.PublishAudit(ctx, s.event, port.AuditEvent{
+		TenantID: tenantID,
+		Type:     model.UserInfoRequestCalledEvent,
+		ClientID: clientID,
+	})
+}
+
+// What the hand-off of an introspection says about the answer.
+const (
+	answerActive   = "active"
+	answerInactive = "inactive"
+)
+
 // userInfoRefusal is the refusal of a userinfo request, with the code that says why. It wraps the error the handler maps to
 // the answer, so the answer does not change; the code is for the event only.
 type userInfoRefusal struct {

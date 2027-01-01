@@ -163,6 +163,7 @@ func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.I
 		// A token of another tenant is not an ordinary inactive token: somebody is asking this tenant about it.
 		s.auditIntrospectionRefused(ctx, cmd, string(causeCrossTenant))
 	}
+	s.auditIntrospectionAnswered(ctx, cmd, response.Active)
 	return response, nil
 }
 
@@ -341,5 +342,6 @@ func (s *OAuthService) processUserInfoRequest(ctx context.Context, cmd port.User
 		userInfoClaims.EmailVerified = userProfile.EmailVerified
 	}
 
+	s.auditUserInfoAnswered(ctx, cmd.TenantID, introspection.ClientID)
 	return &userInfoClaims, nil
 }

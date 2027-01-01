@@ -124,3 +124,32 @@ func TestIntegration_AnAuditEventIsPartOfTheTransactionOfTheChange(t *testing.T)
 	require.NoError(t, err)
 	assert.Empty(t, got, "an event about a change that was rolled back is not left behind")
 }
+
+// A rollup of answered calls is stored like any event, in the noisy class, and is read back with its count by the tenant it is
+// about and by nobody else.
+func TestIntegration_ARollupOfAnsweredCallsIsStoredInTheNoisyClassAndReadPerTenant(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	acme := seedTenant(t, s, "rollup-a.example.com", false)
+	other := seedTenant(t, s, "rollup-b.example.com", false)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	rollup := port.AuditEvent{
+		EventID: uuid.New(), TenantID: acme.id, TenantDomain: "rollup-a.example.com", Type: model.IntrospectTokenRollupEvent, OccurredAt: at,
+		Outcome: model.AuditOutcomeSuccess, Severity: model.AuditSeverityInfo,
+		Actor: port.AuditActor{Kind: model.AuditActorClient, ID: "api"}, ClientID: "api",
+		Details: map[string]string{"count": "100", "active": "90", "inactive": "10", "window_seconds": "60", "node": "pod-a"},
+	}
+
+	require.NoError(t, s.AppendAuditEvent(ctx, rollup))
+
+	got, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: acme.id, Type: model.IntrospectTokenRollupEvent})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "100", got[0].Details["count"])
+	assert.Equal(t, "pod-a", got[0].Details["node"])
+	assert.Equal(t, model.AuditRetentionNoisy, got[0].Type.RetentionClass())
+
+	elsewhere, err := s.ListAuditEvents(ctx, port.AuditQuery{TenantID: other.id})
+	require.NoError(t, err)
+	assert.Empty(t, elsewhere, "another tenant never sees it")
+}

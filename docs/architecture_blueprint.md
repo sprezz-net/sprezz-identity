@@ -1411,6 +1411,23 @@ state, activated or waiting for approval), and `SignUpFailedEvent` when the form
 `provider_unavailable`, `username_taken`, `email_taken` and `tenant_inactive`. It is noisy too: `username_taken` is what somebody
 looking for accounts repeats. Nobody is named on a refusal, since nobody was created.
 
+**Rollups: a count, for what is done at a rate.** `IntrospectTokenRollupEvent` and `UserInfoRequestRollupEvent` say how many
+calls a client made in a minute. The domain says that a call was answered with `IntrospectTokenCalledEvent` or
+`UserInfoRequestCalledEvent`, a hand-off that **no sink stores or logs** (`AuditEventType.HandOff`; a sink that is given one
+refuses it, so a wiring mistake cannot write an access log). `audit.Tally`, the outermost wrapper of the publisher, counts them
+per tenant, client and kind, and publishes one rollup per key when the minute is over: `details.count` and `window_seconds`
+and `window_start`, and for an introspection `active` and `inactive`, the two answers. Counting is an output concern, as
+throttling is, so the domain holds no timer and no counter. The rollup is written like the events that are made at will (noisy
+class, 90 days, through the queue). It holds the tenant, the client and the numbers, and **never a token, a subject or an
+address**: an address would make a key of every client machine and turn the rollup back into an access log. A call that was
+refused is its own event and is not counted again.
+
+The counts are per node, in memory, like the throttle. **With several pods** each writes its own row for a window, so a reader
+sums the rows of a window to get the total; `details.node` names the pod (the host name) and the windows are aligned to the
+minute of the clock, so the rows of the pods cover the same minute. A stop flushes the open window, and a crash loses at most
+the open window of that pod. The number of clients is bounded (10 000): a client that finds no slot is counted under one
+`(other)` key of its tenant, so a flood of client names cannot grow the memory and the total of the tenant stays right.
+
 **A success and its refusal are two names.** The retention class, the throttle and the background queue are decided by
 the name of an event, so a refusal that an attacker can repeat has a name of its own and lands in the noisy class (90
 days, throttled), while the success is a legitimate action and is kept 400 days: `SignOnEvent` and `SignOnFailedEvent`,
@@ -1447,11 +1464,10 @@ the action without its event, and the log line is then the only record.
   ours, or gone already: severity `info`, because a client that revokes what is gone is no incident), `already_revoked`, or
   `token_of_another_client` / `token_of_another_tenant`. The last two are `denied` with severity `warning`: a client asking to
   end the tokens of somebody else is not a mistake. A fault of the server is neither: it is an error, and nothing is published.
-- `IntrospectTokenFailedEvent`, `UserInfoRequestFailedEvent`: **refusals only.** A resource server introspects a token on
-  every request it gets, and a client calls userinfo on every read of a profile, so one event per answered call would be an
-  access log that dwarfs every other event and says nothing. The answered calls (`IntrospectTokenEvent` and
-  `UserInfoRequestEvent`) are defined and not published; if someone needs them, the way is a sample or a count per client
-  per minute, not a row per call. What is published is the call that should not have been made:
+- `IntrospectTokenFailedEvent`, `UserInfoRequestFailedEvent`: the refusals, one event each. A resource server introspects a
+  token on every request it gets, and a client calls userinfo on every read of a profile, so one event per answered call would
+  be an access log that dwarfs every other event and says nothing. The answered calls are counted instead (see "Rollups"
+  below). What is published one by one is the call that should not have been made:
   - introspection: `client_not_authenticated`, `missing_token`, and `cross_tenant` (this tenant was asked about a token of
     another; the client is answered `active: false` like for any inactive token, so it learns nothing, and the trail says
     what it was);
@@ -1495,8 +1511,7 @@ the action without its event, and the log line is then the only record.
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
 - OAuth: `ConsentGrantedEvent` and `ConsentRevokedEvent` (nothing asks a user for consent yet, so there is nothing to
-  publish; they come with a consent screen), `IntrospectTokenEvent` and `UserInfoRequestEvent` (see below: they are the
-  successes of two calls that are made on every request, and are deliberately not published).
+  publish; they come with a consent screen), the answered calls of introspection and userinfo are rollups (see "Rollups").
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,

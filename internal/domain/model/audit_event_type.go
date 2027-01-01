@@ -51,12 +51,15 @@ const (
 	RefreshTokenReuseDetectedEvent AuditEventType = "RefreshTokenReuseDetectedEvent"
 	RevokeTokenEvent               AuditEventType = "RevokeTokenEvent"
 	RevokeTokenFailedEvent         AuditEventType = "RevokeTokenFailedEvent"
-	// IntrospectTokenEvent and UserInfoRequestEvent are the successes of two calls that a resource server makes on every
-	// request it gets. They are defined and not published: one event per call would be an access log, and would dwarf every
-	// other event. Their refusals are published, as the Failed events.
-	IntrospectTokenEvent                 AuditEventType = "IntrospectTokenEvent"
+	// The answered calls of introspection and userinfo are made by a resource server on every request it gets, so one event
+	// each would be an access log that dwarfs every other event. The domain says that a call was answered with the two Called
+	// events, which are never stored: the audit adapter counts them (audit.Tally) and publishes one Rollup event per client and
+	// minute, with the count. The refusals are published one by one, as the Failed events.
+	IntrospectTokenCalledEvent           AuditEventType = "IntrospectTokenCalledEvent"
+	IntrospectTokenRollupEvent           AuditEventType = "IntrospectTokenRollupEvent"
 	IntrospectTokenFailedEvent           AuditEventType = "IntrospectTokenFailedEvent"
-	UserInfoRequestEvent                 AuditEventType = "UserInfoRequestEvent"
+	UserInfoRequestCalledEvent           AuditEventType = "UserInfoRequestCalledEvent"
+	UserInfoRequestRollupEvent           AuditEventType = "UserInfoRequestRollupEvent"
 	UserInfoRequestFailedEvent           AuditEventType = "UserInfoRequestFailedEvent"
 	DynamicClientRegisteredEvent         AuditEventType = "DynamicClientRegisteredEvent"
 	DynamicClientRegistrationFailedEvent AuditEventType = "DynamicClientRegistrationFailedEvent"
@@ -107,6 +110,23 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	DynamicClientRegistrationFailedEvent: {},
 	FederatedSignOnFailedEvent:           {},
 	SignUpFailedEvent:                    {},
+	// The rollups are one event per client and minute and not one per call, but a client can make the calls at will, so they
+	// are written like the other events that are made at will and are kept as long.
+	IntrospectTokenRollupEvent: {},
+	UserInfoRequestRollupEvent: {},
+}
+
+// handOffAuditEvents are events that the domain publishes for the audit adapter to count, and that are never passed on: no
+// sink stores or logs one. They say that something was answered, once, and the adapter turns a minute of them into a Rollup.
+var handOffAuditEvents = map[AuditEventType]struct{}{
+	IntrospectTokenCalledEvent: {},
+	UserInfoRequestCalledEvent: {},
+}
+
+// HandOff reports whether the event is a hand-off to the counter of the audit adapter and is never stored.
+func (t AuditEventType) HandOff() bool {
+	_, ok := handOffAuditEvents[t]
+	return ok
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

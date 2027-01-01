@@ -3,6 +3,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 
@@ -28,6 +29,15 @@ func prepare(clock port.Clock, event port.AuditEvent) port.AuditEvent {
 	return event.Sanitized()
 }
 
+// ErrHandOffEvent is returned by a sink that is given an event the domain made for the Tally to count. Such an event is never
+// stored or logged: a sink that gets one is wired without the Tally in front of it.
+var ErrHandOffEvent = errors.New("audit: a hand-off event reached a sink, put the Tally in front of it")
+
+func refuseHandOff(event port.AuditEvent) error {
+	slog.Error("audit: a hand-off event reached a sink and was dropped", "event_type", string(event.Type))
+	return ErrHandOffEvent
+}
+
 // SlogPublisher writes every event as one structured line to the logger, where a collector picks it up. It is the copy
 // that survives the loss of the database, and it never blocks.
 type SlogPublisher struct {
@@ -46,6 +56,9 @@ func NewSlogPublisher(logger *slog.Logger, clock port.Clock) *SlogPublisher {
 }
 
 func (p *SlogPublisher) Publish(ctx context.Context, event port.AuditEvent) error {
+	if event.Type.HandOff() {
+		return refuseHandOff(event)
+	}
 	e := prepare(p.clock, event)
 	attrs := []slog.Attr{
 		slog.String("audit", "1"),
@@ -131,6 +144,9 @@ func (p *StorePublisher) Dropped() uint64 { return p.dropped.Load() }
 func (p *StorePublisher) Failed() uint64 { return p.failed.Load() }
 
 func (p *StorePublisher) Publish(ctx context.Context, event port.AuditEvent) error {
+	if event.Type.HandOff() {
+		return refuseHandOff(event)
+	}
 	e := prepare(p.clock, event)
 	if e.Type.Noisy() {
 		select {

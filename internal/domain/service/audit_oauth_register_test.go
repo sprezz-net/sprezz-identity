@@ -40,8 +40,9 @@ func TestAudit_UserInfoRefusedForItsProofIsADPoPEventAndNotAlsoAUserInfoFailure(
 	assert.Equal(t, []model.AuditEventType{model.DPoPProofRejectedEvent}, sink.types())
 }
 
-// An answered userinfo request is a read like any other, and is not in the trail.
-func TestAudit_UserInfoThatIsAnsweredIsNotPublished(t *testing.T) {
+// An answered userinfo request is a read like any other, and is not an event of the trail: the only thing published is the
+// hand-off that the counter of the audit adapter turns into a rollup.
+func TestAudit_UserInfoThatIsAnsweredIsOnlyHandedOffToTheCounter(t *testing.T) {
 	w, tokens := userInfoWorld(t, nil)
 	sink := &recordingEvent{}
 	w.svc.event = sink
@@ -52,7 +53,8 @@ func TestAudit_UserInfoThatIsAnsweredIsNotPublished(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, w.userID.String(), claims.Subject)
-	assert.Empty(t, sink.types())
+	assert.Equal(t, []model.AuditEventType{model.UserInfoRequestCalledEvent}, sink.types())
+	assert.True(t, model.UserInfoRequestCalledEvent.HandOff(), "and no sink stores it")
 }
 
 func TestAudit_ARegisteredClientIsPublishedWithWhatItIsAndNeverItsSecret(t *testing.T) {
