@@ -54,6 +54,7 @@ func (h *HttpAdapter) tenantOfRequest(w http.ResponseWriter, r *http.Request) (*
 // and past the rule the answer is 429 before the lookup is made.
 func (h *HttpAdapter) refuseUnknownHost(w http.ResponseWriter, r *http.Request, reason string) {
 	slog.Warn("request refused: unknown host", "reason", reason, "host", shortened(r.Host), "path", r.URL.Path)
+	h.auditUnknownHost(r, unknownHostCode(reason))
 
 	const name = "unknown_host"
 	if ok, wait := h.rates.count(r.Context(), name, keyOf(name, h.rates.address(r)), h.rates.rules().UnknownHost); !ok {
@@ -86,4 +87,12 @@ func shortened(s string) string {
 		return s[:maxLoggedHost] + "..."
 	}
 	return s
+}
+
+// unknownHostCode is the reason of a refused host as a code that an alert can match on.
+func unknownHostCode(reason string) string {
+	if reason == "the host is not a host name" {
+		return "not_a_host_name"
+	}
+	return "no_such_tenant"
 }

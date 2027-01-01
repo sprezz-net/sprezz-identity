@@ -92,6 +92,7 @@ func (s *OAuthService) ProcessAuthorizeRequest(ctx context.Context, cmd port.Aut
 	}
 
 	if err := s.validator.ValidateRedirect(ctx, tenant, group, redirectURI); err != nil {
+		s.auditRedirectRefused(ctx, tenant, cmd.ClientID, redirectKindAuthorize, redirectURI, err)
 		return nil, fmt.Errorf("%w: redirect_uri is not white-listed: %w", port.ErrInvalidRequest, err)
 	}
 
@@ -301,6 +302,7 @@ func (s *OAuthService) ProcessPushedAuthorization(ctx context.Context, cmd port.
 	}
 
 	if err := s.validator.ValidateRedirect(ctx, tenant, group, redirectURI); err != nil {
+		s.auditRedirectRefused(ctx, tenant, cmd.ClientID, redirectKindPAR, redirectURI, err)
 		return nil, fmt.Errorf("%w: redirect_uri is not white-listed: %w", port.ErrInvalidRequest, err)
 	}
 

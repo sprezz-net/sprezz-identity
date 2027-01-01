@@ -129,11 +129,13 @@ func isMultipart(r *http.Request) bool {
 // page for a browser.
 func (g *bodyGate) refuseTooLarge(w http.ResponseWriter, r *http.Request, class port.BodyClass) {
 	slog.Warn("request refused: body too large", "path", r.URL.Path, "declared_length", r.ContentLength, "limit", g.limits.For(class))
+	g.auditOversized(r, class, http.StatusRequestEntityTooLarge, "too_large")
 	g.refuse(w, r, class, http.StatusRequestEntityTooLarge, messageBodyTooLarge)
 }
 
 func (g *bodyGate) refuseUnsupported(w http.ResponseWriter, r *http.Request, class port.BodyClass) {
 	slog.Warn("request refused: multipart body", "path", r.URL.Path)
+	g.auditOversized(r, class, http.StatusUnsupportedMediaType, "unsupported_media_type")
 	g.refuse(w, r, class, http.StatusUnsupportedMediaType, messageUnsupportedBody)
 }
 

@@ -290,10 +290,12 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 	// Audit events go to the log, for a collector, and to the audit table. The events that an attacker can repeat at will
 	// are written to the table in the background and may be dropped under load; the others are written before the
 	// caller goes on.
-	audit := auditpublisher.NewCompositePublisher(
+	// The events that an attacker can repeat at will are let through once a minute per kind, address and actor, with the
+	// count of the rest on the next one: a flood of refusals is a few events, not a line of the log for each request.
+	audit := auditpublisher.NewThrottle(auditpublisher.NewCompositePublisher(
 		auditpublisher.NewSlogPublisher(slog.Default(), sysClock),
 		auditpublisher.NewStorePublisher(ctx, storage, sysClock, auditpublisher.DefaultQueueSize),
-	)
+	), sysClock, auditpublisher.DefaultThrottleWindow, auditpublisher.DefaultThrottleKeys)
 
 	httpClient := &http.Client{
 		Timeout: 10 * time.Second,

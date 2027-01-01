@@ -122,6 +122,7 @@ func (s *OAuthService) resolvePostLogoutURI(ctx context.Context, tenant *model.T
 	}
 	if err := s.validator.ValidatePostLogoutRedirect(ctx, tenant, group, cmd.PostLogoutRedirectURI); err != nil {
 		slog.Error("ProcessLogoutRequest: post_logout_redirect_uri is not accepted", "uri", cmd.PostLogoutRedirectURI, "err", err)
+		s.auditRedirectRefused(ctx, tenant, logoutClientID(cmd.ClientID, audiences), redirectKindPostLogout, cmd.PostLogoutRedirectURI, err)
 		return ""
 	}
 	return cmd.PostLogoutRedirectURI

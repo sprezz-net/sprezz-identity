@@ -1254,10 +1254,20 @@ An incident has to leave something to investigate. Every event worth investigati
 `audit.CompositePublisher` writes to both, the log first, so an event is on record even when the database fails.
 
 **Which events block.** An event an attacker can repeat at will (`model.AuditEventType.Noisy()`: rate-limit refusals,
-failed client authentication, failed sign-ons, DPoP refusals, public client without PKCE, unknown host, cross-site and
-oversized requests) is written to the table in the background through a bounded queue and is dropped, and counted
-(`StorePublisher.Dropped()`), when the queue is full. The log copy is never dropped. Every other event is written before
-the caller goes on, in the transaction of the caller when the storage is one, and a failure is returned.
+failed client authentication, failed sign-ons, DPoP refusals, public client without PKCE, a refused redirect URI,
+unknown host, cross-site and oversized requests) is written to the table in the background through a bounded queue and
+is dropped, and counted (`StorePublisher.Dropped()`), when the queue is full. Every other event is written before the
+caller goes on, in the transaction of the caller when the storage is one, and a failure is returned.
+
+**A flood of the same refusal is a few events.** The noisy events also go through a throttle (`audit.Throttle`, in front
+of both sinks): the first event of a kind from one address, for one actor, with one reason, in one tenant passes, and the
+repeats in the next minute are counted and held back. The count is added to the next event that passes, as
+`details.suppressed`. Two addresses, two clients or two reasons are never merged, so one address refused for fifty accounts
+is fifty events. An event that is not noisy (a lockout, a key rotation, a token reuse) is never throttled. The state is in
+memory, per node, like the rate limiter, and holds at most 10 000 keys: an event that finds no free slot is let through
+untracked, because reporting too much is better than hiding something new. What is held back and not followed by another
+event of its key is not in the trail; the count is in memory until the process ends. So the log line of a noisy event is
+not "never dropped" any more: it is one per minute per key, with the count of the rest.
 
 **The table is append-only.** A trigger (migration 00042) refuses `UPDATE` and `DELETE`. Retention is the one
 exception and has to set `sprezz.audit_purge = 'on'` in its transaction.
@@ -1329,7 +1339,32 @@ Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is
 `account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
-`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`).
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`.
+
+**The four refusals** are noisy (an attacker makes them at will), so they are stored in the noisy partitions, kept for
+`audit.retention_noisy` (90 days by default), and throttled. What each records, and what it does not:
+
+- `RedirectURIRejectedEvent`: a redirect target that is not registered, in three places told apart by `details.kind`:
+  `authorize`, `par` and `post_logout` (a post-logout redirect is a different kind of redirect, but the same kind of
+  refusal, so it is not a type of its own). The reason is a code: `malformed`, `not_registered_for_client`,
+  `not_allowed_for_tenant` or `post_logout_not_registered`. The target is kept as scheme, host and path only
+  (`model.SanitizeAuditURL`): its query and fragment are where a code or a state goes. The actor is the client; for a
+  post-logout redirect it is the client of the verified hint, or anonymous without one. The redirect URIs of the logout
+  channels (back-channel and front-channel) come from stored settings and not from the request, so a bad one is a log
+  line and not an event.
+- `UnknownHostRefusedEvent`: the host (cut short) and the path, with the reason `no_such_tenant` or `not_a_host_name`.
+- `CrossSiteRequestRefusedEvent`: the method, the path, `Sec-Fetch-Site` (only if it is one of the four values that Fetch
+  Metadata defines: a made-up value is not recorded as sent) and the **host** of the `Origin`, never its path or query. The
+  reason says what the browser told (`sec_fetch_site_cross_site`, `origin_mismatch`, `no_fetch_metadata`, ...). It is
+  published by both guards: the public pages and the console.
+- `OversizedRequestRefusedEvent`: the path, the method, the declared length, the limit and the status, with the reason
+  `too_large` or `unsupported_media_type`. Never a body.
+
+**Events with no tenant** (an unknown host, and a request the body gate refused, which runs ahead of the tenant lookup)
+are written to the trail of the **administrative tenant**: they are about the server, and whoever guesses tenant names is
+attacking it. The HTTP adapter finds that tenant once and keeps it; when it cannot be found the lookup is not tried again
+for a minute, so that a refused request never becomes a database lookup, and the event goes to the log without a tenant
+(the table needs one).
 
 **Reuse of a refresh token.** Revoking the family deletes its tokens, so the first replay is the one that is detected and is one event per theft; later attempts with the same token find nothing and are refused as an unknown token. The event names the family and the session, never the token or a part of it, and its outcome is `failure` (not `denied`) when the family could not be revoked.
 
@@ -1346,8 +1381,6 @@ client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationF
   `ConsentGrantedEvent`, `ConsentRevokedEvent`, `IssueTokenEvent`, `RefreshTokenRotatedEvent`,
   `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
   `TokenExchangeEvent`, `ClientCredentialsGrantEvent`, `DynamicClientRegisteredEvent`.
-- Other refusals: `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent`,
-  `OversizedRequestRefusedEvent`.
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,
@@ -1361,6 +1394,6 @@ Actor and target are separate (an administrator blocking a user is administrator
 id, so a sign-on, a code and a token can be tied together. Time is from the server clock, in UTC. The address of a client
 is believed from `X-Forwarded-For` only from a trusted proxy. A token is traced by its `jti`, token family and `kid`,
 never by itself. Events that should raise an alarm: refresh token reuse, many lockouts, a burst of client authentication
-failures, a key rotation outside the schedule, an administrator created. Noisy events may be sampled or dropped; the
-others never. A failure to store an event is counted (`StorePublisher.Failed()`) and does not undo the action. The
+failures, a key rotation outside the schedule, an administrator created. Noisy events are throttled and may be dropped;
+the others never. A failure to store an event is counted (`StorePublisher.Failed()`) and does not undo the action. The
 `schema_version` tells a collector what to expect.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -72,6 +73,7 @@ func (h *HttpAdapter) WithRateLimiter(limiter port.RateLimiter, policy port.Rate
 // before Router is used.
 func (h *HttpAdapter) WithAudit(e port.Event) *HttpAdapter {
 	h.rates.audit = e
+	h.rates.admin = &adminTenantSource{domain: h.adminDomain, storage: h.storagePort, clock: time.Now}
 	h.audit = e
 	return h
 }
@@ -84,7 +86,8 @@ func (h *HttpAdapter) requestSource(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ctx := port.WithRequestSource(r.Context(), port.RequestSource{
+		ctx := withRefusalGate(r.Context(), h.rates)
+		ctx = port.WithRequestSource(ctx, port.RequestSource{
 			IP:        h.proxies.clientAddress(r),
 			UserAgent: r.UserAgent(),
 			RequestID: r.Header.Get("X-Request-Id"),

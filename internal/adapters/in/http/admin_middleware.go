@@ -24,6 +24,7 @@ func (h *HttpAdapter) requireAdminSession(next http.Handler) http.Handler {
 
 		if isCrossSiteStateChange(r) {
 			slog.Warn("admin request rejected: cross-site state change", "path", r.URL.Path, "method", r.Method)
+			h.rates.auditCrossSite(r)
 			h.renderError(w, r, http.StatusForbidden, "cross-site requests are not permitted")
 			return
 		}

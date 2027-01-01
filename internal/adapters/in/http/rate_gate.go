@@ -27,6 +27,8 @@ type rateGate struct {
 	proxies *proxyTrust
 	// audit is where refusals are published as events. Without one they are only logged.
 	audit port.Event
+	// admin finds the administrative tenant, whose trail takes the events that belong to no tenant.
+	admin *adminTenantSource
 }
 
 func newRateGate() *rateGate { return &rateGate{proxies: newProxyTrust()} }

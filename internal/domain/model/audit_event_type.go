@@ -89,6 +89,7 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	UnknownHostRefusedEvent:         {},
 	CrossSiteRequestRefusedEvent:    {},
 	OversizedRequestRefusedEvent:    {},
+	RedirectURIRejectedEvent:        {},
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

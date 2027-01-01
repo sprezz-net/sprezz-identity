@@ -1,6 +1,7 @@
 package model
 
 import (
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -142,4 +143,19 @@ func (c AttributeChange) Sanitized() AttributeChange {
 		return AttributeChange{Attribute: attribute, Redacted: true}
 	}
 	return AttributeChange{Attribute: attribute, Old: SanitizeAuditText(c.Old), New: SanitizeAuditText(c.New)}
+}
+
+// SanitizeAuditURL makes a URL safe to keep in an event: scheme, host and path only. The query and the fragment are cut
+// because they are where a code, a state or a token goes, and what is left is cleaned like any other value. A value that is
+// not a URL is cleaned and cut as text, with no attempt to read it.
+func SanitizeAuditURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		if i := strings.IndexAny(raw, "?#"); i >= 0 {
+			raw = raw[:i]
+		}
+		return SanitizeAuditText(raw)
+	}
+	clean := url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}
+	return SanitizeAuditText(clean.String())
 }

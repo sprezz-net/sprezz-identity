@@ -47,6 +47,7 @@ func rejectCrossSite(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isCrossSiteStateChange(r) {
 			slog.Warn("request refused: cross-site state change", "path", r.URL.Path, "method", r.Method)
+			refusalGateFrom(r.Context()).auditCrossSite(r)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set(model.HeaderContentType, model.ContentTypeHTML)
 			w.WriteHeader(http.StatusForbidden)
