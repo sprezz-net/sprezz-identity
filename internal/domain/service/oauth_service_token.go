@@ -99,6 +99,7 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 
 	var signedIDToken string
 	var refreshTokenID string
+	var issuedFamily string
 
 	if !cmd.IsMachineToMachine {
 		// ------------------------------------------------------------------------
@@ -168,6 +169,7 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 				tokenFamilyID = base64.RawURLEncoding.EncodeToString(familyBuffer)
 			}
 		}
+		issuedFamily = tokenFamilyID
 
 		dbRefreshToken := model.RefreshToken{
 			TokenID:               refreshTokenID,
@@ -195,6 +197,13 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 		}
 	}
 
+	s.auditTokensIssued(ctx, tenant, issuedTokens{
+		grant: cmd.Grant, clientID: cmd.ClientID, subject: cmd.Subject, machine: cmd.IsMachineToMachine, scopes: cmd.Scopes,
+		audiences: targetAudiences, jti: accessTokenClaims.TokenID, family: tokenFamilyOf(refreshTokenID, cmd.ExistingTokenFamilyID, issuedFamily),
+		sessionID: cmd.SessionID, bound: cmd.Confirmation != nil, idToken: signedIDToken != "", refresh: refreshTokenID != "",
+		expiresIn: int64(profile.AccessTokenLifetime.Seconds()), extra: cmd.AuditExtra,
+	})
+
 	return &model.TokenSetResponse{
 		AccessToken:  signedAccessToken,
 		IDToken:      signedIDToken,
@@ -204,8 +213,20 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 	}, nil
 }
 
+// tokenFamilyOf is the family of the refresh token that was issued, or empty when none was: the family that the request
+// brought (a rotation), or the one that was made for it.
+func tokenFamilyOf(refreshTokenID, existing, issued string) string {
+	if refreshTokenID == "" {
+		return ""
+	}
+	if existing != "" {
+		return existing
+	}
+	return issued
+}
+
 // ExchangeCodeForTokens executes Use Case 3.1: Authorization Code Exchange with PKCE validation & PID injection
-func (s *OAuthService) ExchangeCodeForTokens(
+func (s *OAuthService) exchangeCodeForTokens(
 	ctx context.Context,
 	cmd port.ExchangeCodeForTokensCommand,
 ) (*model.TokenSetResponse, error) {
@@ -301,6 +322,7 @@ func (s *OAuthService) ExchangeCodeForTokens(
 		Application:           cmd.Application,
 		ApplicationProfile:    cmd.ApplicationProfile,
 		ApplicationGroup:      cmd.ApplicationGroup,
+		Grant:                 model.GrantTypeAuthorizationCode,
 	})
 }
 
@@ -310,7 +332,7 @@ func (s *OAuthService) ExchangeCodeForTokens(
 // are built from. The request brings nothing else: not the old access token (it has usually expired, that is why the
 // client refreshes) and no cookie. Presenting a token that was used already means two parties hold it, so the whole
 // family is revoked and the browser session it came from is ended.
-func (s *OAuthService) RotateRefreshToken(
+func (s *OAuthService) rotateRefreshToken(
 	ctx context.Context,
 	cmd port.RotateRefreshTokenCommand,
 ) (*model.TokenSetResponse, error) {
@@ -370,6 +392,7 @@ func (s *OAuthService) RotateRefreshToken(
 		Application:           cmd.Application,
 		ApplicationProfile:    cmd.ApplicationProfile,
 		ApplicationGroup:      cmd.ApplicationGroup,
+		Grant:                 model.GrantTypeRefreshToken,
 	})
 }
 
@@ -421,7 +444,7 @@ func (s *OAuthService) revokeCompromisedFamily(ctx context.Context, tenant *mode
 		}
 	}
 	s.auditRefreshTokenReuse(ctx, tenant, tokenRecord, how, revoked, sessionEnded)
-	return fmt.Errorf("%w: structural compromise detected - token family revoked", port.ErrInvalidGrant)
+	return fmt.Errorf("%w: %w: structural compromise detected - token family revoked", port.ErrInvalidGrant, errRefreshTokenReuse)
 }
 
 // auditRefreshTokenReuse publishes a RefreshTokenReuseDetectedEvent. The token is never recorded, not even in part: the
@@ -463,7 +486,7 @@ func confirmationJKT(c *model.Confirmation) string {
 
 // ExchangeExternalToken executes an RFC 8693 compliant Token Exchange workflow,
 // translating external provider assertions into native stateless system token sets [5.7].
-func (s *OAuthService) ExchangeExternalToken(
+func (s *OAuthService) exchangeExternalToken(
 	ctx context.Context,
 	tenantID uuid.UUID,
 	clientID string,
@@ -629,11 +652,13 @@ func (s *OAuthService) ExchangeExternalToken(
 		Application:           app,
 		ApplicationProfile:    profile,
 		ApplicationGroup:      group,
+		Grant:                 model.GrantTypeTokenExchange,
+		AuditExtra:            map[string]string{"subject_token_type": string(subjectTokenType), "external_issuer": rawIssuer},
 	})
 }
 
 // ExchangeClientCredentials executes machine-to-machine OAuth2 token issuance loops securely.
-func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.ExchangeClientCredentialsCommand) (*model.TokenSetResponse, error) {
+func (s *OAuthService) exchangeClientCredentials(ctx context.Context, cmd port.ExchangeClientCredentialsCommand) (*model.TokenSetResponse, error) {
 	tenant, err := activeTenantFor(ctx, s.storage, cmd.Tenant, cmd.TenantID)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
@@ -707,5 +732,50 @@ func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.E
 		ExistingTokenFamilyID: "",
 		OverrideAudiences:     group.AllowedAudiences, // Inherit microservice resource audience footprints statelessly
 		IsMachineToMachine:    true,                   // Suppresses generation of Refresh and ID Tokens completely
+		Grant:                 model.GrantTypeClientCredentials,
 	})
+}
+
+// The grants of the token endpoint. Each is its implementation and the publication of what it refused: a refusal is an
+// IssueTokenFailedEvent with the grant and a code, and a success is the IssueTokenEvent that the mint publishes.
+
+func (s *OAuthService) ExchangeCodeForTokens(ctx context.Context, cmd port.ExchangeCodeForTokensCommand) (*model.TokenSetResponse, error) {
+	tokens, err := s.exchangeCodeForTokens(ctx, cmd)
+	if err != nil {
+		err = s.auditTokenRefused(ctx, tenantOfGrant(cmd.Tenant, cmd.TenantID), cmd.ClientID, model.GrantTypeAuthorizationCode, err)
+	}
+	return tokens, err
+}
+
+func (s *OAuthService) RotateRefreshToken(ctx context.Context, cmd port.RotateRefreshTokenCommand) (*model.TokenSetResponse, error) {
+	tokens, err := s.rotateRefreshToken(ctx, cmd)
+	if err != nil {
+		err = s.auditTokenRefused(ctx, tenantOfGrant(cmd.Tenant, cmd.TenantID), cmd.ClientID, model.GrantTypeRefreshToken, err)
+	}
+	return tokens, err
+}
+
+func (s *OAuthService) ExchangeExternalToken(ctx context.Context, tenantID uuid.UUID, clientID, subjectToken string, subjectTokenType model.TokenType) (*model.TokenSetResponse, error) {
+	tokens, err := s.exchangeExternalToken(ctx, tenantID, clientID, subjectToken, subjectTokenType)
+	if err != nil {
+		err = s.auditTokenRefused(ctx, tenantOfGrant(nil, tenantID), clientID, model.GrantTypeTokenExchange, err)
+	}
+	return tokens, err
+}
+
+func (s *OAuthService) ExchangeClientCredentials(ctx context.Context, cmd port.ExchangeClientCredentialsCommand) (*model.TokenSetResponse, error) {
+	tokens, err := s.exchangeClientCredentials(ctx, cmd)
+	if err != nil {
+		err = s.auditTokenRefused(ctx, tenantOfGrant(cmd.Tenant, cmd.TenantID), cmd.ClientID, model.GrantTypeClientCredentials, err)
+	}
+	return tokens, err
+}
+
+// tenantOfGrant is the tenant of a request for the event of its refusal: the one the request carried, or just its id, which
+// is all that is known when the refusal was that the tenant could not be used.
+func tenantOfGrant(tenant *model.Tenant, id uuid.UUID) *model.Tenant {
+	if tenant != nil {
+		return tenant
+	}
+	return &model.Tenant{ID: id}
 }

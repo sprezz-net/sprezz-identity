@@ -1339,7 +1339,7 @@ Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is
 `account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
-`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`.
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`, and `RequestAuthorizationCodeEvent`, `PushedAuthorizationRequestEvent`, `AuthorizationDeniedEvent`, `IssueTokenEvent` and `IssueTokenFailedEvent`.
 
 **The four refusals** are noisy (an attacker makes them at will), so they are stored in the noisy partitions, kept for
 `audit.retention_noisy` (90 days by default), and throttled. What each records, and what it does not:
@@ -1366,6 +1366,39 @@ attacking it. The HTTP adapter finds that tenant once and keeps it; when it cann
 for a minute, so that a refused request never becomes a database lookup, and the event goes to the log without a tenant
 (the table needs one).
 
+**A success and its refusal are two names.** The retention class, the throttle and the background queue are decided by
+the name of an event, so a refusal that an attacker can repeat has a name of its own and lands in the noisy class (90
+days, throttled), while the success is a legitimate action and is kept 400 days: `SignOnEvent` and `SignOnFailedEvent`,
+`IssueTokenEvent` and `IssueTokenFailedEvent`, and so on. The name, not a field, decides the class, so a publisher cannot
+put an attacker-made event in the long-lived class by mistake. Both carry `outcome` and a `reason` code.
+
+**The OAuth flows.** These events are published after the action succeeded, not inside a transaction (the admin events
+are, because they prove a change; these describe what the protocol did). A crash between the action and the event leaves
+the action without its event, and the log line is then the only record.
+
+- `RequestAuthorizationCodeEvent`: a code was issued: the client, the user (as target), the scopes, whether it is bound to
+  a PKCE challenge, the session, the provider, the ACR and the redirect URI as scheme, host and path. **Never the code**,
+  the state or the nonce.
+- `PushedAuthorizationRequestEvent`: a pushed request was accepted: the client, the scopes, PKCE, the redirect. **Never the
+  `request_uri`**, which is a one-time handle to the request, like a code.
+- `IssueTokenEvent`: tokens were issued, **for every grant** (`details.grant_type`: `authorization_code`,
+  `refresh_token`, `client_credentials` or the token exchange). It is published by the one function all grants end in, so
+  there is one event per issuance and "every token ever issued" is one query. It records the jti of the access token, the
+  token family of the refresh token, the scopes, the audiences, whether the tokens are bound to a key, whether an ID token
+  and a refresh token were issued, the expiry, and for an exchange the type of the subject token and its external issuer.
+  The actor is the client and the target is the user; a machine token has no target. **Never a token, or a hash of one.**
+  A refresh that continues a family has the family of the token before it, so a lineage is one query too.
+- `IssueTokenFailedEvent`: a token request was refused, with the grant and a code (`invalid_client`, `invalid_grant`,
+  `invalid_request`, `unsupported_grant_type`, `client_disabled`, `pkce_verifier_refused`). A refusal that is an event of
+  its own is not published again: a DPoP proof (`DPoPProofRejectedEvent`) and the replay of a refresh token
+  (`RefreshTokenReuseDetectedEvent`). A failure of the server is not a refusal and is not published.
+- `AuthorizationDeniedEvent`: a request at `/authorize` or `/par` was refused and has no event of its own: a client that
+  is unknown or switched off, scopes outside the group, a `request_uri` that is not valid or was used, a pushed request
+  without client authentication. `details.kind` is `authorize` or `par`. The refusals of the redirect target and of PKCE
+  are `RedirectURIRejectedEvent` and `PKCEValidationFailedEvent`, and are not repeated.
+- `RefreshTokenRotatedEvent`, `ClientCredentialsGrantEvent` and `TokenExchangeEvent` do not exist: they would have said
+  what `IssueTokenEvent` says with a `grant_type`.
+
 **Reuse of a refresh token.** Revoking the family deletes its tokens, so the first replay is the one that is detected and is one event per theft; later attempts with the same token find nothing and are refused as an unknown token. The event names the family and the session, never the token or a part of it, and its outcome is `failure` (not `denied`) when the family could not be revoked.
 
 **The `rekey` command** publishes only a run that writes (`-apply`): a dry run changes nothing and must not leave a record that says it did. A run is started once, in the trail of the administrative tenant; each tenant that changed, or failed, is told in its own trail, with counts and a failure code and never a key, a nonce or the text of an error. The command writes to the table itself (not through the queue, which is for events an attacker can repeat), so its events are stored before it exits. The actor is `system` / `rekey-command`: nothing in the process knows which operator ran it.
@@ -1377,10 +1410,9 @@ for a minute, so that a refused request never becomes a database lookup, and the
   `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
-- OAuth: `RequestAuthorizationCodeEvent`, `AuthorizationDeniedEvent`, `PushedAuthorizationRequestEvent`,
-  `ConsentGrantedEvent`, `ConsentRevokedEvent`, `IssueTokenEvent`, `RefreshTokenRotatedEvent`,
-  `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
-  `TokenExchangeEvent`, `ClientCredentialsGrantEvent`, `DynamicClientRegisteredEvent`.
+- OAuth: `ConsentGrantedEvent` and `ConsentRevokedEvent` (nothing asks a user for consent yet, so there is nothing to
+  publish; they come with a consent screen), `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
+  `DynamicClientRegisteredEvent`.
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,

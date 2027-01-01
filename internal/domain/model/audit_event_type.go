@@ -43,14 +43,15 @@ const (
 
 // OAuth 2.0 and OpenID Connect.
 const (
+	// IssueTokenEvent is every issuance of tokens, whatever the grant: details.grant_type says which (authorization_code,
+	// refresh_token, client_credentials or token exchange). One event per action, so that "every token ever issued" is one
+	// query; the refusals are IssueTokenFailedEvent.
 	IssueTokenEvent                AuditEventType = "IssueTokenEvent"
-	RefreshTokenRotatedEvent       AuditEventType = "RefreshTokenRotatedEvent"
+	IssueTokenFailedEvent          AuditEventType = "IssueTokenFailedEvent"
 	RefreshTokenReuseDetectedEvent AuditEventType = "RefreshTokenReuseDetectedEvent"
 	RevokeTokenEvent               AuditEventType = "RevokeTokenEvent"
 	IntrospectTokenEvent           AuditEventType = "IntrospectTokenEvent"
 	UserInfoRequestEvent           AuditEventType = "UserInfoRequestEvent"
-	TokenExchangeEvent             AuditEventType = "TokenExchangeEvent"
-	ClientCredentialsGrantEvent    AuditEventType = "ClientCredentialsGrantEvent"
 	DynamicClientRegisteredEvent   AuditEventType = "DynamicClientRegisteredEvent"
 )
 
@@ -90,6 +91,8 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	CrossSiteRequestRefusedEvent:    {},
 	OversizedRequestRefusedEvent:    {},
 	RedirectURIRejectedEvent:        {},
+	AuthorizationDeniedEvent:        {},
+	IssueTokenFailedEvent:           {},
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

@@ -27,7 +27,7 @@ func TestAudit_ReusingARefreshTokenIsPublishedAsCritical(t *testing.T) {
 	first := w.signIn("openid", "offline_access")
 	_, err := w.refresh(first.RefreshToken)
 	require.NoError(t, err)
-	assert.Empty(t, sink.types(), "a normal rotation says nothing")
+	assert.NotContains(t, sink.types(), model.RefreshTokenReuseDetectedEvent, "a normal rotation is an issuance, not a reuse")
 
 	_, err = w.refresh(first.RefreshToken)
 
@@ -83,7 +83,7 @@ func TestAudit_OnlyTheFirstReplayIsAReuseBecauseTheFamilyIsGoneAfterIt(t *testin
 	_, err = w.refresh(child.RefreshToken)
 	require.ErrorIs(t, err, port.ErrInvalidGrant, "and the child of the family is gone too: the real holder signs in again")
 
-	assert.Len(t, sink.events, 1)
+	assert.Len(t, sink.ofTypeIn(model.RefreshTokenReuseDetectedEvent), 1)
 }
 
 // A token presented by another client, or one that has expired, is refused but is not a reuse: nothing was replayed.
@@ -99,7 +99,8 @@ func TestAudit_ARefusedRefreshThatIsNotAReplayPublishesNoReuse(t *testing.T) {
 	_, err = w.refresh("not-a-token")
 	require.ErrorIs(t, err, port.ErrInvalidGrant)
 
-	assert.Empty(t, sink.types())
+	assert.NotContains(t, sink.types(), model.RefreshTokenReuseDetectedEvent)
+	assert.Len(t, sink.ofTypeIn(model.IssueTokenFailedEvent), 2, "they are refusals, and are published as such")
 }
 
 // A family that cannot be revoked is the worst case, and it must be in the trail as a failure and not as a success.

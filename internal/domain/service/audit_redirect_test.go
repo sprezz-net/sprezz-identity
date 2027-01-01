@@ -101,7 +101,7 @@ func TestAudit_ARegisteredRedirectPublishesNothing(t *testing.T) {
 
 	require.NoError(t, w.authorizeTo("https://app.example.com/cb"))
 
-	assert.Empty(t, sink.types(), "the side of the false positive: the common case is silent")
+	assert.Equal(t, []model.AuditEventType{model.RequestAuthorizationCodeEvent}, sink.types(), "the side of the false positive: a registered redirect is a code that was issued, and no refusal")
 }
 
 func TestAudit_ARefusedRedirectWithoutAClientIsAnonymous(t *testing.T) {

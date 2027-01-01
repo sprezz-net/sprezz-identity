@@ -104,7 +104,7 @@ func TestAudit_AClientThatUsesPKCEPublishesNothing(t *testing.T) {
 	_, err := w.authorize(pkceChallenge, "S256")
 
 	require.NoError(t, err)
-	assert.Empty(t, sink.types())
+	assert.Equal(t, []model.AuditEventType{model.RequestAuthorizationCodeEvent}, sink.types(), "a client that uses PKCE is a code that was issued, and no PKCE event")
 }
 
 func TestAudit_ADPoPRefusalIsPublishedButAServerFailureIsNot(t *testing.T) {

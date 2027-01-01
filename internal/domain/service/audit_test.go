@@ -36,6 +36,19 @@ func (r *recordingEvent) types() []model.AuditEventType {
 	return out
 }
 
+// ofTypeIn is every event of a type, in the order they were published.
+func (r *recordingEvent) ofTypeIn(kind model.AuditEventType) []port.AuditEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var found []port.AuditEvent
+	for _, e := range r.events {
+		if e.Type == kind {
+			found = append(found, e)
+		}
+	}
+	return found
+}
+
 func (r *recordingEvent) only(t *testing.T, kind model.AuditEventType) port.AuditEvent {
 	t.Helper()
 	r.mu.Lock()

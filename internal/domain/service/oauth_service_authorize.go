@@ -17,7 +17,7 @@ import (
 
 // ProcessAuthorizeRequest coordinates the multi-stage validation, parameters consolidation,
 // and execution routing for standard browser-initiated authorization requests.
-func (s *OAuthService) ProcessAuthorizeRequest(ctx context.Context, cmd port.AuthorizeRequestCommand) (*port.AuthorizeExecutionResult, error) {
+func (s *OAuthService) processAuthorizeRequest(ctx context.Context, cmd port.AuthorizeRequestCommand) (*port.AuthorizeExecutionResult, error) {
 	if cmd.RequestURI != "" {
 		if !strings.HasPrefix(cmd.RequestURI, model.URIPrefixPAR) {
 			return nil, fmt.Errorf("%w: invalid request_uri scheme prefix", port.ErrInvalidRequest)
@@ -216,6 +216,7 @@ func (s *OAuthService) ProcessAuthorizeRequest(ctx context.Context, cmd port.Aut
 	if err := s.saveAuthSession(ctx, authSession); err != nil {
 		return nil, fmt.Errorf("oauth_service: authorization code storage failure: %w", err)
 	}
+	s.auditCodeIssued(ctx, tenant, authSession)
 
 	v := url.Values{}
 	v.Set("code", code)
@@ -258,7 +259,7 @@ func (s *OAuthService) getAndConsumePAR(ctx context.Context, tenantID uuid.UUID,
 
 // ProcessPushedAuthorization executes standard RFC 9126 parameters harvesting, whitelisting,
 // and commits short-lived allocation markers back to transactional caching stores.
-func (s *OAuthService) ProcessPushedAuthorization(ctx context.Context, cmd port.PushedAuthCommand) (*port.PushedAuthResponse, error) {
+func (s *OAuthService) processPushedAuthorization(ctx context.Context, cmd port.PushedAuthCommand) (*port.PushedAuthResponse, error) {
 	// 1. Enforce strict confidential client authentication gating per RFC 9126 Section 2
 	if !cmd.IsClientAuthenticated {
 		return nil, fmt.Errorf("%w: pushed authorization requests mandate client authentication", port.ErrInvalidClient)
@@ -344,6 +345,7 @@ func (s *OAuthService) ProcessPushedAuthorization(ctx context.Context, cmd port.
 	if err := s.savePAR(ctx, parRecord); err != nil {
 		return nil, fmt.Errorf("oauth_service: failed to commit pushed authorization markers: %w", err)
 	}
+	s.auditPushedRequest(ctx, tenant, parRecord)
 
 	return &port.PushedAuthResponse{
 		RequestURI: requestURI,
@@ -541,4 +543,24 @@ func (s *OAuthService) provisionUserProfile(ctx context.Context, tenantID uuid.U
 		return nil, fmt.Errorf("failed to JIT provision user profile in oauth_service: %w", err)
 	}
 	return profile, nil
+}
+
+// ProcessAuthorizeRequest is the authorization endpoint. A refusal that has no event of its own (a client that is unknown or
+// switched off, scopes outside the group, a request_uri that is not valid) is published as an AuthorizationDeniedEvent; the
+// refusals of the redirect target and of PKCE are events of their own, and are not repeated.
+func (s *OAuthService) ProcessAuthorizeRequest(ctx context.Context, cmd port.AuthorizeRequestCommand) (*port.AuthorizeExecutionResult, error) {
+	result, err := s.processAuthorizeRequest(ctx, cmd)
+	if err != nil {
+		s.auditAuthorizationDenied(ctx, cmd.TenantID, cmd.ClientID, deniedKindAuthorize, err)
+	}
+	return result, err
+}
+
+// ProcessPushedAuthorization is the pushed authorization endpoint, with the same rule for its refusals.
+func (s *OAuthService) ProcessPushedAuthorization(ctx context.Context, cmd port.PushedAuthCommand) (*port.PushedAuthResponse, error) {
+	response, err := s.processPushedAuthorization(ctx, cmd)
+	if err != nil {
+		s.auditAuthorizationDenied(ctx, cmd.TenantID, cmd.ClientID, deniedKindPAR, err)
+	}
+	return response, err
 }

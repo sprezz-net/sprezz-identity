@@ -36,9 +36,13 @@ type mintTokensCommand struct {
 	ExistingTokenFamilyID string
 	OverrideAudiences     []string
 	IsMachineToMachine    bool
-	Application           *model.Application
-	ApplicationProfile    *model.ApplicationProfile
-	ApplicationGroup      *model.ApplicationGroup
+	// Grant is the grant that asks for the tokens, for the event of their issuance.
+	Grant model.GrantType
+	// AuditExtra is what the event of a grant adds to what every grant says (the issuer of an exchanged token, say).
+	AuditExtra         map[string]string
+	Application        *model.Application
+	ApplicationProfile *model.ApplicationProfile
+	ApplicationGroup   *model.ApplicationGroup
 }
 
 type OAuthService struct {
