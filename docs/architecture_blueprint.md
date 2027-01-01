@@ -1494,6 +1494,19 @@ family of each) and the unexchanged authorization codes that were issued through
 provider but nothing ties them to its row, so without this a token of a provider that was removed would go on refreshing. It runs in
 the transaction of the delete, with the event, so a delete that cannot be recorded leaves the provider and its grants as they were.
 
+**The rules are held by a test.** `TestAdminGuard_*` (`admin_guard_test.go`) reads the ports of the administration and the source of
+the services and fails when a method that changes something (every method of an administration port that is not a read: `Get`, `List`,
+`Describe`, `Discover`) takes no command with an `Actor`, never checks the actor (`authorizeTenantActor`, `authorize` or `Validate`), or
+never reaches a place that publishes an event (`publishAdminChange`, `appendAdminChange`, or the helpers built on them). It follows
+the calls of the method by name, inside its own service and the functions of the package, so a method that reaches its event through
+a helper passes and one that only delegates to another service has to be named in `eventDelegates`. A method may be exempt, by name, in
+`adminAllowList`, with the reason, and the list is empty. A port that is new must be classified (`adminPorts`, which is guarded, or
+`notAdminPorts`, with the reason), so a use case is not added without someone deciding which it is, and `TenantUseCase`, which
+changes a tenant with no actor of its own, is kept safe by a test that no adapter calls it around `AdminTenantUseCase`. The guard
+checks that a method has a way to publish, not that every path does: the tests of each change look at the paths. It was checked by
+breaking the rules on purpose (a delete without the actor check, a delete without the event), and a test gives it a use case that
+breaks each rule in turn.
+
 **Sessions that ended by time.** Nobody ends such a session, so there is no actor and no single moment: the event is a count.
 `service.SessionJanitor` runs on the tick of the pruning worker. It asks the storage to remove the sessions past their
 absolute or idle deadline (`SweepExpiredSSOSessions`, one `DELETE ... RETURNING` grouped by tenant and kind) and publishes one
