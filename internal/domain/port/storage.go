@@ -96,9 +96,16 @@ type Storage interface {
 	// to extract only the target application nodes and logout destinations utilized during that specific browser lifecycle.
 	GetApplicationsLogoutContextBySession(ctx context.Context, tenantUUID uuid.UUID, sessionID string) ([]model.Application, error)
 
-	// PruneExpiredTokens clears out stale cache partitions across all operational session tables,
-	// now including automated cleanup of orphaned client sessions records on 15-minute ticks.
+	// PruneExpiredTokens clears out stale cache partitions across the operational tables, and the links of browser sessions
+	// that are gone to their clients. It does not remove browser sessions: SweepExpiredSSOSessions does, and counts them.
 	PruneExpiredTokens(ctx context.Context) error
+
+	// SweepExpiredSSOSessions removes the browser sessions past their absolute or idle deadline and says how many signed-in ones
+	// ended of each kind for each tenant. Each session is removed, and so counted, by one caller when nodes sweep at once. A
+	// pending session (a sign-in that was never finished) is removed and not counted. It is the only thing that removes sessions by
+	// time, so none is removed without being counted. The links of the removed sessions to their clients are removed by
+	// PruneExpiredTokens, which runs after it.
+	SweepExpiredSSOSessions(ctx context.Context) ([]ExpiredSessions, error)
 
 	// SaveOutboundHandshake persists the transient protocol tracking parameters (PKCE/State)
 	// for any ongoing inbound or outbound OIDC federation handshake transaction.

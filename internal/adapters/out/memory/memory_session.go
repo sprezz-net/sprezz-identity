@@ -166,12 +166,7 @@ func (s *Storage) PruneExpiredTokens(ctx context.Context) error {
 			delete(s.parSessions, k)
 		}
 	}
-	for k, sess := range s.ssoSessions {
-		if !sess.ExpiresAt.After(now) || !sess.IdleExpiresAt.After(now) {
-			delete(s.ssoSessions, k)
-			s.deleteFlowsOfSessionLocked(sess.ID)
-		}
-	}
+	// The browser sessions past their deadline are swept by SweepExpiredSSOSessions, which counts them.
 	for k, exp := range s.dpopProofs {
 		if now.After(exp) {
 			delete(s.dpopProofs, k)
@@ -179,6 +174,48 @@ func (s *Storage) PruneExpiredTokens(ctx context.Context) error {
 	}
 	s.pruneClientSessionsLocked()
 	return nil
+}
+
+// SweepExpiredSSOSessions removes the browser sessions past their deadline, as the database does, and counts the signed-in ones
+// per tenant and reason. A pending session is removed and not counted. One that is past both deadlines is absolute.
+func (s *Storage) SweepExpiredSSOSessions(ctx context.Context) ([]port.ExpiredSessions, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	type key struct {
+		tenant uuid.UUID
+		reason string
+	}
+	counts := map[key]int64{}
+	for k, sess := range s.ssoSessions {
+		absolute := !sess.ExpiresAt.After(now)
+		if !absolute && sess.IdleExpiresAt.After(now) {
+			continue
+		}
+		delete(s.ssoSessions, k)
+		s.deleteFlowsOfSessionLocked(sess.ID)
+		if sess.State != model.SSOSessionActive {
+			continue
+		}
+		reason := model.SessionExpiredIdle
+		if absolute {
+			reason = model.SessionExpiredAbsolute
+		}
+		counts[key{sess.TenantID, reason}]++
+	}
+	out := make([]port.ExpiredSessions, 0, len(counts))
+	for k, n := range counts {
+		domain := ""
+		for _, tenant := range s.tenants { // keyed by domain
+			if tenant.ID == k.tenant {
+				domain = tenant.Domain
+				break
+			}
+		}
+		out = append(out, port.ExpiredSessions{TenantID: k.tenant, TenantDomain: domain, Reason: k.reason, Count: n})
+	}
+	s.pruneClientSessionsLocked()
+	return out, nil
 }
 
 // pruneClientSessionsLocked drops the links of browser sessions that no longer exist, as the pruning of the database does

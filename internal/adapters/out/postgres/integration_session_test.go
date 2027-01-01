@@ -106,6 +106,9 @@ func TestIntegration_TheLinksOfASessionLastAsLongAsTheSessionDoes(t *testing.T) 
 	_, err := w.s.pool.Exec(ctx, `UPDATE sso_sessions SET expires_at = NOW() - interval '1 minute' WHERE id = $1::uuid`, expired)
 	require.NoError(t, err)
 
+	// the worker sweeps the sessions and then prunes, and the links go after the sessions they belong to
+	_, err = w.s.SweepExpiredSSOSessions(ctx)
+	require.NoError(t, err)
 	require.NoError(t, w.s.PruneExpiredTokens(ctx))
 
 	stillThere, err := w.s.GetApplicationsLogoutContextBySession(ctx, w.tn.id, live.String())

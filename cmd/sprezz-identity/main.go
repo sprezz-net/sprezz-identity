@@ -336,7 +336,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 	}
 
 	// 7. Start the continuous asynchronous background loop worker instances
-	startTokenPruningWorker(ctx, storage, cfg.IdentityServer.TokenPruningInterval)
+	startTokenPruningWorker(ctx, storage, cfg.IdentityServer.TokenPruningInterval, service.NewSessionJanitor(storage, sysClock).WithEvent(audit))
 	startAuditRetention(ctx, cfg, storage, owner, db, audit, sysClock)
 	startKeyMaintenanceWorker(ctx, cryptoSigner, port.KeyPolicy{
 		RotationInterval: cfg.IdentityServer.KeyRotationInterval,
@@ -420,13 +420,25 @@ type tokenPruner interface {
 	PruneExpiredTokens(ctx context.Context) error
 }
 
-func startTokenPruningWorker(ctx context.Context, storage tokenPruner, interval time.Duration) {
+// sessionSweeper ends the browser sessions that are past their deadline and publishes how many ended (service.SessionJanitor).
+type sessionSweeper interface {
+	Sweep(ctx context.Context) error
+}
+
+// startTokenPruningWorker prunes on every tick. The sessions are swept first when there is a sweeper: the links of the sessions
+// it removes are pruned by the step after it. A failed sweep is said and does not stop the pruning, and the other way round.
+func startTokenPruningWorker(ctx context.Context, storage tokenPruner, interval time.Duration, sweepers ...sessionSweeper) {
 	ticker := time.NewTicker(interval)
 	go func() {
 		log.Printf("Starting background pruning worker for expired tokens and stale sessions (interval: %v)...", interval)
 		for {
 			select {
 			case <-ticker.C:
+				for _, sweeper := range sweepers {
+					if err := sweeper.Sweep(ctx); err != nil {
+						log.Printf("Error during background session sweep: %v", err)
+					}
+				}
 				if err := storage.PruneExpiredTokens(ctx); err != nil {
 					log.Printf("Error during background token/session pruning: %v", err)
 				} else {

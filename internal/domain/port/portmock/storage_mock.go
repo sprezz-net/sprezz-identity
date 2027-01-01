@@ -435,6 +435,13 @@ type StorageMock struct {
 	beforeSaveUserProfileCounter uint64
 	SaveUserProfileMock          mStorageMockSaveUserProfile
 
+	funcSweepExpiredSSOSessions          func(ctx context.Context) (ea1 []mm_port.ExpiredSessions, err error)
+	funcSweepExpiredSSOSessionsOrigin    string
+	inspectFuncSweepExpiredSSOSessions   func(ctx context.Context)
+	afterSweepExpiredSSOSessionsCounter  uint64
+	beforeSweepExpiredSSOSessionsCounter uint64
+	SweepExpiredSSOSessionsMock          mStorageMockSweepExpiredSSOSessions
+
 	funcTouchSSOSession          func(ctx context.Context, tenantID uuid.UUID, tokenHash []byte, lastSeenAt time.Time, idleExpiresAt time.Time) (err error)
 	funcTouchSSOSessionOrigin    string
 	inspectFuncTouchSSOSession   func(ctx context.Context, tenantID uuid.UUID, tokenHash []byte, lastSeenAt time.Time, idleExpiresAt time.Time)
@@ -648,6 +655,9 @@ func NewStorageMock(t minimock.Tester) *StorageMock {
 
 	m.SaveUserProfileMock = mStorageMockSaveUserProfile{mock: m}
 	m.SaveUserProfileMock.callArgs = []*StorageMockSaveUserProfileParams{}
+
+	m.SweepExpiredSSOSessionsMock = mStorageMockSweepExpiredSSOSessions{mock: m}
+	m.SweepExpiredSSOSessionsMock.callArgs = []*StorageMockSweepExpiredSSOSessionsParams{}
 
 	m.TouchSSOSessionMock = mStorageMockTouchSSOSession{mock: m}
 	m.TouchSSOSessionMock.callArgs = []*StorageMockTouchSSOSessionParams{}
@@ -22743,6 +22753,318 @@ func (m *StorageMock) MinimockSaveUserProfileInspect() {
 	}
 }
 
+type mStorageMockSweepExpiredSSOSessions struct {
+	optional           bool
+	mock               *StorageMock
+	defaultExpectation *StorageMockSweepExpiredSSOSessionsExpectation
+	expectations       []*StorageMockSweepExpiredSSOSessionsExpectation
+
+	callArgs []*StorageMockSweepExpiredSSOSessionsParams
+	mutex    sync.RWMutex
+
+	expectedInvocations       uint64
+	expectedInvocationsOrigin string
+}
+
+// StorageMockSweepExpiredSSOSessionsExpectation specifies expectation struct of the Storage.SweepExpiredSSOSessions
+type StorageMockSweepExpiredSSOSessionsExpectation struct {
+	mock               *StorageMock
+	params             *StorageMockSweepExpiredSSOSessionsParams
+	paramPtrs          *StorageMockSweepExpiredSSOSessionsParamPtrs
+	expectationOrigins StorageMockSweepExpiredSSOSessionsExpectationOrigins
+	results            *StorageMockSweepExpiredSSOSessionsResults
+	returnOrigin       string
+	Counter            uint64
+}
+
+// StorageMockSweepExpiredSSOSessionsParams contains parameters of the Storage.SweepExpiredSSOSessions
+type StorageMockSweepExpiredSSOSessionsParams struct {
+	ctx context.Context
+}
+
+// StorageMockSweepExpiredSSOSessionsParamPtrs contains pointers to parameters of the Storage.SweepExpiredSSOSessions
+type StorageMockSweepExpiredSSOSessionsParamPtrs struct {
+	ctx *context.Context
+}
+
+// StorageMockSweepExpiredSSOSessionsResults contains results of the Storage.SweepExpiredSSOSessions
+type StorageMockSweepExpiredSSOSessionsResults struct {
+	ea1 []mm_port.ExpiredSessions
+	err error
+}
+
+// StorageMockSweepExpiredSSOSessionsOrigins contains origins of expectations of the Storage.SweepExpiredSSOSessions
+type StorageMockSweepExpiredSSOSessionsExpectationOrigins struct {
+	origin    string
+	originCtx string
+}
+
+// Marks this method to be optional. The default behavior of any method with Return() is '1 or more', meaning
+// the test will fail minimock's automatic final call check if the mocked method was not called at least once.
+// Optional() makes method check to work in '0 or more' mode.
+// It is NOT RECOMMENDED to use this option unless you really need it, as default behaviour helps to
+// catch the problems when the expected method call is totally skipped during test run.
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Optional() *mStorageMockSweepExpiredSSOSessions {
+	mmSweepExpiredSSOSessions.optional = true
+	return mmSweepExpiredSSOSessions
+}
+
+// Expect sets up expected params for Storage.SweepExpiredSSOSessions
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Expect(ctx context.Context) *mStorageMockSweepExpiredSSOSessions {
+	if mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessions != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("StorageMock.SweepExpiredSSOSessions mock is already set by Set")
+	}
+
+	if mmSweepExpiredSSOSessions.defaultExpectation == nil {
+		mmSweepExpiredSSOSessions.defaultExpectation = &StorageMockSweepExpiredSSOSessionsExpectation{}
+	}
+
+	if mmSweepExpiredSSOSessions.defaultExpectation.paramPtrs != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("StorageMock.SweepExpiredSSOSessions mock is already set by ExpectParams functions")
+	}
+
+	mmSweepExpiredSSOSessions.defaultExpectation.params = &StorageMockSweepExpiredSSOSessionsParams{ctx}
+	mmSweepExpiredSSOSessions.defaultExpectation.expectationOrigins.origin = minimock.CallerInfo(1)
+	for _, e := range mmSweepExpiredSSOSessions.expectations {
+		if minimock.Equal(e.params, mmSweepExpiredSSOSessions.defaultExpectation.params) {
+			mmSweepExpiredSSOSessions.mock.t.Fatalf("Expectation set by When has same params: %#v", *mmSweepExpiredSSOSessions.defaultExpectation.params)
+		}
+	}
+
+	return mmSweepExpiredSSOSessions
+}
+
+// ExpectCtxParam1 sets up expected param ctx for Storage.SweepExpiredSSOSessions
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) ExpectCtxParam1(ctx context.Context) *mStorageMockSweepExpiredSSOSessions {
+	if mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessions != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("StorageMock.SweepExpiredSSOSessions mock is already set by Set")
+	}
+
+	if mmSweepExpiredSSOSessions.defaultExpectation == nil {
+		mmSweepExpiredSSOSessions.defaultExpectation = &StorageMockSweepExpiredSSOSessionsExpectation{}
+	}
+
+	if mmSweepExpiredSSOSessions.defaultExpectation.params != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("StorageMock.SweepExpiredSSOSessions mock is already set by Expect")
+	}
+
+	if mmSweepExpiredSSOSessions.defaultExpectation.paramPtrs == nil {
+		mmSweepExpiredSSOSessions.defaultExpectation.paramPtrs = &StorageMockSweepExpiredSSOSessionsParamPtrs{}
+	}
+	mmSweepExpiredSSOSessions.defaultExpectation.paramPtrs.ctx = &ctx
+	mmSweepExpiredSSOSessions.defaultExpectation.expectationOrigins.originCtx = minimock.CallerInfo(1)
+
+	return mmSweepExpiredSSOSessions
+}
+
+// Inspect accepts an inspector function that has same arguments as the Storage.SweepExpiredSSOSessions
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Inspect(f func(ctx context.Context)) *mStorageMockSweepExpiredSSOSessions {
+	if mmSweepExpiredSSOSessions.mock.inspectFuncSweepExpiredSSOSessions != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("Inspect function is already set for StorageMock.SweepExpiredSSOSessions")
+	}
+
+	mmSweepExpiredSSOSessions.mock.inspectFuncSweepExpiredSSOSessions = f
+
+	return mmSweepExpiredSSOSessions
+}
+
+// Return sets up results that will be returned by Storage.SweepExpiredSSOSessions
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Return(ea1 []mm_port.ExpiredSessions, err error) *StorageMock {
+	if mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessions != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("StorageMock.SweepExpiredSSOSessions mock is already set by Set")
+	}
+
+	if mmSweepExpiredSSOSessions.defaultExpectation == nil {
+		mmSweepExpiredSSOSessions.defaultExpectation = &StorageMockSweepExpiredSSOSessionsExpectation{mock: mmSweepExpiredSSOSessions.mock}
+	}
+	mmSweepExpiredSSOSessions.defaultExpectation.results = &StorageMockSweepExpiredSSOSessionsResults{ea1, err}
+	mmSweepExpiredSSOSessions.defaultExpectation.returnOrigin = minimock.CallerInfo(1)
+	return mmSweepExpiredSSOSessions.mock
+}
+
+// Set uses given function f to mock the Storage.SweepExpiredSSOSessions method
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Set(f func(ctx context.Context) (ea1 []mm_port.ExpiredSessions, err error)) *StorageMock {
+	if mmSweepExpiredSSOSessions.defaultExpectation != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("Default expectation is already set for the Storage.SweepExpiredSSOSessions method")
+	}
+
+	if len(mmSweepExpiredSSOSessions.expectations) > 0 {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("Some expectations are already set for the Storage.SweepExpiredSSOSessions method")
+	}
+
+	mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessions = f
+	mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessionsOrigin = minimock.CallerInfo(1)
+	return mmSweepExpiredSSOSessions.mock
+}
+
+// When sets expectation for the Storage.SweepExpiredSSOSessions which will trigger the result defined by the following
+// Then helper
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) When(ctx context.Context) *StorageMockSweepExpiredSSOSessionsExpectation {
+	if mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessions != nil {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("StorageMock.SweepExpiredSSOSessions mock is already set by Set")
+	}
+
+	expectation := &StorageMockSweepExpiredSSOSessionsExpectation{
+		mock:               mmSweepExpiredSSOSessions.mock,
+		params:             &StorageMockSweepExpiredSSOSessionsParams{ctx},
+		expectationOrigins: StorageMockSweepExpiredSSOSessionsExpectationOrigins{origin: minimock.CallerInfo(1)},
+	}
+	mmSweepExpiredSSOSessions.expectations = append(mmSweepExpiredSSOSessions.expectations, expectation)
+	return expectation
+}
+
+// Then sets up Storage.SweepExpiredSSOSessions return parameters for the expectation previously defined by the When method
+func (e *StorageMockSweepExpiredSSOSessionsExpectation) Then(ea1 []mm_port.ExpiredSessions, err error) *StorageMock {
+	e.results = &StorageMockSweepExpiredSSOSessionsResults{ea1, err}
+	return e.mock
+}
+
+// Times sets number of times Storage.SweepExpiredSSOSessions should be invoked
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Times(n uint64) *mStorageMockSweepExpiredSSOSessions {
+	if n == 0 {
+		mmSweepExpiredSSOSessions.mock.t.Fatalf("Times of StorageMock.SweepExpiredSSOSessions mock can not be zero")
+	}
+	mm_atomic.StoreUint64(&mmSweepExpiredSSOSessions.expectedInvocations, n)
+	mmSweepExpiredSSOSessions.expectedInvocationsOrigin = minimock.CallerInfo(1)
+	return mmSweepExpiredSSOSessions
+}
+
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) invocationsDone() bool {
+	if len(mmSweepExpiredSSOSessions.expectations) == 0 && mmSweepExpiredSSOSessions.defaultExpectation == nil && mmSweepExpiredSSOSessions.mock.funcSweepExpiredSSOSessions == nil {
+		return true
+	}
+
+	totalInvocations := mm_atomic.LoadUint64(&mmSweepExpiredSSOSessions.mock.afterSweepExpiredSSOSessionsCounter)
+	expectedInvocations := mm_atomic.LoadUint64(&mmSweepExpiredSSOSessions.expectedInvocations)
+
+	return totalInvocations > 0 && (expectedInvocations == 0 || expectedInvocations == totalInvocations)
+}
+
+// SweepExpiredSSOSessions implements mm_port.Storage
+func (mmSweepExpiredSSOSessions *StorageMock) SweepExpiredSSOSessions(ctx context.Context) (ea1 []mm_port.ExpiredSessions, err error) {
+	mm_atomic.AddUint64(&mmSweepExpiredSSOSessions.beforeSweepExpiredSSOSessionsCounter, 1)
+	defer mm_atomic.AddUint64(&mmSweepExpiredSSOSessions.afterSweepExpiredSSOSessionsCounter, 1)
+
+	mmSweepExpiredSSOSessions.t.Helper()
+
+	if mmSweepExpiredSSOSessions.inspectFuncSweepExpiredSSOSessions != nil {
+		mmSweepExpiredSSOSessions.inspectFuncSweepExpiredSSOSessions(ctx)
+	}
+
+	mm_params := StorageMockSweepExpiredSSOSessionsParams{ctx}
+
+	// Record call args
+	mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.mutex.Lock()
+	mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.callArgs = append(mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.callArgs, &mm_params)
+	mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.mutex.Unlock()
+
+	for _, e := range mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.expectations {
+		if minimock.Equal(*e.params, mm_params) {
+			mm_atomic.AddUint64(&e.Counter, 1)
+			return e.results.ea1, e.results.err
+		}
+	}
+
+	if mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation != nil {
+		mm_atomic.AddUint64(&mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation.Counter, 1)
+		mm_want := mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation.params
+		mm_want_ptrs := mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation.paramPtrs
+
+		mm_got := StorageMockSweepExpiredSSOSessionsParams{ctx}
+
+		if mm_want_ptrs != nil {
+
+			if mm_want_ptrs.ctx != nil && !minimock.Equal(*mm_want_ptrs.ctx, mm_got.ctx) {
+				mmSweepExpiredSSOSessions.t.Errorf("StorageMock.SweepExpiredSSOSessions got unexpected parameter ctx, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+					mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation.expectationOrigins.originCtx, *mm_want_ptrs.ctx, mm_got.ctx, minimock.Diff(*mm_want_ptrs.ctx, mm_got.ctx))
+			}
+
+		} else if mm_want != nil && !minimock.Equal(*mm_want, mm_got) {
+			mmSweepExpiredSSOSessions.t.Errorf("StorageMock.SweepExpiredSSOSessions got unexpected parameters, expected at\n%s:\nwant: %#v\n got: %#v%s\n",
+				mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation.expectationOrigins.origin, *mm_want, mm_got, minimock.Diff(*mm_want, mm_got))
+		}
+
+		mm_results := mmSweepExpiredSSOSessions.SweepExpiredSSOSessionsMock.defaultExpectation.results
+		if mm_results == nil {
+			mmSweepExpiredSSOSessions.t.Fatal("No results are set for the StorageMock.SweepExpiredSSOSessions")
+		}
+		return (*mm_results).ea1, (*mm_results).err
+	}
+	if mmSweepExpiredSSOSessions.funcSweepExpiredSSOSessions != nil {
+		return mmSweepExpiredSSOSessions.funcSweepExpiredSSOSessions(ctx)
+	}
+	mmSweepExpiredSSOSessions.t.Fatalf("Unexpected call to StorageMock.SweepExpiredSSOSessions. %v", ctx)
+	return
+}
+
+// SweepExpiredSSOSessionsAfterCounter returns a count of finished StorageMock.SweepExpiredSSOSessions invocations
+func (mmSweepExpiredSSOSessions *StorageMock) SweepExpiredSSOSessionsAfterCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmSweepExpiredSSOSessions.afterSweepExpiredSSOSessionsCounter)
+}
+
+// SweepExpiredSSOSessionsBeforeCounter returns a count of StorageMock.SweepExpiredSSOSessions invocations
+func (mmSweepExpiredSSOSessions *StorageMock) SweepExpiredSSOSessionsBeforeCounter() uint64 {
+	return mm_atomic.LoadUint64(&mmSweepExpiredSSOSessions.beforeSweepExpiredSSOSessionsCounter)
+}
+
+// Calls returns a list of arguments used in each call to StorageMock.SweepExpiredSSOSessions.
+// The list is in the same order as the calls were made (i.e. recent calls have a higher index)
+func (mmSweepExpiredSSOSessions *mStorageMockSweepExpiredSSOSessions) Calls() []*StorageMockSweepExpiredSSOSessionsParams {
+	mmSweepExpiredSSOSessions.mutex.RLock()
+
+	argCopy := make([]*StorageMockSweepExpiredSSOSessionsParams, len(mmSweepExpiredSSOSessions.callArgs))
+	copy(argCopy, mmSweepExpiredSSOSessions.callArgs)
+
+	mmSweepExpiredSSOSessions.mutex.RUnlock()
+
+	return argCopy
+}
+
+// MinimockSweepExpiredSSOSessionsDone returns true if the count of the SweepExpiredSSOSessions invocations corresponds
+// the number of defined expectations
+func (m *StorageMock) MinimockSweepExpiredSSOSessionsDone() bool {
+	if m.SweepExpiredSSOSessionsMock.optional {
+		// Optional methods provide '0 or more' call count restriction.
+		return true
+	}
+
+	for _, e := range m.SweepExpiredSSOSessionsMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			return false
+		}
+	}
+
+	return m.SweepExpiredSSOSessionsMock.invocationsDone()
+}
+
+// MinimockSweepExpiredSSOSessionsInspect logs each unmet expectation
+func (m *StorageMock) MinimockSweepExpiredSSOSessionsInspect() {
+	for _, e := range m.SweepExpiredSSOSessionsMock.expectations {
+		if mm_atomic.LoadUint64(&e.Counter) < 1 {
+			m.t.Errorf("Expected call to StorageMock.SweepExpiredSSOSessions at\n%s with params: %#v", e.expectationOrigins.origin, *e.params)
+		}
+	}
+
+	afterSweepExpiredSSOSessionsCounter := mm_atomic.LoadUint64(&m.afterSweepExpiredSSOSessionsCounter)
+	// if default expectation was set then invocations count should be greater than zero
+	if m.SweepExpiredSSOSessionsMock.defaultExpectation != nil && afterSweepExpiredSSOSessionsCounter < 1 {
+		if m.SweepExpiredSSOSessionsMock.defaultExpectation.params == nil {
+			m.t.Errorf("Expected call to StorageMock.SweepExpiredSSOSessions at\n%s", m.SweepExpiredSSOSessionsMock.defaultExpectation.returnOrigin)
+		} else {
+			m.t.Errorf("Expected call to StorageMock.SweepExpiredSSOSessions at\n%s with params: %#v", m.SweepExpiredSSOSessionsMock.defaultExpectation.expectationOrigins.origin, *m.SweepExpiredSSOSessionsMock.defaultExpectation.params)
+		}
+	}
+	// if func was set then invocations count should be greater than zero
+	if m.funcSweepExpiredSSOSessions != nil && afterSweepExpiredSSOSessionsCounter < 1 {
+		m.t.Errorf("Expected call to StorageMock.SweepExpiredSSOSessions at\n%s", m.funcSweepExpiredSSOSessionsOrigin)
+	}
+
+	if !m.SweepExpiredSSOSessionsMock.invocationsDone() && afterSweepExpiredSSOSessionsCounter > 0 {
+		m.t.Errorf("Expected %d calls to StorageMock.SweepExpiredSSOSessions at\n%s but found %d calls",
+			mm_atomic.LoadUint64(&m.SweepExpiredSSOSessionsMock.expectedInvocations), m.SweepExpiredSSOSessionsMock.expectedInvocationsOrigin, afterSweepExpiredSSOSessionsCounter)
+	}
+}
+
 type mStorageMockTouchSSOSession struct {
 	optional           bool
 	mock               *StorageMock
@@ -24729,6 +25051,8 @@ func (m *StorageMock) MinimockFinish() {
 
 			m.MinimockSaveUserProfileInspect()
 
+			m.MinimockSweepExpiredSSOSessionsInspect()
+
 			m.MinimockTouchSSOSessionInspect()
 
 			m.MinimockTrackUserLoginInspect()
@@ -24818,6 +25142,7 @@ func (m *StorageMock) minimockDone() bool {
 		m.MinimockSaveRefreshTokenDone() &&
 		m.MinimockSaveSSOSessionDone() &&
 		m.MinimockSaveUserProfileDone() &&
+		m.MinimockSweepExpiredSSOSessionsDone() &&
 		m.MinimockTouchSSOSessionDone() &&
 		m.MinimockTrackUserLoginDone() &&
 		m.MinimockUpdatePasswordLockoutStateDone() &&

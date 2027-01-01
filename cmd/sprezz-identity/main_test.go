@@ -460,6 +460,53 @@ func TestTokenPruningWorker_AFailedSweepIsReportedAndTheNextOneStillRuns(t *test
 	assert.NotContains(t, logs.String(), "Successfully pruned")
 }
 
+// fakeSweeper counts the sweeps and fails the ones the test says to.
+type fakeSweeper struct {
+	mu    sync.Mutex
+	calls int
+	err   error
+}
+
+func (f *fakeSweeper) Sweep(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.err
+}
+
+func (f *fakeSweeper) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// The sessions are swept on every tick, before the pruning that removes the links of the sessions it ended.
+func TestTokenPruningWorker_SweepsTheSessionsOnEveryTickAndTheFailureOfOneDoesNotSkipTheOther(t *testing.T) {
+	logs := captureLog(t)
+	pruner := &fakePruner{}
+	sweeper := &fakeSweeper{err: errors.New("sweep failed")}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+
+	startTokenPruningWorker(ctx, pruner, 10*time.Millisecond, sweeper)
+
+	require.Eventually(t, func() bool { return sweeper.count() >= 2 && pruner.count() >= 2 }, 5*time.Second, 5*time.Millisecond,
+		"a failed sweep does not stop the pruning, and the sweep runs on every tick")
+	assert.Contains(t, logs.String(), "Error during background session sweep: sweep failed")
+}
+
+func TestTokenPruningWorker_AFailedPruneDoesNotStopTheSweep(t *testing.T) {
+	captureLog(t)
+	pruner := &fakePruner{err: errors.New("database is down")}
+	sweeper := &fakeSweeper{}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+
+	startTokenPruningWorker(ctx, pruner, 10*time.Millisecond, sweeper)
+
+	require.Eventually(t, func() bool { return sweeper.count() >= 2 }, 5*time.Second, 5*time.Millisecond)
+}
+
 func TestKeyMaintenanceWorker_RunsRightAwayAndThenOnEveryTickAndSaysOnlyWhatItChanged(t *testing.T) {
 	logs := captureLog(t)
 	var mu sync.Mutex

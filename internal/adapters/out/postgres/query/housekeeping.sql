@@ -23,6 +23,22 @@ DELETE FROM pushed_authorization_requests WHERE expires_at <= NOW();
 -- whose replay protection time windows have closed.
 DELETE FROM dpop_proofs WHERE expires_at <= NOW();
 
--- name: PruneExpiredSSOSessions :exec
--- PruneExpiredSSOSessions removes browser sessions past their absolute or idle deadline.
-DELETE FROM sso_sessions WHERE expires_at <= NOW() OR idle_expires_at <= NOW();
+-- name: SweepExpiredSSOSessions :many
+-- SweepExpiredSSOSessions removes the browser sessions past their absolute or idle deadline, as PruneExpiredSSOSessions does, and
+-- says how many signed-in sessions ended of each kind for each tenant. One statement, so each session is removed and counted by
+-- exactly one node when several sweep at once. A pending session is a sign-in that was never finished: it is removed and not
+-- counted, because it is not a session that ended. A session past both deadlines is counted as absolute, the one that would have
+-- ended it whatever the user did.
+WITH swept AS (
+    DELETE FROM sso_sessions
+    WHERE expires_at <= NOW() OR idle_expires_at <= NOW()
+    RETURNING tenant_id, state, (expires_at <= NOW()) AS absolute
+)
+SELECT t.tenant_uuid,
+       t.domain_name,
+       CASE WHEN s.absolute THEN 'absolute' ELSE 'idle' END::text AS reason,
+       count(*)::bigint AS sessions
+FROM swept s
+JOIN tenants t ON t.id = s.tenant_id
+WHERE s.state = 'ACTIVE'
+GROUP BY t.tenant_uuid, t.domain_name, s.absolute;

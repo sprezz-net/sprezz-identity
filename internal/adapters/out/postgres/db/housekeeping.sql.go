@@ -7,6 +7,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const pruneExpiredAuthSessions = `-- name: PruneExpiredAuthSessions :exec
@@ -64,12 +66,55 @@ func (q *Queries) PruneExpiredRevokedTokens(ctx context.Context) error {
 	return err
 }
 
-const pruneExpiredSSOSessions = `-- name: PruneExpiredSSOSessions :exec
-DELETE FROM sso_sessions WHERE expires_at <= NOW() OR idle_expires_at <= NOW()
+const sweepExpiredSSOSessions = `-- name: SweepExpiredSSOSessions :many
+WITH swept AS (
+    DELETE FROM sso_sessions
+    WHERE expires_at <= NOW() OR idle_expires_at <= NOW()
+    RETURNING tenant_id, state, (expires_at <= NOW()) AS absolute
+)
+SELECT t.tenant_uuid,
+       t.domain_name,
+       CASE WHEN s.absolute THEN 'absolute' ELSE 'idle' END::text AS reason,
+       count(*)::bigint AS sessions
+FROM swept s
+JOIN tenants t ON t.id = s.tenant_id
+WHERE s.state = 'ACTIVE'
+GROUP BY t.tenant_uuid, t.domain_name, s.absolute
 `
 
-// PruneExpiredSSOSessions removes browser sessions past their absolute or idle deadline.
-func (q *Queries) PruneExpiredSSOSessions(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, pruneExpiredSSOSessions)
-	return err
+type SweepExpiredSSOSessionsRow struct {
+	TenantUuid pgtype.UUID `json:"tenant_uuid"`
+	DomainName string      `json:"domain_name"`
+	Reason     string      `json:"reason"`
+	Sessions   int64       `json:"sessions"`
+}
+
+// SweepExpiredSSOSessions removes the browser sessions past their absolute or idle deadline, as PruneExpiredSSOSessions does, and
+// says how many signed-in sessions ended of each kind for each tenant. One statement, so each session is removed and counted by
+// exactly one node when several sweep at once. A pending session is a sign-in that was never finished: it is removed and not
+// counted, because it is not a session that ended. A session past both deadlines is counted as absolute, the one that would have
+// ended it whatever the user did.
+func (q *Queries) SweepExpiredSSOSessions(ctx context.Context) ([]SweepExpiredSSOSessionsRow, error) {
+	rows, err := q.db.Query(ctx, sweepExpiredSSOSessions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SweepExpiredSSOSessionsRow{}
+	for rows.Next() {
+		var i SweepExpiredSSOSessionsRow
+		if err := rows.Scan(
+			&i.TenantUuid,
+			&i.DomainName,
+			&i.Reason,
+			&i.Sessions,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

@@ -205,12 +205,13 @@ func TestIntegration_PruningRemovesOnlyDeadSSOSessions(t *testing.T) {
 	require.NoError(t, s.SaveSSOSession(ctx, expired, hashOf("expired")))
 	require.NoError(t, s.SaveSSOSession(ctx, idle, hashOf("idle")))
 
-	require.NoError(t, s.PruneExpiredTokens(ctx))
+	_, err := s.SweepExpiredSSOSessions(ctx)
+	require.NoError(t, err)
 
 	var count int
 	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM sso_sessions`).Scan(&count))
 	assert.Equal(t, 1, count, "only the live session is left")
-	_, err := s.GetLiveSSOSession(ctx, tn.id, hashOf("live"), now)
+	_, err = s.GetLiveSSOSession(ctx, tn.id, hashOf("live"), now)
 	require.NoError(t, err)
 }
 
@@ -472,7 +473,8 @@ func TestIntegration_PruningAnExpiredPendingSessionTakesItsFlowsWithIt(t *testin
 	require.NoError(t, s.SaveSSOSession(ctx, expired, hashOf("old")))
 	seedFlow(t, s, tn, expired, "state-old")
 
-	require.NoError(t, s.PruneExpiredTokens(ctx))
+	_, err := s.SweepExpiredSSOSessions(ctx)
+	require.NoError(t, err)
 
 	var sessions, handshakes int
 	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM sso_sessions`).Scan(&sessions))

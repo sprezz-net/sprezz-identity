@@ -331,18 +331,33 @@ func (s *PostgresStorage) PruneExpiredTokens(ctx context.Context) error {
 		return fmt.Errorf("storage: failed to prune expired dpop proofs: %w", err)
 	}
 
-	// 7. Prune browser sessions past their absolute or idle deadline
-	if err := s.queries.PruneExpiredSSOSessions(ctx); err != nil {
-		return fmt.Errorf("storage: failed to prune expired sso sessions: %w", err)
-	}
+	// 7. The browser sessions past their deadline are not pruned here but swept (SweepExpiredSSOSessions), which counts them
+	// for the audit trail. Nothing else deletes them by time, so none goes uncounted.
 
-	// 8. Prune the client links of browser sessions that are gone. Last, because it is the sessions pruned just above that
+	// 8. Prune the client links of browser sessions that are gone. Last, because it is the sessions swept before this that
 	// leave links behind.
 	if err := s.queries.PruneClientSessionsByExpiry(ctx); err != nil {
 		return fmt.Errorf("storage: failed to prune orphaned client sessions links: %w", err)
 	}
 
 	return nil
+}
+
+// SweepExpiredSSOSessions removes the browser sessions past their deadline and counts the signed-in ones per tenant and reason.
+func (s *PostgresStorage) SweepExpiredSSOSessions(ctx context.Context) ([]port.ExpiredSessions, error) {
+	rows, err := s.queries.SweepExpiredSSOSessions(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("storage: failed to sweep expired sso sessions: %w", err)
+	}
+	out := make([]port.ExpiredSessions, 0, len(rows))
+	for _, row := range rows {
+		tenantID, err := pgUUIDToUUID(row.TenantUuid)
+		if err != nil {
+			return nil, fmt.Errorf("storage: a swept session names a tenant that is not an id: %w", err)
+		}
+		out = append(out, port.ExpiredSessions{TenantID: tenantID, TenantDomain: row.DomainName, Reason: row.Reason, Count: row.Sessions})
+	}
+	return out, nil
 }
 
 func (s *PostgresStorage) SavePAR(ctx context.Context, req model.PushedAuthorizationRequest) error {

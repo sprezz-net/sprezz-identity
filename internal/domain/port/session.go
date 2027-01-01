@@ -60,6 +60,16 @@ type StartedFlow struct {
 	Cookie *CookieIntentResponse
 }
 
+// ExpiredSessions is how many signed-in browser sessions of a tenant ended by time in a sweep, of one kind. Reason is
+// model.SessionExpiredAbsolute (the hard limit from sign-in) or model.SessionExpiredIdle (no request for too long). It says how
+// many and never which: a session that ends by time is nobody's action, so the sweep reports a count.
+type ExpiredSessions struct {
+	TenantID     uuid.UUID
+	TenantDomain string
+	Reason       string
+	Count        int64
+}
+
 // PromoteSessionCommand turns the pending session of a flow into a signed-in session.
 type PromoteSessionCommand struct {
 	TenantID           uuid.UUID

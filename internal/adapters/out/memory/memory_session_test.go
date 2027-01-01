@@ -186,6 +186,9 @@ func TestSession_TheLinksOfASessionLastAsLongAsTheSessionDoes(t *testing.T) {
 		require.NoError(t, s.RecordClientSessionLink(ctx, tenant, id.String(), "shop", sessionClock()))
 	}
 
+	// the worker sweeps the sessions and then prunes, and the links go after the sessions they belong to
+	_, err := s.SweepExpiredSSOSessions(ctx)
+	require.NoError(t, err)
 	require.NoError(t, s.PruneExpiredTokens(ctx))
 
 	stillThere, err := s.GetApplicationsLogoutContextBySession(ctx, tenant, live.String())

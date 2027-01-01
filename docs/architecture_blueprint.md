@@ -1342,7 +1342,7 @@ What this does not protect against: the owner role (keep its connection string a
 
 Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is never renamed or reused.
 
-**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `SignOffEvent`, `SessionRevokedEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
+**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `SignOffEvent`, `SessionRevokedEvent`, `SessionExpiredEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
 `account_locked`, `account_blocked`, `account_not_activated`, `session_not_created`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
@@ -1391,11 +1391,22 @@ the reason `session_not_ended`: the person believes they are signed out. The ans
 that still has to be answered by the person ended nothing and is no sign-off, and neither is a logout without a session.
 Never the hint, the state or the cookie. `SessionRevokedEvent` is a session that the **server** ended, with a warning, the
 system as actor and the reason: today `token_reuse` (a refresh token of its family was used twice, published next to
-`RefreshTokenReuseDetectedEvent` and only when the session was really ended). `SessionExpiredEvent` is not published: a session
-ends by time in the query that looks it up and there is no process that notices it, and an expiry is nothing anyone acts on
-(a counter, like the one the introspection and userinfo successes might become, would fit it better). The revocation of every
+`RefreshTokenReuseDetectedEvent` and only when the session was really ended). `SessionExpiredEvent` is a session that **ended by
+time**, published as a count and not one by one (see below). The revocation of every
 session of a user comes with the administration events, because it is done by an administrator and belongs in the same
 transaction as the change that causes it.
+
+**Sessions that ended by time.** Nobody ends such a session, so there is no actor and no single moment: the event is a count.
+`service.SessionJanitor` runs on the tick of the pruning worker. It asks the storage to remove the sessions past their
+absolute or idle deadline (`SweepExpiredSSOSessions`, one `DELETE ... RETURNING` grouped by tenant and kind) and publishes one
+`SessionExpiredEvent` per tenant and reason, `absolute` (the hard limit from sign-in; a session past both deadlines is counted
+here) or `idle`, with `details.count`. The system is the actor. **It is dated at the sweep** (`details.swept_at`), not at the
+expiry of each session: the trail says that the sessions had ended by then, and does not claim to know when. A sign-in that was
+never finished (a pending session) is removed and not counted, because it is not a session that ended. The statement is
+atomic, so when several pods sweep at the same moment each session is removed and counted by exactly one of them; a tenant may
+get more than one event for a sweep and a reader adds them up. The event is standard class (a few a day for a tenant). The
+sweep is the only thing that removes sessions by time, so none goes uncounted; `PruneExpiredTokens` no longer touches them and
+removes the links of the swept sessions after it.
 
 **Federated sign-in and sign-up.** `FederatedSignOnFailedEvent` is published by the callback
 (`FederationService.ExecuteFederatedCallback`) for a sign-in that ended before any session: the success is the
@@ -1506,7 +1517,7 @@ the action without its event, and the log line is then the only record.
 
 **Defined, to be published:**
 
-- Sessions and profile: `SessionExpiredEvent` (not emitted, see above), `StepUpAuthenticationEvent`,
+- Sessions and profile: `StepUpAuthenticationEvent`,
   `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.

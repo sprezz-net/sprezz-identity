@@ -36,6 +36,14 @@ type SSOSession struct {
 	IdleExpiresAt      time.Time // moves forward while the session is used
 }
 
+// Why a signed-in session ended by time. They are the reasons of a SessionExpiredEvent.
+const (
+	// SessionExpiredAbsolute is a session that reached its hard limit from sign-in, whatever the user did.
+	SessionExpiredAbsolute = "absolute"
+	// SessionExpiredIdle is a session that went without a request for longer than the idle limit.
+	SessionExpiredIdle = "idle"
+)
+
 // SignOnMethod is how a user proved who they are when they signed in. It names the audit event of the sign-in and is
 // recorded with it.
 type SignOnMethod string
