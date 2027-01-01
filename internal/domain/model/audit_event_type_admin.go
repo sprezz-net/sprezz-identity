@@ -40,7 +40,7 @@ func AllAuditEventTypes() []AuditEventType {
 		ChangePasswordEvent, ChangeProfileAttributeEvent, ChangeEmailEvent, VerifyEmailEvent, LinkIdentityEvent,
 		UnlinkIdentityEvent, UserBlockedEvent, UserUnblockedEvent, UserDeletedEvent, ConsentGrantedEvent,
 		ConsentRevokedEvent, RequestAuthorizationCodeEvent, AuthorizationDeniedEvent, PushedAuthorizationRequestEvent,
-		IssueTokenEvent, IssueTokenFailedEvent, RefreshTokenReuseDetectedEvent, RevokeTokenEvent,
+		IssueTokenEvent, IssueTokenFailedEvent, RefreshTokenReuseDetectedEvent, RevokeTokenEvent, RevokeTokenFailedEvent,
 		IntrospectTokenEvent, UserInfoRequestEvent,
 		DynamicClientRegisteredEvent, ClientAuthenticationFailedEvent, PublicClientWithoutPKCEEvent,
 		PKCEValidationFailedEvent, DPoPProofRejectedEvent, RateLimitExceededEvent, RedirectURIRejectedEvent,

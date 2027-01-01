@@ -60,3 +60,47 @@ func TestIntegration_TheOAuthEventsAreStoredInTheClassOfTheirKind(t *testing.T) 
 	require.NoError(t, err)
 	assert.Len(t, onlyIssued, 1, "a success and its refusal are two names, each readable on its own")
 }
+
+// A revocation that did something is kept like any action of a client; one that did nothing, or was refused, is what a
+// client can repeat at will, and is kept for the shorter time. Read back per tenant, each on its own name.
+func TestIntegration_TheRevocationEventsAreStoredInTheClassOfTheirKind(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "revoke.audit.example.com", false)
+	now := time.Now().UTC()
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, model.RevokeTokenEvent, now)))
+	require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, model.RevokeTokenFailedEvent, now)))
+
+	var inStandard, inNoisy int
+	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_event_log_standard WHERE event_type = 'RevokeTokenEvent'`).Scan(&inStandard))
+	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_event_log_noisy WHERE event_type = 'RevokeTokenFailedEvent'`).Scan(&inNoisy))
+
+	assert.Equal(t, 1, inStandard)
+	assert.Equal(t, 1, inNoisy)
+}
+
+// The refresh token is revoked in the database, the family with it, and what belongs to another tenant or another client is
+// left alone: the three checks of ProcessTokenRevocation, on the real store and not the memory one.
+func TestIntegration_RevokingARefreshTokenThroughTheStorageTakesItsFamilyOnly(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	a := seedTenant(t, s, "a.revoke.example.com", false)
+	b := seedTenant(t, s, "b.revoke.example.com", false)
+	mine, child, theirs := storedRefreshToken(a, "rt-mine"), storedRefreshToken(a, "rt-child"), storedRefreshToken(b, "rt-theirs")
+	child.TokenFamilyID = mine.TokenFamilyID
+	for _, token := range []model.RefreshToken{mine, child, theirs} {
+		require.NoError(t, s.SaveRefreshToken(ctx, token))
+	}
+
+	got, err := s.GetRefreshToken(ctx, "rt-theirs")
+	require.NoError(t, err)
+	assert.Equal(t, b.id, got.TenantID, "the tenant that the service compares with the one of the request")
+	assert.Equal(t, "client", got.ClientID, "and the client")
+
+	require.NoError(t, s.RevokeRefreshTokenFamily(ctx, mine.TokenFamilyID))
+
+	_, err = s.GetRefreshToken(ctx, "rt-child")
+	assert.ErrorIs(t, err, port.ErrSessionNotFound)
+	_, err = s.GetRefreshToken(ctx, "rt-theirs")
+	assert.NoError(t, err, "another tenant is untouched")
+}

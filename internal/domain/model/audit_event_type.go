@@ -50,6 +50,7 @@ const (
 	IssueTokenFailedEvent          AuditEventType = "IssueTokenFailedEvent"
 	RefreshTokenReuseDetectedEvent AuditEventType = "RefreshTokenReuseDetectedEvent"
 	RevokeTokenEvent               AuditEventType = "RevokeTokenEvent"
+	RevokeTokenFailedEvent         AuditEventType = "RevokeTokenFailedEvent"
 	IntrospectTokenEvent           AuditEventType = "IntrospectTokenEvent"
 	UserInfoRequestEvent           AuditEventType = "UserInfoRequestEvent"
 	DynamicClientRegisteredEvent   AuditEventType = "DynamicClientRegisteredEvent"
@@ -93,6 +94,7 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	RedirectURIRejectedEvent:        {},
 	AuthorizationDeniedEvent:        {},
 	IssueTokenFailedEvent:           {},
+	RevokeTokenFailedEvent:          {},
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

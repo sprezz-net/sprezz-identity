@@ -272,27 +272,3 @@ func (s *JWTSigner) ExtractUnverifiedMetadata(tokenStr string) (string, string, 
 
 	return issuer, email, nil
 }
-
-// ExtractUnverifiedRevocationMetadata inspects an inbound unverified token string to extract its unique JTI and client identity bindings.
-func (s *JWTSigner) ExtractUnverifiedRevocationMetadata(tokenStr string) (string, string, error) {
-	parser := jwt.NewParser()
-	unverifiedToken, _, err := parser.ParseUnverified(tokenStr, jwt.MapClaims{})
-	if err != nil {
-		return "", "", fmt.Errorf("crypto: structural unverified decoding failed: %w", err)
-	}
-
-	unverifiedClaims, ok := unverifiedToken.Claims.(jwt.MapClaims)
-	if !ok {
-		return "", "", errors.New("crypto: corrupt unverified token claims container layout")
-	}
-
-	tokenID, _ := unverifiedClaims["jti"].(string)
-
-	// Read standard OAuth2 client mapping handles natively
-	clientID, _ := unverifiedClaims["client_id"].(string)
-	if clientID == "" {
-		clientID, _ = unverifiedClaims["azp"].(string)
-	}
-
-	return tokenID, clientID, nil
-}

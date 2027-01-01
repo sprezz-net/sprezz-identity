@@ -620,6 +620,12 @@ Sprezz Identity exposes standard RFC 7662 Token Introspection at the POST endpoi
 
 Sprezz Identity implements RFC 7009 Token Revocation to invalidate stateless JWT access tokens prior to their physical cryptographic expiration. To maintain O(log N) indexing speeds and prevent Postgres index degradation, a background cleanup routine periodically prunes stale data.
 
+- **What is revoked, and how it is checked.** `ProcessTokenRevocation` takes what a client presents and does one of two things, never reading a claim that nobody verified:
+  - **A JWT** (an access token) is verified first (signature, key, expiry). Its tenant (`tid`) and its client must be those of the request, and only then does its `jti` go on the blacklist. A token that does not verify (forged, foreign, expired) is answered with a success, as RFC 7009 asks, and revokes nothing: the answer must not tell whether a token exists. The blacklist holds a `jti` for 24 hours, longer than an access token lives.
+  - **Anything else** is a refresh token: an opaque value that names a row. The row must be of the tenant and the client of the request, and its **whole family** is deleted, because the tokens of a rotation are one grant. The browser session is not ended: an application that gives up its tokens is not signing the user out of the provider. An access token that was already issued from that family stays valid until it expires (there is no map from a family to its access tokens), which is why access tokens are short.
+  - **Another client's token is the one refusal** (`invalid_client`, in the words of the protocol and nothing more). A fault of the server is a `503` that says nothing about its cause.
+
+  Until this was fixed a refresh token was never revoked (it is not a JWT, so nothing could be read from it, and the request was answered with a success), and the client that owned a token was read from the token before it was verified, so a token made up with the right client and somebody else's `jti` could blacklist it. Tests put each bug back and check that they fail.
 - **The Blacklist Mechanism**: Revoking a token parses its unique JWT ID (`jti` / `TokenID`) and commits the `token_id` alongside its absolute expiration timestamp (`expires_at`) into a PostgreSQL-backed `revoked_tokens` table.
 - **Introspection Verification**: Any cryptographic validation or introspection checks assert that the token's `jti` is not present within the active revoked blacklist database.
 - **Automated Periodic Pruning (15-Minute Ticks)**: A background worker execution routine continuously sweeps state tracking memory stores on 15-minute intervals. One run, in this order, removes: revoked-token records past their expiry, expired authorization codes, expired interaction sessions, expired pushed authorization requests, DPoP proofs past their window, and browser sessions past their absolute or idle deadline. **Last**, it removes the client links (`client_sessions`) whose browser session is gone. A link is made when a client exchanges its code, and that consumes the code, so a link belongs to the browser session and not to a code: it lives exactly as long as its session and goes with it, which is why this runs after the sessions are pruned. Tying a link to the code instead would remove it within 15 minutes of the sign-in, and single logout would stop reaching the client. Single logout reads these links (7.1, 7.2).
@@ -1339,7 +1345,7 @@ Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is
 `account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
-`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`, and `RequestAuthorizationCodeEvent`, `PushedAuthorizationRequestEvent`, `AuthorizationDeniedEvent`, `IssueTokenEvent` and `IssueTokenFailedEvent`.
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`, and `RequestAuthorizationCodeEvent`, `PushedAuthorizationRequestEvent`, `AuthorizationDeniedEvent`, `IssueTokenEvent`, `IssueTokenFailedEvent`, `RevokeTokenEvent` and `RevokeTokenFailedEvent`.
 
 **The four refusals** are noisy (an attacker makes them at will), so they are stored in the noisy partitions, kept for
 `audit.retention_noisy` (90 days by default), and throttled. What each records, and what it does not:
@@ -1396,6 +1402,12 @@ the action without its event, and the log line is then the only record.
   is unknown or switched off, scopes outside the group, a `request_uri` that is not valid or was used, a pushed request
   without client authentication. `details.kind` is `authorize` or `par`. The refusals of the redirect target and of PKCE
   are `RedirectURIRejectedEvent` and `PKCEValidationFailedEvent`, and are not repeated.
+- `RevokeTokenEvent`: a token was revoked. `details.token_type` is `access_token` (then `jti` names it) or
+  `refresh_token_family` (then `token_family` does). Never the token.
+- `RevokeTokenFailedEvent`: a request to revoke did not revoke anything, with a reason: `token_not_known` (not valid, not
+  ours, or gone already: severity `info`, because a client that revokes what is gone is no incident), `already_revoked`, or
+  `token_of_another_client` / `token_of_another_tenant`. The last two are `denied` with severity `warning`: a client asking to
+  end the tokens of somebody else is not a mistake. A fault of the server is neither: it is an error, and nothing is published.
 - `RefreshTokenRotatedEvent`, `ClientCredentialsGrantEvent` and `TokenExchangeEvent` do not exist: they would have said
   what `IssueTokenEvent` says with a `grant_type`.
 
@@ -1411,8 +1423,7 @@ the action without its event, and the log line is then the only record.
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
 - OAuth: `ConsentGrantedEvent` and `ConsentRevokedEvent` (nothing asks a user for consent yet, so there is nothing to
-  publish; they come with a consent screen), `RevokeTokenEvent`, `IntrospectTokenEvent`, `UserInfoRequestEvent`,
-  `DynamicClientRegisteredEvent`.
+  publish; they come with a consent screen), `IntrospectTokenEvent`, `UserInfoRequestEvent`, `DynamicClientRegisteredEvent`.
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,

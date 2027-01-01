@@ -238,7 +238,6 @@ type AuthUseCase interface {
 	ProcessTokenRevocation(ctx context.Context, cmd RevokeTokenCommand) error
 
 	IntrospectToken(ctx context.Context, tenantID uuid.UUID, clientID, tokenStr string) (*model.IntrospectionResponse, error)
-	RevokeToken(ctx context.Context, tenantID uuid.UUID, clientID, tokenStr string) error
 
 	// Software Statement Driven Dynamic Registration Plane
 	RegisterDynamicApplication(ctx context.Context, tenantID uuid.UUID, payload model.DynamicRegistrationPayload) (*model.Application, string, error)

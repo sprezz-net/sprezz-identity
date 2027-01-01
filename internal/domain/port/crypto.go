@@ -40,9 +40,6 @@ type Crypto interface {
 	// ExtractUnverifiedMetadata reads the basic tracking fields from an incoming
 	// unverified third-party token string to assist with downstream provider routing.
 	ExtractUnverifiedMetadata(tokenStr string) (issuer string, email string, err error)
-	// ExtractUnverifiedRevocationMetadata reads the token identifier and bound client parameters
-	// out of an unverified token string to validate ownership properties safely during revocation sweeps.
-	ExtractUnverifiedRevocationMetadata(tokenStr string) (tokenID string, clientID string, err error)
 
 	// --- Platform Key Management Registers ---
 	// MaintainKeys keeps the signing keys of every tenant moving: it stages the next keys of the tenants whose signing

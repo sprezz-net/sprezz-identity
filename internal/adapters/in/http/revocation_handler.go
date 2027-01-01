@@ -2,6 +2,8 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -58,9 +60,20 @@ func (h *RevocationHandler) HandleRevocationRequest(w http.ResponseWriter, r *ht
 
 	// 4. Pure Delegation: Fire the use case through the driving port perimeter
 	err := h.authUseCase.ProcessTokenRevocation(r.Context(), cmd)
-	if err != nil {
-		// RFC 7009 Section 2.2.1: Specific error payloads are suppressed to prevent enumeration
-		h.writeJSONError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	switch {
+	case err == nil:
+	case errors.Is(err, port.ErrInvalidClient):
+		// RFC 7009 section 2.2.1: a token that was issued to another client is the one refusal. It says so in the words of
+		// the protocol and nothing more, so the answer does not tell what the token is.
+		h.writeJSONError(w, http.StatusBadRequest, "invalid_client", "the token was not issued to this client")
+		return
+	case errors.Is(err, port.ErrInvalidRequest):
+		h.writeJSONError(w, http.StatusBadRequest, "invalid_request", "missing mandatory token parameter")
+		return
+	default:
+		// A fault of the server is not the fault of the client, and what it says is not for the client to read.
+		slog.Error("token revocation failed", "err", err)
+		h.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the server could not revoke the token, retry later")
 		return
 	}
 

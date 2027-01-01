@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -145,32 +144,6 @@ func (s *OAuthService) ProcessJWKSetRetrieval(ctx context.Context, tenantID uuid
 	}, nil
 }
 
-// ProcessTokenRevocation completely encapsulates the RFC 7009 token invalidation pipeline,
-// verifying client ownership, parsing structural token identifiers, and blacklisting active states.
-func (s *OAuthService) ProcessTokenRevocation(ctx context.Context, cmd port.RevokeTokenCommand) error {
-	if cmd.TokenString == "" {
-		return fmt.Errorf("%w: missing mandatory token parameter", port.ErrInvalidRequest)
-	}
-
-	// 1. Extract revocation parameter vectors securely via our decoupled port helper
-	tokenID, tokenClientID, err := s.crypto.ExtractUnverifiedRevocationMetadata(cmd.TokenString)
-	if err != nil {
-		return nil // Spec Compliance RFC 7009: Return success if the token structure is completely unparseable
-	}
-
-	if tokenID == "" {
-		return nil
-	}
-
-	// 2. Spec Compliance Section 2.1: Enforce client ownership boundaries
-	if tokenClientID != "" && tokenClientID != cmd.ClientID {
-		return fmt.Errorf("%w: client ownership validation mismatch", port.ErrInvalidClient)
-	}
-
-	// 3. Delegate directly down to the storage repository driver to blacklist the token ID
-	return s.storage.RevokeToken(ctx, tokenID, s.clock.Now().Add(24*time.Hour))
-}
-
 // ProcessTokenIntrospection completely encapsulates the RFC 7662 token analysis pipeline,
 // enforcing strict client profile verification, validating signatures, and checking active blacklist tables.
 func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.IntrospectTokenCommand) (*model.IntrospectionResponse, error) {
@@ -264,17 +237,6 @@ func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTe
 		PartitionAlias: pid,
 		Confirmation:   cnf,
 	}, nil
-}
-
-// RevokeToken extracts tracking identifiers from a token string unverified and registers them in the revocation blacklist
-func (s *OAuthService) RevokeToken(ctx context.Context, tenantID uuid.UUID, clientID string, tokenStr string) error {
-	// Routed unverified token metadata extraction across decoupled port interface specifications
-	tokenID, _, err := s.crypto.ExtractUnverifiedRevocationMetadata(tokenStr)
-	if err != nil || tokenID == "" {
-		return nil // Graceful exit on completely unparseable string inputs or missing JTIs
-	}
-
-	return s.storage.RevokeToken(ctx, tokenID, s.clock.Now().Add(24*time.Hour))
 }
 
 // ProcessUserInfoRequest completely orchestrates specification-driven OIDC UserInfo evaluations,
