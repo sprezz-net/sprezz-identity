@@ -31,13 +31,6 @@ func (s *Storage) GetAndConsumeAuthSession(ctx context.Context, tenantID uuid.UU
 	if session.TenantID != tenantID {
 		return nil, fmt.Errorf("session tenant mismatch: %w", port.ErrSessionNotFound)
 	}
-	// Resolve the parent provider type dynamically out of the nested tenant matrix maps
-	if tenantProviders, exists := s.providers[tenantID.String()]; exists {
-		if idp, idpExists := tenantProviders[session.IdentityProviderID]; idpExists {
-			// Populate the field transparently mirroring your postgres LEFT JOIN query
-			session.IdentityProviderType = idp.IDPType
-		}
-	}
 	delete(s.sessions, code)
 	return &session, nil
 }

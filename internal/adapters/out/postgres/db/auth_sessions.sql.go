@@ -46,10 +46,8 @@ SELECT
     ds.nonce,
     ds.acr_values,
     ds.identity_provider_id,
-    ds.identity_provider_alias,
-    COALESCE(idp.idp_type, '')::varchar AS identity_provider_type
+    ds.identity_provider_alias
 FROM deleted_session ds
-LEFT JOIN identity_providers idp ON ds.identity_provider_id = idp.id
 `
 
 type ConsumeAuthSessionParams struct {
@@ -72,7 +70,6 @@ type ConsumeAuthSessionRow struct {
 	AcrValues             string             `json:"acr_values"`
 	IdentityProviderID    pgtype.UUID        `json:"identity_provider_id"`
 	IdentityProviderAlias *string            `json:"identity_provider_alias"`
-	IdentityProviderType  string             `json:"identity_provider_type"`
 }
 
 func (q *Queries) ConsumeAuthSession(ctx context.Context, arg ConsumeAuthSessionParams) (ConsumeAuthSessionRow, error) {
@@ -93,7 +90,6 @@ func (q *Queries) ConsumeAuthSession(ctx context.Context, arg ConsumeAuthSession
 		&i.AcrValues,
 		&i.IdentityProviderID,
 		&i.IdentityProviderAlias,
-		&i.IdentityProviderType,
 	)
 	return i, err
 }

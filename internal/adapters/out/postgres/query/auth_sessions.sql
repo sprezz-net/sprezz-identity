@@ -75,10 +75,8 @@ SELECT
     ds.nonce,
     ds.acr_values,
     ds.identity_provider_id,
-    ds.identity_provider_alias,
-    COALESCE(idp.idp_type, '')::varchar AS identity_provider_type
-FROM deleted_session ds
-LEFT JOIN identity_providers idp ON ds.identity_provider_id = idp.id;
+    ds.identity_provider_alias
+FROM deleted_session ds;
 
 -- name: RevokeAuthSessionsOfProvider :exec
 -- Deletes the authorization codes a user got through one identity provider.

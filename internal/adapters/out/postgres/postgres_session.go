@@ -92,7 +92,6 @@ func (s *PostgresStorage) GetAndConsumeAuthSession(ctx context.Context, tenantID
 		ACRValues:             row.AcrValues,
 		IdentityProviderID:    localIDPUUID,
 		IdentityProviderAlias: valueOrEmpty(row.IdentityProviderAlias),
-		IdentityProviderType:  row.IdentityProviderType,
 	}, nil
 }
 

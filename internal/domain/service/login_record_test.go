@@ -240,7 +240,7 @@ func TestLoginRecord_ExchangingAnAuthorizationCodeCountsNothing(t *testing.T) {
 		require.NoError(t, w.storage.SaveAuthSession(context.Background(), model.AuthorizationCodeSession{
 			Code: c, TenantID: w.tenant.ID, PartitionID: w.partition.ID, ClientID: refreshTestClient, Subject: user.ID.String(),
 			RedirectURI: "https://app.example.com/cb", Scopes: []string{"openid"}, ExpiresAt: w.clock.Now().Add(time.Minute),
-			SessionID: uuid.NewString(), IdentityProviderID: upstream, IdentityProviderType: model.OpenIDConnectIDPType,
+			SessionID: uuid.NewString(), IdentityProviderID: upstream,
 		}))
 		return c
 	}

@@ -38,7 +38,6 @@ func TestSession_AnAuthorizationCodeIsUsedOnceAndOnlyByItsTenant(t *testing.T) {
 	got, err := s.GetAndConsumeAuthSession(ctx, tenant, "code-1")
 	require.NoError(t, err, "and the failed attempt of the other tenant did not spend it")
 	assert.Equal(t, "alice", got.Subject)
-	assert.Equal(t, model.OpenIDConnectIDPType, got.IdentityProviderType, "the type of the provider is filled in, as the join of the database does")
 	_, err = s.GetAndConsumeAuthSession(ctx, tenant, "code-1")
 	assert.ErrorIs(t, err, port.ErrSessionNotFound, "a code is used once")
 	_, err = s.GetAndConsumeAuthSession(ctx, tenant, "never-issued")
