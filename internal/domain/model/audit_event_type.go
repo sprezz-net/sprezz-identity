@@ -54,11 +54,12 @@ const (
 	// IntrospectTokenEvent and UserInfoRequestEvent are the successes of two calls that a resource server makes on every
 	// request it gets. They are defined and not published: one event per call would be an access log, and would dwarf every
 	// other event. Their refusals are published, as the Failed events.
-	IntrospectTokenEvent         AuditEventType = "IntrospectTokenEvent"
-	IntrospectTokenFailedEvent   AuditEventType = "IntrospectTokenFailedEvent"
-	UserInfoRequestEvent         AuditEventType = "UserInfoRequestEvent"
-	UserInfoRequestFailedEvent   AuditEventType = "UserInfoRequestFailedEvent"
-	DynamicClientRegisteredEvent AuditEventType = "DynamicClientRegisteredEvent"
+	IntrospectTokenEvent                 AuditEventType = "IntrospectTokenEvent"
+	IntrospectTokenFailedEvent           AuditEventType = "IntrospectTokenFailedEvent"
+	UserInfoRequestEvent                 AuditEventType = "UserInfoRequestEvent"
+	UserInfoRequestFailedEvent           AuditEventType = "UserInfoRequestFailedEvent"
+	DynamicClientRegisteredEvent         AuditEventType = "DynamicClientRegisteredEvent"
+	DynamicClientRegistrationFailedEvent AuditEventType = "DynamicClientRegistrationFailedEvent"
 )
 
 // Security signals: what an attacker or a broken client causes.
@@ -88,20 +89,21 @@ const (
 // asynchronously and may be dropped under load (the copy in the log is always kept), so that they cannot be used to
 // slow the server down or to fill the table. Every other event is written before the caller goes on.
 var noisyAuditEvents = map[AuditEventType]struct{}{
-	RateLimitExceededEvent:          {},
-	ClientAuthenticationFailedEvent: {},
-	SignOnFailedEvent:               {},
-	DPoPProofRejectedEvent:          {},
-	PublicClientWithoutPKCEEvent:    {},
-	UnknownHostRefusedEvent:         {},
-	CrossSiteRequestRefusedEvent:    {},
-	OversizedRequestRefusedEvent:    {},
-	RedirectURIRejectedEvent:        {},
-	AuthorizationDeniedEvent:        {},
-	IssueTokenFailedEvent:           {},
-	RevokeTokenFailedEvent:          {},
-	IntrospectTokenFailedEvent:      {},
-	UserInfoRequestFailedEvent:      {},
+	RateLimitExceededEvent:               {},
+	ClientAuthenticationFailedEvent:      {},
+	SignOnFailedEvent:                    {},
+	DPoPProofRejectedEvent:               {},
+	PublicClientWithoutPKCEEvent:         {},
+	UnknownHostRefusedEvent:              {},
+	CrossSiteRequestRefusedEvent:         {},
+	OversizedRequestRefusedEvent:         {},
+	RedirectURIRejectedEvent:             {},
+	AuthorizationDeniedEvent:             {},
+	IssueTokenFailedEvent:                {},
+	RevokeTokenFailedEvent:               {},
+	IntrospectTokenFailedEvent:           {},
+	UserInfoRequestFailedEvent:           {},
+	DynamicClientRegistrationFailedEvent: {},
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

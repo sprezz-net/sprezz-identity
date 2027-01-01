@@ -2,6 +2,8 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -56,7 +58,7 @@ func (h *RegistrationHandler) HandleRegistrationRequest(w http.ResponseWriter, r
 	// 2. Pure Delegation: Pass execution directly across the use-case boundary
 	result, err := h.authUseCase.ProcessDynamicRegistration(r.Context(), tenantUUID, payload)
 	if err != nil {
-		h.writeJSONError(w, http.StatusBadRequest, "invalid_client_metadata", err.Error())
+		h.writeRegistrationError(w, err)
 		return
 	}
 
@@ -89,4 +91,44 @@ func (h *RegistrationHandler) writeJSONError(w http.ResponseWriter, statusCode i
 		"error":             errCode,
 		"error_description": description,
 	})
+}
+
+// registrationError is the answer to a registration that was refused: the error code of RFC 7591 section 3.2.2 and a fixed
+// description. What the domain says (which profile or group was not found, which redirect URI was not in the list) is for the
+// log and the trail, and not for the client: it names objects of the tenant, and would let a stranger find out which names exist.
+type registrationError struct {
+	status      int
+	code        string
+	description string
+}
+
+// registrationErrors maps each refusal of the domain to the code that RFC 7591 defines for it. A refusal that is not listed is
+// treated as a failure of the server.
+var registrationErrors = []struct {
+	sentinel error
+	answer   registrationError
+}{
+	{port.ErrDCRRedirectNotAllowed, registrationError{http.StatusBadRequest, "invalid_redirect_uri", "a redirect_uri is not one that this client may register"}},
+	{port.ErrDCRStatementRequired, registrationError{http.StatusBadRequest, "invalid_software_statement", "a software statement is required"}},
+	{port.ErrDCRStatementInvalid, registrationError{http.StatusBadRequest, "invalid_software_statement", "the software statement is not valid"}},
+	{port.ErrDCRDisabled, registrationError{http.StatusForbidden, "access_denied", "dynamic client registration is not available"}},
+	{port.ErrDCRAnchorNotConfigured, registrationError{http.StatusForbidden, "access_denied", "dynamic client registration is not available"}},
+	{port.ErrDCRClientNameRequired, registrationError{http.StatusBadRequest, "invalid_client_metadata", "client_name is required"}},
+	{port.ErrDCRPayloadInvalid, registrationError{http.StatusBadRequest, "invalid_client_metadata", "the client metadata is not valid"}},
+	{port.ErrDCRTargetUnknown, registrationError{http.StatusBadRequest, "invalid_client_metadata", "the client metadata is not valid"}},
+	{port.ErrDCRTargetDisabled, registrationError{http.StatusBadRequest, "invalid_client_metadata", "the client metadata is not valid"}},
+	{port.ErrDCRPublicOnConfidential, registrationError{http.StatusBadRequest, "invalid_client_metadata", "the client metadata is not valid"}},
+}
+
+// writeRegistrationError answers a refused registration with the code of RFC 7591 for it, and a failure of the server with a 503
+// that explains nothing. The reason that the domain gave is in the log; it is not in the answer.
+func (h *RegistrationHandler) writeRegistrationError(w http.ResponseWriter, err error) {
+	for _, m := range registrationErrors {
+		if errors.Is(err, m.sentinel) {
+			h.writeJSONError(w, m.answer.status, m.answer.code, m.answer.description)
+			return
+		}
+	}
+	slog.Error("dynamic client registration failed", "err", err)
+	h.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the server could not register the client, retry later")
 }

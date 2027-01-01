@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"strings"
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
@@ -85,20 +84,19 @@ func tokenRefusalReason(err error) string {
 	return protocolReason(err)
 }
 
-// refinedReason makes a reason more exact where the sentence of the error says more than its class does. The sentences are
-// the ones of this package and hold nothing that a client sent.
+// refinedReason makes a reason more exact where a sentinel says more than the class of the error does. It reads the error that
+// the code wraps and never its words: a message can be reworded, and a reason must not change with it.
 func refinedReason(reason string, err error) string {
-	message := err.Error()
 	switch {
-	case strings.Contains(message, "is disabled"), strings.Contains(message, "deactivated"):
+	case errors.Is(err, port.ErrClientDisabled):
 		return reasonClientDisabled
-	case strings.Contains(message, "requested scopes deviate"):
+	case errors.Is(err, port.ErrInvalidScope):
 		return reasonInvalidScope
-	case strings.Contains(message, "request_uri"):
+	case errors.Is(err, port.ErrRequestURIInvalid):
 		return reasonRequestURIInvalid
-	case strings.Contains(message, "client_id mismatch"):
+	case errors.Is(err, port.ErrClientMismatch):
 		return reasonClientMismatch
-	case strings.Contains(message, "mandate client authentication"):
+	case errors.Is(err, port.ErrClientNotAuthentic):
 		return reasonClientNotAuth
 	}
 	return reason

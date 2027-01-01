@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -19,12 +18,14 @@ import (
 func (s *OAuthService) ProcessDynamicRegistration(ctx context.Context, tenantID uuid.UUID, payload model.DynamicRegistrationPayload) (*port.DynamicRegistrationResult, error) {
 	// 1. Enforce strict sanitization constraints across raw input fragments
 	if err := s.SanitizeDynamicRegistrationPayload(&payload); err != nil {
+		s.auditRegistrationRefused(ctx, tenantID, err)
 		return nil, fmt.Errorf("%w: structural payload sanitation failed: %w", port.ErrInvalidRequest, err)
 	}
 
 	// 2. Delegate application provisioning directly down to the existing internal registration machine
 	appRecord, plaintextSecret, err := s.RegisterDynamicApplication(ctx, tenantID, payload)
 	if err != nil {
+		s.auditRegistrationRefused(ctx, tenantID, err)
 		return nil, fmt.Errorf("%w: registration request rejected by tenant policies: %w", port.ErrInvalidRequest, err)
 	}
 
@@ -38,19 +39,19 @@ func (s *OAuthService) SanitizeDynamicRegistrationPayload(payload *model.Dynamic
 	payload.ApplicationName = strings.TrimSpace(payload.ApplicationName)
 
 	if len(payload.ApplicationName) > 128 {
-		return errors.New("registration: application name parameter length limits exceeded")
+		return fmt.Errorf("%w: registration: application name parameter length limits exceeded", port.ErrDCRPayloadInvalid)
 	}
 
 	if strings.ContainsAny(payload.ApplicationName, "<>/\\") {
-		return errors.New("registration: application name contains illegal character scripts")
+		return fmt.Errorf("%w: registration: application name contains illegal character scripts", port.ErrDCRPayloadInvalid)
 	}
 
 	payload.AllowedScopes = strings.TrimSpace(payload.AllowedScopes)
 	if len(payload.AllowedScopes) > 512 {
-		return errors.New("registration: scope descriptor block size limits exceeded")
+		return fmt.Errorf("%w: registration: scope descriptor block size limits exceeded", port.ErrDCRPayloadInvalid)
 	}
 	if payload.AllowedScopes != "" && !strictScopeSyntaxFilter.MatchString(payload.AllowedScopes) {
-		return errors.New("registration: scope string contains illegal characters")
+		return fmt.Errorf("%w: registration: scope string contains illegal characters", port.ErrDCRPayloadInvalid)
 	}
 
 	return nil
@@ -86,7 +87,7 @@ func (s *OAuthService) RegisterDynamicApplication(
 	}
 
 	if tenant.Config.DCRMode == model.DCRModeOff || tenant.Config.DCRMode == "" {
-		return nil, "", errors.New("dynamic_registration: registration is disabled for this tenant context")
+		return nil, "", fmt.Errorf("%w: dynamic_registration: registration is disabled for this tenant context", port.ErrDCRDisabled)
 	}
 
 	var targetSSA string
@@ -95,48 +96,48 @@ func (s *OAuthService) RegisterDynamicApplication(
 	switch tenant.Config.DCRMode {
 	case model.DCRModeSoftwareStatement:
 		if payload.SoftwareStatement == "" {
-			return nil, "", errors.New("dynamic_registration: software_statement parameter is mandatory under statement-driven modes")
+			return nil, "", fmt.Errorf("%w: dynamic_registration: software_statement parameter is mandatory under statement-driven modes", port.ErrDCRStatementRequired)
 		}
 
 		claims, err := s.ValidateSoftwareStatement(ctx, tenant, payload.SoftwareStatement)
 		if err != nil {
-			return nil, "", fmt.Errorf("dynamic_registration: software statement signature validation failed: %w", err)
+			return nil, "", fmt.Errorf("%w: dynamic_registration: software statement signature validation failed: %w", port.ErrDCRStatementInvalid, err)
 		}
 
 		targetSSA = claims.SoftwareID
 		applicationName = claims.ClientName
 		if applicationName == "" {
 			if payload.ApplicationName == "" {
-				return nil, "", errors.New("dynamic_registration: client_name is mandatory under standard onboarding rules")
+				return nil, "", fmt.Errorf("%w: dynamic_registration: client_name is mandatory under standard onboarding rules", port.ErrDCRClientNameRequired)
 			}
 			applicationName = payload.ApplicationName
 		}
 
 	case model.DCRModePublic, model.DCRModeAuthenticated:
 		if payload.ApplicationName == "" {
-			return nil, "", errors.New("dynamic_registration: client_name is mandatory under standard onboarding rules")
+			return nil, "", fmt.Errorf("%w: dynamic_registration: client_name is mandatory under standard onboarding rules", port.ErrDCRClientNameRequired)
 		}
 		applicationName = payload.ApplicationName
 
 		if payload.TokenEndpointAuthMethod == "none" || tenant.Config.DCRMode == model.DCRModePublic {
 			if tenant.Config.PublicSoftwareStatement == "" {
-				return nil, "", errors.New("dynamic_registration: tenant public software statement anchor is unconfigured")
+				return nil, "", fmt.Errorf("%w: dynamic_registration: tenant public software statement anchor is unconfigured", port.ErrDCRAnchorNotConfigured)
 			}
 			targetSSA = tenant.Config.PublicSoftwareStatement
 		} else {
 			if tenant.Config.AuthenticatedSoftwareStatement == "" {
-				return nil, "", errors.New("dynamic_registration: tenant authenticated software statement anchor is unconfigured")
+				return nil, "", fmt.Errorf("%w: dynamic_registration: tenant authenticated software statement anchor is unconfigured", port.ErrDCRAnchorNotConfigured)
 			}
 			targetSSA = tenant.Config.AuthenticatedSoftwareStatement
 		}
 
 	default:
-		return nil, "", fmt.Errorf("dynamic_registration: unsupported tenant deployment mode: %v", tenant.Config.DCRMode)
+		return nil, "", fmt.Errorf("%w: dynamic_registration: unsupported tenant deployment mode: %v", port.ErrDCRDisabled, tenant.Config.DCRMode)
 	}
 
 	parts := strings.Split(targetSSA, ";")
 	if len(parts) != 2 {
-		return nil, "", fmt.Errorf("dynamic_registration: malformed software_id format '%s', must match 'profile_name;group_name'", targetSSA)
+		return nil, "", fmt.Errorf("%w: dynamic_registration: malformed software_id format '%s', must match 'profile_name;group_name'", port.ErrDCRTargetUnknown, targetSSA)
 	}
 
 	profileLookupName := parts[0]
@@ -144,20 +145,20 @@ func (s *OAuthService) RegisterDynamicApplication(
 
 	resolvedProfile, err := s.storage.GetProfileByName(ctx, tenantID, profileLookupName)
 	if err != nil {
-		return nil, "", fmt.Errorf("dynamic_registration: unrecognized application profile '%s': %w", profileLookupName, err)
+		return nil, "", fmt.Errorf("%w: dynamic_registration: unrecognized application profile '%s': %w", port.ErrDCRTargetUnknown, profileLookupName, err)
 	}
 
 	resolvedGroup, err := s.storage.GetGroupByName(ctx, tenantID, groupLookupName)
 	if err != nil {
-		return nil, "", fmt.Errorf("dynamic_registration: unrecognized application group '%s': %w", groupLookupName, err)
+		return nil, "", fmt.Errorf("%w: dynamic_registration: unrecognized application group '%s': %w", port.ErrDCRTargetUnknown, groupLookupName, err)
 	}
 
 	if !resolvedProfile.IsEnabled || !resolvedGroup.IsEnabled {
-		return nil, "", errors.New("dynamic_registration: target profile or group is deactivated")
+		return nil, "", fmt.Errorf("%w: dynamic_registration: target profile or group is deactivated", port.ErrDCRTargetDisabled)
 	}
 
 	if payload.TokenEndpointAuthMethod == "none" && resolvedProfile.TokenEndpointAuthMethod != "none" {
-		return nil, "", errors.New("dynamic_registration: security breach: public client linked to a confidential application profile")
+		return nil, "", fmt.Errorf("%w: dynamic_registration: security breach: public client linked to a confidential application profile", port.ErrDCRPublicOnConfidential)
 	}
 
 	if len(payload.RedirectURIs) == 0 {
@@ -172,7 +173,7 @@ func (s *OAuthService) RegisterDynamicApplication(
 				}
 			}
 			if !matched {
-				return nil, "", fmt.Errorf("dynamic_registration: requested redirect_uri %s deviates from group whitelists", reqURI)
+				return nil, "", fmt.Errorf("%w: dynamic_registration: requested redirect_uri %s deviates from group whitelists", port.ErrDCRRedirectNotAllowed, reqURI)
 			}
 		}
 	}

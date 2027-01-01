@@ -1426,8 +1426,22 @@ the action without its event, and the log line is then the only record.
   signs in to a tenant. It records the client that now exists, the profile and group it was put under, the mode of the
   tenant that allowed it, whether it is confidential and how many redirect URIs it has. **Never its secret** (shown once, to
   the client) **or the software statement** that vouched for it, which is a signed credential. The refusals of a
-  registration have no event yet: the registration code returns free-text errors, and a code for each needs sentinel errors
-  first.
+  registration are `DynamicClientRegistrationFailedEvent`.
+
+- `DynamicClientRegistrationFailedEvent`: a registration was refused. Noisy (anyone can post to a public endpoint, so an
+  attacker repeats it), throttled, anonymous. The reason is the text of a sentinel in `port/errors.go`
+  (`registration_disabled`, `software_statement_required`, `software_statement_invalid`, `client_name_required`,
+  `payload_invalid`, `anchor_not_configured`, `profile_or_group_unknown`, `profile_or_group_disabled`,
+  `public_client_on_confidential_profile`, `redirect_not_registered`), and the detail is the mode of the tenant. **Never the
+  name of the client, its redirect URIs or the software statement**: whoever asks chooses them. A failure of the storage is
+  not a refusal and is not published. The endpoint answers with the code of RFC 7591 section 3.2.2 and a fixed description
+  (`invalid_redirect_uri`, `invalid_software_statement`, `invalid_client_metadata`, `access_denied`, and a 503
+  `temporarily_unavailable` for a fault of the server). What the domain says is not sent: it named profiles, groups and
+  redirect URIs of the tenant, so a stranger could have learned which exist.
+
+  The reasons of `AuthorizationDeniedEvent`, `IssueTokenFailedEvent` and the rest (`client_disabled`, `invalid_scope`,
+  `request_uri_invalid`, `client_mismatch`, `client_not_authenticated`) are read from sentinels too (`errors.Is`), not from
+  the words of an error, so rewording a message does not change a reason.
 - `RefreshTokenRotatedEvent`, `ClientCredentialsGrantEvent` and `TokenExchangeEvent` do not exist: they would have said
   what `IssueTokenEvent` says with a `grant_type`.
 

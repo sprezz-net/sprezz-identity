@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -122,7 +122,7 @@ func runRegisterTestCase(t *testing.T, tt registerTestCase) {
 		})
 	} else {
 		auth.ProcessDynamicRegistrationMock.Set(func(ctx context.Context, tenantID uuid.UUID, payload model.DynamicRegistrationPayload) (*port.DynamicRegistrationResult, error) {
-			return nil, errors.New(tt.expectedError)
+			return nil, fmt.Errorf("%w: %s", port.ErrDCRPayloadInvalid, tt.expectedError)
 		})
 	}
 
@@ -153,7 +153,7 @@ func runRegisterTestCase(t *testing.T, tt registerTestCase) {
 	}
 }
 
-func verifyRegisterErrorResponse(t *testing.T, bodyBytes []byte, expectedError string) {
+func verifyRegisterErrorResponse(t *testing.T, bodyBytes []byte, internalReason string) {
 	var resp map[string]string
 	if err := json.Unmarshal(bodyBytes, &resp); err != nil {
 		t.Fatalf("failed to decode error response: %v", err)
@@ -161,8 +161,8 @@ func verifyRegisterErrorResponse(t *testing.T, bodyBytes []byte, expectedError s
 	if resp["error"] != "invalid_client_metadata" {
 		t.Fatalf("expected error invalid_client_metadata, got %q", resp["error"])
 	}
-	if !strings.Contains(resp["error_description"], expectedError) {
-		t.Fatalf("expected error_description containing %q, got %q", expectedError, resp["error_description"])
+	if strings.Contains(resp["error_description"], internalReason) {
+		t.Fatalf("the reason of the domain is in the answer, and should be in the log: %q", resp["error_description"])
 	}
 }
 
@@ -175,7 +175,7 @@ func TestHttpAdapter_Register_IsLimitedPerAddress(t *testing.T) {
 	adapter, _, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
 	tenant := &model.Tenant{ID: uuid.New(), Domain: "test.com", IsActive: true}
 	tuc.ResolveTenantContextMock.Set(func(context.Context, string) (*model.Tenant, error) { return tenant, nil })
-	auth.ProcessDynamicRegistrationMock.Optional().Return(nil, errors.New("refused for another reason"))
+	auth.ProcessDynamicRegistrationMock.Optional().Return(nil, port.ErrDCRPayloadInvalid)
 	adapter.WithRateLimiter(memory.NewRateLimiter(portmock.NewMockClock(time.Now()), 0), tight())
 	register := func(remote string) int {
 		req := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{"redirect_uris":["https://cb"]}`))

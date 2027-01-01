@@ -150,7 +150,7 @@ func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.I
 	// Enforce strict confidential client authentication gating per RFC 7662 Section 2
 	if !cmd.IsClientAuthenticated {
 		s.auditIntrospectionRefused(ctx, cmd, reasonClientNotAuth)
-		return nil, fmt.Errorf("%w: introspection requests mandate client authentication", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: introspection requests mandate client authentication", port.ErrInvalidClient, port.ErrClientNotAuthentic)
 	}
 
 	if cmd.TargetTokenString == "" {

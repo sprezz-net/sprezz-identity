@@ -3,7 +3,6 @@ package http
 import (
 	"bufio"
 	"context"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -332,7 +331,7 @@ func TestBodyGate_ARegistrationDocumentOverTheLimitIsRefusedAndOneUnderItIsNotRe
 	ctrl := minimock.NewController(t)
 	adapter, _, auth, _, tuc, _, _, _, _ := setupTestEnv(ctrl)
 	tuc.ResolveTenantContextMock.Optional().Return(&model.Tenant{ID: uuid.New(), Domain: "test.com", IsActive: true}, nil)
-	auth.ProcessDynamicRegistrationMock.Optional().Return(nil, errors.New("refused for another reason"))
+	auth.ProcessDynamicRegistrationMock.Optional().Return(nil, port.ErrDCRPayloadInvalid)
 	register := func(body string, declared bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, port.RouteRegister, strings.NewReader(body))
 		req.Header.Set(model.HeaderContentType, model.ContentTypeJSON)

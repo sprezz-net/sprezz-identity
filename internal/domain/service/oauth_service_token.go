@@ -34,13 +34,13 @@ func (s *OAuthService) mintTokensFromSession(ctx context.Context, tenant *model.
 
 	// Ironclad Safety Gate: Deny token rotation if any single entity node is administratively suspended [5.7]
 	if app == nil || !app.IsEnabled {
-		return nil, fmt.Errorf("%w: target application is disabled", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: %w: target application is disabled", port.ErrInvalidGrant, port.ErrClientDisabled)
 	}
 	if group == nil || !group.IsEnabled {
-		return nil, fmt.Errorf("%w: target application group is disabled", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: %w: target application group is disabled", port.ErrInvalidGrant, port.ErrClientDisabled)
 	}
 	if profile == nil || !profile.IsEnabled {
-		return nil, fmt.Errorf("%w: target application profile is disabled", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: %w: target application profile is disabled", port.ErrInvalidGrant, port.ErrClientDisabled)
 	}
 
 	now := s.clock.Now()
@@ -416,7 +416,7 @@ func (s *OAuthService) checkRefreshTokenBinding(tokenRecord *model.RefreshToken,
 func (s *OAuthService) refuseUnusableClient(cmd port.RotateRefreshTokenCommand) error {
 	if cmd.Application == nil || !cmd.Application.IsEnabled || cmd.ApplicationGroup == nil || !cmd.ApplicationGroup.IsEnabled ||
 		cmd.ApplicationProfile == nil || !cmd.ApplicationProfile.IsEnabled {
-		return fmt.Errorf("%w: the client is disabled", port.ErrInvalidGrant)
+		return fmt.Errorf("%w: %w: the client is disabled", port.ErrInvalidGrant, port.ErrClientDisabled)
 	}
 	if !slices.Contains(cmd.ApplicationProfile.GrantTypes, model.GrantTypeRefreshToken) {
 		return fmt.Errorf("%w: the client may not use the refresh token grant", port.ErrInvalidGrant)
@@ -553,7 +553,7 @@ func (s *OAuthService) exchangeExternalToken(
 
 	if app == nil || !app.IsEnabled || group == nil || !group.IsEnabled || profile == nil || !profile.IsEnabled {
 		slog.Error("ExchangeExternalToken: target application architecture context is deactivated", "client_id", clientID)
-		return nil, fmt.Errorf("%w: target application architecture context is deactivated", port.ErrInvalidGrant)
+		return nil, fmt.Errorf("%w: %w: target application architecture context is deactivated", port.ErrInvalidGrant, port.ErrClientDisabled)
 	}
 
 	// 7. Enforce that the application group is strictly bound to this Identity Provider [5.7]

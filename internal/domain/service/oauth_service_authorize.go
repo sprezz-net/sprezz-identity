@@ -20,18 +20,18 @@ import (
 func (s *OAuthService) processAuthorizeRequest(ctx context.Context, cmd port.AuthorizeRequestCommand) (*port.AuthorizeExecutionResult, error) {
 	if cmd.RequestURI != "" {
 		if !strings.HasPrefix(cmd.RequestURI, model.URIPrefixPAR) {
-			return nil, fmt.Errorf("%w: invalid request_uri scheme prefix", port.ErrInvalidRequest)
+			return nil, fmt.Errorf("%w: %w: invalid request_uri scheme prefix", port.ErrInvalidRequest, port.ErrRequestURIInvalid)
 		}
 
 		// Perform a destructive read: Atomically retrieve and delete the PAR cache allocation row
 		par, err := s.getAndConsumePAR(ctx, cmd.TenantID, cmd.RequestURI)
 		if err != nil {
-			return nil, fmt.Errorf("%w: request_uri is invalid, expired, or replayed", port.ErrInvalidRequest)
+			return nil, fmt.Errorf("%w: %w: request_uri is invalid, expired, or replayed", port.ErrInvalidRequest, port.ErrRequestURIInvalid)
 		}
 
 		// Prevent Client Impersonation / Parameter Tampering attacks [RFC 9126 Section 4]
 		if cmd.ClientID != "" && cmd.ClientID != par.ClientID {
-			return nil, fmt.Errorf("%w: client_id mismatch against pushed authorization session parameters", port.ErrInvalidClient)
+			return nil, fmt.Errorf("%w: %w: client_id mismatch against pushed authorization session parameters", port.ErrInvalidClient, port.ErrClientMismatch)
 		}
 
 		// Re-map the state context elements cleanly onto our local execution variables
@@ -63,13 +63,13 @@ func (s *OAuthService) processAuthorizeRequest(ctx context.Context, cmd port.Aut
 		return nil, fmt.Errorf("%w: target application unresolvable: %w", port.ErrInvalidClient, err)
 	}
 	if app == nil || !app.IsEnabled {
-		return nil, fmt.Errorf("%w: target application is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: target application is disabled", port.ErrInvalidClient, port.ErrClientDisabled)
 	}
 	if group == nil || !group.IsEnabled {
-		return nil, fmt.Errorf("%w: target application group is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: target application group is disabled", port.ErrInvalidClient, port.ErrClientDisabled)
 	}
 	if profile == nil || !profile.IsEnabled {
-		return nil, fmt.Errorf("%w: target application profile is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: target application profile is disabled", port.ErrInvalidClient, port.ErrClientDisabled)
 	}
 
 	if err := s.checkPKCERequest(ctx, tenant, app, profile, cmd.CodeChallenge, cmd.ChallengeMethod); err != nil {
@@ -185,7 +185,7 @@ func (s *OAuthService) processAuthorizeRequest(ctx context.Context, cmd port.Aut
 
 	if len(cmd.Scopes) > 0 {
 		if err := s.validator.ValidateScopes(ctx, tenant, group, cmd.Scopes); err != nil {
-			return nil, fmt.Errorf("%w: requested scopes deviate from whitelists: %w", port.ErrInvalidRequest, err)
+			return nil, fmt.Errorf("%w: %w: requested scopes deviate from whitelists: %w", port.ErrInvalidRequest, port.ErrInvalidScope, err)
 		}
 	}
 
@@ -262,7 +262,7 @@ func (s *OAuthService) getAndConsumePAR(ctx context.Context, tenantID uuid.UUID,
 func (s *OAuthService) processPushedAuthorization(ctx context.Context, cmd port.PushedAuthCommand) (*port.PushedAuthResponse, error) {
 	// 1. Enforce strict confidential client authentication gating per RFC 9126 Section 2
 	if !cmd.IsClientAuthenticated {
-		return nil, fmt.Errorf("%w: pushed authorization requests mandate client authentication", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: pushed authorization requests mandate client authentication", port.ErrInvalidClient, port.ErrClientNotAuthentic)
 	}
 
 	tenant, err := ensureTenantActive(ctx, s.storage, cmd.TenantID)
@@ -275,13 +275,13 @@ func (s *OAuthService) processPushedAuthorization(ctx context.Context, cmd port.
 		return nil, fmt.Errorf("%w: target application unresolvable: %w", port.ErrInvalidClient, err)
 	}
 	if app == nil || !app.IsEnabled {
-		return nil, fmt.Errorf("%w: target application is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: target application is disabled", port.ErrInvalidClient, port.ErrClientDisabled)
 	}
 	if group == nil || !group.IsEnabled {
-		return nil, fmt.Errorf("%w: target application group is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: target application group is disabled", port.ErrInvalidClient, port.ErrClientDisabled)
 	}
 	if profile == nil || !profile.IsEnabled {
-		return nil, fmt.Errorf("%w: target application profile is disabled", port.ErrInvalidClient)
+		return nil, fmt.Errorf("%w: %w: target application profile is disabled", port.ErrInvalidClient, port.ErrClientDisabled)
 	}
 
 	if err := s.checkPKCERequest(ctx, tenant, app, profile, cmd.CodeChallenge, cmd.ChallengeMethod); err != nil {
@@ -308,7 +308,7 @@ func (s *OAuthService) processPushedAuthorization(ctx context.Context, cmd port.
 	}
 
 	if err := s.validator.ValidateScopes(ctx, tenant, group, cmd.Scopes); err != nil {
-		return nil, fmt.Errorf("%w: requested scopes deviate from whitelists: %w", port.ErrInvalidRequest, err)
+		return nil, fmt.Errorf("%w: %w: requested scopes deviate from whitelists: %w", port.ErrInvalidRequest, port.ErrInvalidScope, err)
 	}
 
 	// 3. Centralized Client Identity Provider Router to bind the target partition context early

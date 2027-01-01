@@ -7,6 +7,8 @@ import (
 
 	"sprezz-identity/internal/domain/model"
 	"sprezz-identity/internal/domain/port"
+
+	"github.com/google/uuid"
 )
 
 // The reasons of an IntrospectTokenFailedEvent and a UserInfoRequestFailedEvent. They are codes, and none holds anything a
@@ -109,4 +111,43 @@ func (s *OAuthService) auditClientRegistered(ctx context.Context, tenant *model.
 			"redirect_uris": strconv.Itoa(redirects),
 		},
 	}))
+}
+
+// registrationRefusalReason is the code of a refusal of a registration, or empty for an error that is not one: a failure of the
+// storage is not an attack. The codes are the text of the sentinels, so they are the same in the event and in the answer.
+func registrationRefusalReason(err error) string {
+	for _, sentinel := range []error{
+		port.ErrDCRDisabled, port.ErrDCRStatementRequired, port.ErrDCRStatementInvalid, port.ErrDCRClientNameRequired,
+		port.ErrDCRPayloadInvalid, port.ErrDCRAnchorNotConfigured, port.ErrDCRTargetUnknown, port.ErrDCRTargetDisabled,
+		port.ErrDCRPublicOnConfidential, port.ErrDCRRedirectNotAllowed,
+	} {
+		if errors.Is(err, sentinel) {
+			return sentinel.Error()
+		}
+	}
+	return ""
+}
+
+// auditRegistrationRefused publishes a registration that was refused. Anyone can post to a public registration endpoint, so this
+// is what an attacker repeats, and it is noisy. It records the code and nothing the request said: not the name of the client
+// (it is chosen by whoever asks, and is not needed to see what happened), not the redirect URIs, and not the software
+// statement, which is a signed credential. The mode of the tenant is recorded because it says what was being asked of.
+func (s *OAuthService) auditRegistrationRefused(ctx context.Context, tenantID uuid.UUID, err error) {
+	reason := registrationRefusalReason(err)
+	if reason == "" || s.event == nil {
+		return
+	}
+	event := port.AuditEvent{
+		TenantID: tenantID,
+		Type:     model.DynamicClientRegistrationFailedEvent,
+		Outcome:  model.AuditOutcomeDenied,
+		Severity: model.AuditSeverityNotice,
+		Actor:    port.AuditActor{Kind: model.AuditActorAnonymous},
+		Reason:   reason,
+	}
+	if tenant, terr := s.storage.ResolveTenantByUUID(ctx, tenantID); terr == nil && tenant != nil {
+		event = auditTenant(tenant, event)
+		event.Details = map[string]string{"dcr_mode": string(tenant.Config.DCRMode)}
+	}
+	port.PublishAudit(ctx, s.event, event)
 }
