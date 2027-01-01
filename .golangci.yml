@@ -1,0 +1,19 @@
+version: "2"
+
+# Cognitive complexity of a function must be 15 or below (SonarQube S3776, the default). Only code that is new or changed since the
+# revision below is judged, so the functions that were over the limit before it do not fail the build while they are split up.
+# Move the revision forward when a batch of them has been cleaned up, and the list of old debt shrinks with it.
+#
+# The standard linters that `golangci-lint run` enables by default stay on (this file adds to them).
+linters:
+  enable:
+    - gocognit
+  settings:
+    gocognit:
+      min-complexity: 15
+
+issues:
+  new-from-rev: f0f890a
+  # Show every finding, so that a long function is not reported one at a time.
+  max-issues-per-linter: 0
+  max-same-issues: 0
