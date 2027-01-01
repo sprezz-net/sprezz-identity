@@ -101,7 +101,7 @@ func TestAuditEventTypes_TheNoisyClassIsTheOneTheDatabaseKnows(t *testing.T) {
 			noisy++
 		}
 	}
-	assert.Equal(t, 12, noisy, "a new noisy event type is kept for the noisy time from its first row: check the migrations that list them")
+	assert.Equal(t, 14, noisy, "a new noisy event type is kept for the noisy time from its first row: check the migrations that list them")
 }
 
 func TestMinAuditRetentionIsAMonth(t *testing.T) {

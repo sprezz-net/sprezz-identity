@@ -51,9 +51,14 @@ const (
 	RefreshTokenReuseDetectedEvent AuditEventType = "RefreshTokenReuseDetectedEvent"
 	RevokeTokenEvent               AuditEventType = "RevokeTokenEvent"
 	RevokeTokenFailedEvent         AuditEventType = "RevokeTokenFailedEvent"
-	IntrospectTokenEvent           AuditEventType = "IntrospectTokenEvent"
-	UserInfoRequestEvent           AuditEventType = "UserInfoRequestEvent"
-	DynamicClientRegisteredEvent   AuditEventType = "DynamicClientRegisteredEvent"
+	// IntrospectTokenEvent and UserInfoRequestEvent are the successes of two calls that a resource server makes on every
+	// request it gets. They are defined and not published: one event per call would be an access log, and would dwarf every
+	// other event. Their refusals are published, as the Failed events.
+	IntrospectTokenEvent         AuditEventType = "IntrospectTokenEvent"
+	IntrospectTokenFailedEvent   AuditEventType = "IntrospectTokenFailedEvent"
+	UserInfoRequestEvent         AuditEventType = "UserInfoRequestEvent"
+	UserInfoRequestFailedEvent   AuditEventType = "UserInfoRequestFailedEvent"
+	DynamicClientRegisteredEvent AuditEventType = "DynamicClientRegisteredEvent"
 )
 
 // Security signals: what an attacker or a broken client causes.
@@ -95,6 +100,8 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	AuthorizationDeniedEvent:        {},
 	IssueTokenFailedEvent:           {},
 	RevokeTokenFailedEvent:          {},
+	IntrospectTokenFailedEvent:      {},
+	UserInfoRequestFailedEvent:      {},
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

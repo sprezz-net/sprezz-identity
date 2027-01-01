@@ -149,14 +149,21 @@ func (s *OAuthService) ProcessJWKSetRetrieval(ctx context.Context, tenantID uuid
 func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.IntrospectTokenCommand) (*model.IntrospectionResponse, error) {
 	// Enforce strict confidential client authentication gating per RFC 7662 Section 2
 	if !cmd.IsClientAuthenticated {
+		s.auditIntrospectionRefused(ctx, cmd, reasonClientNotAuth)
 		return nil, fmt.Errorf("%w: introspection requests mandate client authentication", port.ErrInvalidClient)
 	}
 
 	if cmd.TargetTokenString == "" {
+		s.auditIntrospectionRefused(ctx, cmd, reasonMissingToken)
 		return nil, fmt.Errorf("%w: missing mandatory token parameter", port.ErrInvalidRequest)
 	}
 
-	return s.executeTokenIntrospection(ctx, cmd.TenantID, cmd.TargetTokenString)
+	response, cause := s.introspect(ctx, cmd.TenantID, cmd.TargetTokenString)
+	if cause == causeCrossTenant {
+		// A token of another tenant is not an ordinary inactive token: somebody is asking this tenant about it.
+		s.auditIntrospectionRefused(ctx, cmd, string(causeCrossTenant))
+	}
+	return response, nil
 }
 
 // Introspection: Verifies token validity and extracts authorization properties for downstream resource servers
@@ -164,13 +171,33 @@ func (s *OAuthService) IntrospectToken(ctx context.Context, tenantID uuid.UUID, 
 	return s.executeTokenIntrospection(ctx, tenantID, tokenStr)
 }
 
+// inactiveCause says why a token is not active, for the events of the calls that refuse it. The answer to the client is the
+// same for all of them (active: false), so that it does not tell which; the trail does.
+type inactiveCause string
+
+const (
+	causeActive         inactiveCause = ""
+	causeInvalid        inactiveCause = "invalid_or_expired"
+	causeCrossTenant    inactiveCause = "cross_tenant"
+	causeTenantInactive inactiveCause = "tenant_inactive"
+	causeRevoked        inactiveCause = "revoked"
+)
+
 // executeTokenIntrospection centralizes token validation and formats spec-compliant responses.
 func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, error) {
+	response, _ := s.introspect(ctx, expectedTenantID, tokenStr)
+	return response, nil
+}
+
+// introspect is executeTokenIntrospection that also says why a token is inactive.
+func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, inactiveCause) {
+	inactive := &model.IntrospectionResponse{Active: false}
+
 	// 1. Cryptographically verify signatures and temporal bounds via the crypto adapter port
 	claims, err := s.crypto.VerifyToken(tokenStr)
 	if err != nil {
 		// Signature is broken or token is expired -> cleanly return active: false per RFC 7662
-		return &model.IntrospectionResponse{Active: false}, nil
+		return inactive, causeInvalid
 	}
 
 	// 2. STRICT CROSS-TENANT ISOLATION CHECK (§8.1)
@@ -183,12 +210,12 @@ func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTe
 		slog.Error("Security Alert: Cross-tenant token introspection attempt blocked",
 			"expected_tenant", expectedTenantID,
 			"token_tenant", tidStr)
-		return &model.IntrospectionResponse{Active: false}, nil
+		return inactive, causeCrossTenant
 	}
 
 	// A token of a deactivated tenant is no longer active, even though its signature and lifetime are still valid.
 	if _, err := ensureTenantActive(ctx, s.storage, expectedTenantID); err != nil {
-		return &model.IntrospectionResponse{Active: false}, nil
+		return inactive, causeTenantInactive
 	}
 
 	tokenID, _ := claims["jti"].(string)
@@ -197,7 +224,7 @@ func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTe
 	if tokenID != "" {
 		revoked, err := s.storage.IsTokenRevoked(ctx, tokenID)
 		if err == nil && revoked {
-			return &model.IntrospectionResponse{Active: false}, nil
+			return inactive, causeRevoked
 		}
 	}
 
@@ -236,14 +263,14 @@ func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTe
 		TenantID:       tid,
 		PartitionAlias: pid,
 		Confirmation:   cnf,
-	}, nil
+	}, causeActive
 }
 
 // ProcessUserInfoRequest completely orchestrates specification-driven OIDC UserInfo evaluations,
 // verifying token activity, performing sender-constrained DPoP proofs, and filtering claims down to authorized scopes.
-func (s *OAuthService) ProcessUserInfoRequest(ctx context.Context, cmd port.UserInfoRequestCommand) (*model.OIDCTokenClaims, error) {
+func (s *OAuthService) processUserInfoRequest(ctx context.Context, cmd port.UserInfoRequestCommand) (*model.OIDCTokenClaims, error) {
 	if cmd.AuthorizationHeader == "" {
-		return nil, fmt.Errorf("%w: missing authorization header credentials", port.ErrInvalidGrant)
+		return nil, refuseUserInfo(userInfoNoCredentials, "", "", "", fmt.Errorf("%w: missing authorization header credentials", port.ErrInvalidGrant))
 	}
 
 	var tokenStr string
@@ -256,17 +283,17 @@ func (s *OAuthService) ProcessUserInfoRequest(ctx context.Context, cmd port.User
 		tokenStr = strings.TrimPrefix(cmd.AuthorizationHeader, "DPoP ")
 		isDPoPHeaderProvided = true
 	default:
-		return nil, fmt.Errorf("%w: unsupported token authorization scheme", port.ErrInvalidGrant)
+		return nil, refuseUserInfo(userInfoUnsupportedScheme, "", "", "", fmt.Errorf("%w: unsupported token authorization scheme", port.ErrInvalidGrant))
 	}
 
 	if tokenStr == "" {
-		return nil, fmt.Errorf("%w: empty token payload context", port.ErrInvalidGrant)
+		return nil, refuseUserInfo(userInfoNoCredentials, "empty_token", "", "", fmt.Errorf("%w: empty token payload context", port.ErrInvalidGrant))
 	}
 
 	// 1. Evaluate token activity state and real-time blacklists
-	introspection, err := s.IntrospectToken(ctx, cmd.TenantID, "", tokenStr)
-	if err != nil || !introspection.Active {
-		return nil, fmt.Errorf("%w: target authorization token is inactive or revoked", port.ErrInvalidGrant)
+	introspection, cause := s.introspect(ctx, cmd.TenantID, tokenStr)
+	if !introspection.Active {
+		return nil, refuseUserInfo(userInfoTokenInactive, string(cause), "", "", fmt.Errorf("%w: target authorization token is inactive or revoked", port.ErrInvalidGrant))
 	}
 
 	// 2. Sender-constrained tokens (RFC 9449): a token bound to a key is honoured only with a proof of that key
@@ -277,12 +304,12 @@ func (s *OAuthService) ProcessUserInfoRequest(ctx context.Context, cmd port.User
 	// 3. Resolve user identity profile from isolated multi-tenant partition bounds
 	parsedSubjectUUID, err := uuid.Parse(introspection.Subject)
 	if err != nil {
-		return nil, fmt.Errorf("%w: token subject field is malformed", port.ErrInvalidGrant)
+		return nil, refuseUserInfo(userInfoSubjectInvalid, "", introspection.ClientID, introspection.Subject, fmt.Errorf("%w: token subject field is malformed", port.ErrInvalidGrant))
 	}
 
 	userProfile, err := s.storage.GetUserProfileByIDAndPartitionAlias(ctx, cmd.TenantID, introspection.PartitionAlias, parsedSubjectUUID)
 	if err != nil {
-		return nil, fmt.Errorf("%w: target user record missing from context partition", port.ErrInvalidGrant)
+		return nil, refuseUserInfo(userInfoUserNotFound, "", introspection.ClientID, introspection.Subject, fmt.Errorf("%w: target user record missing from context partition", port.ErrInvalidGrant))
 	}
 
 	// 4. Populate and filter claims dynamically using the model's pure Go logic

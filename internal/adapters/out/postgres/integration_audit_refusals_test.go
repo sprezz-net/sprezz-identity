@@ -104,3 +104,22 @@ func TestIntegration_RevokingARefreshTokenThroughTheStorageTakesItsFamilyOnly(t 
 	_, err = s.GetRefreshToken(ctx, "rt-theirs")
 	assert.NoError(t, err, "another tenant is untouched")
 }
+
+// The refusals of the two calls that a resource server makes on every request are noisy; a client that was registered is a
+// fact that is kept. The successes of the two calls are not events at all.
+func TestIntegration_TheIntrospectionUserInfoAndRegistrationEventsAreStoredInTheClassOfTheirKind(t *testing.T) {
+	ctx := context.Background()
+	s := newIntegrationStorage(t)
+	tenant := seedTenant(t, s, "reads.audit.example.com", false)
+	now := time.Now().UTC()
+	for _, kind := range []model.AuditEventType{model.IntrospectTokenFailedEvent, model.UserInfoRequestFailedEvent, model.DynamicClientRegisteredEvent} {
+		require.NoError(t, s.AppendAuditEvent(ctx, auditEventFor(tenant, kind, now)))
+	}
+
+	var inStandard, inNoisy int
+	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_event_log_standard WHERE event_type = 'DynamicClientRegisteredEvent'`).Scan(&inStandard))
+	require.NoError(t, s.pool.QueryRow(ctx, `SELECT count(*) FROM audit_event_log_noisy WHERE event_type IN ('IntrospectTokenFailedEvent', 'UserInfoRequestFailedEvent')`).Scan(&inNoisy))
+
+	assert.Equal(t, 1, inStandard)
+	assert.Equal(t, 2, inNoisy)
+}

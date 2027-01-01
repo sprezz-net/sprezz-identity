@@ -1345,7 +1345,7 @@ Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is
 `account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
-`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`, and `RequestAuthorizationCodeEvent`, `PushedAuthorizationRequestEvent`, `AuthorizationDeniedEvent`, `IssueTokenEvent`, `IssueTokenFailedEvent`, `RevokeTokenEvent` and `RevokeTokenFailedEvent`.
+`SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`, and `RequestAuthorizationCodeEvent`, `PushedAuthorizationRequestEvent`, `AuthorizationDeniedEvent`, `IssueTokenEvent`, `IssueTokenFailedEvent`, `RevokeTokenEvent`, `RevokeTokenFailedEvent`, `IntrospectTokenFailedEvent`, `UserInfoRequestFailedEvent` and `DynamicClientRegisteredEvent`.
 
 **The four refusals** are noisy (an attacker makes them at will), so they are stored in the noisy partitions, kept for
 `audit.retention_noisy` (90 days by default), and throttled. What each records, and what it does not:
@@ -1408,6 +1408,26 @@ the action without its event, and the log line is then the only record.
   ours, or gone already: severity `info`, because a client that revokes what is gone is no incident), `already_revoked`, or
   `token_of_another_client` / `token_of_another_tenant`. The last two are `denied` with severity `warning`: a client asking to
   end the tokens of somebody else is not a mistake. A fault of the server is neither: it is an error, and nothing is published.
+- `IntrospectTokenFailedEvent`, `UserInfoRequestFailedEvent`: **refusals only.** A resource server introspects a token on
+  every request it gets, and a client calls userinfo on every read of a profile, so one event per answered call would be an
+  access log that dwarfs every other event and says nothing. The answered calls (`IntrospectTokenEvent` and
+  `UserInfoRequestEvent`) are defined and not published; if someone needs them, the way is a sample or a count per client
+  per minute, not a row per call. What is published is the call that should not have been made:
+  - introspection: `client_not_authenticated`, `missing_token`, and `cross_tenant` (this tenant was asked about a token of
+    another; the client is answered `active: false` like for any inactive token, so it learns nothing, and the trail says
+    what it was);
+  - userinfo: `missing_credentials`, `unsupported_scheme`, `token_inactive` (with `details.cause`: `invalid_or_expired`,
+    `cross_tenant`, `tenant_inactive` or `revoked`), `subject_invalid`, `user_not_found`. A refused DPoP proof is
+    `DPoPProofRejectedEvent` and is not published again. The answer to the client does not change: the causes are for the
+    trail.
+
+  The token is never in the event, and an inactive token is not an event: it is the normal answer to a token that expired.
+- `DynamicClientRegisteredEvent`: a client was registered (RFC 7591), through the public endpoint or by the console when it
+  signs in to a tenant. It records the client that now exists, the profile and group it was put under, the mode of the
+  tenant that allowed it, whether it is confidential and how many redirect URIs it has. **Never its secret** (shown once, to
+  the client) **or the software statement** that vouched for it, which is a signed credential. The refusals of a
+  registration have no event yet: the registration code returns free-text errors, and a code for each needs sentinel errors
+  first.
 - `RefreshTokenRotatedEvent`, `ClientCredentialsGrantEvent` and `TokenExchangeEvent` do not exist: they would have said
   what `IssueTokenEvent` says with a `grant_type`.
 
@@ -1423,7 +1443,8 @@ the action without its event, and the log line is then the only record.
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.
 - OAuth: `ConsentGrantedEvent` and `ConsentRevokedEvent` (nothing asks a user for consent yet, so there is nothing to
-  publish; they come with a consent screen), `IntrospectTokenEvent`, `UserInfoRequestEvent`, `DynamicClientRegisteredEvent`.
+  publish; they come with a consent screen), `IntrospectTokenEvent` and `UserInfoRequestEvent` (see below: they are the
+  successes of two calls that are made on every request, and are deliberately not published).
 - Administration console, for what the core events do not cover (signing on to the console is a `SignOnEvent`: the
   console signs in through this server): `Tenant{Created,Updated,Deleted,DomainChanged,Activated,Deactivated}Event`,
   `TenantAssuranceMappingChangedEvent`, `Application{Created,Updated,Deleted,SecretRotated}Event`,

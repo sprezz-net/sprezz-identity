@@ -209,6 +209,7 @@ func (s *OAuthService) RegisterDynamicApplication(
 	if err := s.storage.RegisterApplication(ctx, appRecord); err != nil {
 		return nil, "", fmt.Errorf("failed to persist dynamic application entry: %w", err)
 	}
+	s.auditClientRegistered(ctx, tenant, appRecord, resolvedProfile, resolvedGroup, tenant.Config.DCRMode, len(payload.RedirectURIs))
 
 	return &appRecord, plaintextSecret, nil
 }
