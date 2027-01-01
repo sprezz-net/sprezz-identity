@@ -133,6 +133,10 @@ type serverWorld struct {
 	cfg      *config.Config
 	listener net.Listener
 	base     string
+	// client is the only way the tests talk to the server. It does not keep connections alive: the shared default client sometimes
+	// dials a second connection while it reuses the first, and the server holds that one as new (it never sends a byte) until five
+	// seconds have passed, which is as long as the shutdown of these tests waits. One in a few dozen runs stopped late because of it.
+	client *http.Client
 }
 
 func newServerWorld(t *testing.T) *serverWorld {
@@ -161,7 +165,9 @@ func newServerWorld(t *testing.T) *serverWorld {
 		MaxBodyBytes: 1 << 16, MaxOAuthBodyBytes: 1 << 16, MaxRegistrationBodyBytes: 1 << 16, MaxFormBodyBytes: 1 << 14,
 		MaxAdminBodyBytes: 1 << 18, MaxFormFields: 200,
 	}
-	return &serverWorld{cfg: cfg, listener: listener, base: "http://" + listener.Addr().String()}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}, Timeout: 15 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	return &serverWorld{cfg: cfg, listener: listener, base: "http://" + listener.Addr().String(), client: client}
 }
 
 // start runs the server and returns what it returned once it stopped.
@@ -178,7 +184,7 @@ func (w *serverWorld) get(t *testing.T, path, host string) (int, string) {
 	if host != "" {
 		req.Host = host
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := w.client.Do(req)
 	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(resp.Body)
@@ -196,7 +202,7 @@ func (w *serverWorld) waitUntilServing(t *testing.T, done <-chan error) {
 			return true
 		default:
 		}
-		resp, err := http.Get(w.base + port.RouteHealth)
+		resp, err := w.client.Get(w.base + port.RouteHealth)
 		if err != nil {
 			return false
 		}
@@ -239,7 +245,7 @@ func TestIntegration_TheServerStartsBootstrapsAndServesUntilItIsToldToStop(t *te
 
 	assert.NoError(t, stopAndWait(t, stop, done), "a requested stop is a clean one")
 
-	_, err := http.Get(w.base + port.RouteHealth)
+	_, err := w.client.Get(w.base + port.RouteHealth)
 	assert.Error(t, err, "and it no longer answers")
 	assert.Contains(t, logs.String(), "Starting background pruning worker")
 	assert.Contains(t, logs.String(), "Starting background signing key maintenance worker")
@@ -263,7 +269,7 @@ func TestIntegration_TheBodyLimitsOfTheConfigurationAreTheOnesTheServerEnforces(
 		require.NoError(t, err)
 		req.Host = "admin.example.com"
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := w.client.Do(req)
 		require.NoError(t, err)
 		_ = resp.Body.Close()
 		return resp.StatusCode
