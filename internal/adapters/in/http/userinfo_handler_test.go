@@ -156,6 +156,8 @@ type userinfoWorld struct {
 	handler  http.Handler
 	tenant   *model.Tenant
 	subject  uuid.UUID
+	storage  *memory.Storage
+	profile  model.UserProfile
 	claimsOf func(tenantID uuid.UUID) map[string]any
 }
 
@@ -176,12 +178,13 @@ func newUserinfoWorld(t *testing.T) *userinfoWorld {
 	require.NoError(t, err)
 
 	subject := uuid.New()
-	require.NoError(t, storage.SaveUserProfile(ctx, tenant.ID, partition.ID, model.UserProfile{
+	profile := model.UserProfile{
 		ID: subject, TenantID: tenant.ID, PartitionID: partition.ID, PreferredUsername: "ada", Email: "ada@example.com",
 		LifecycleState: model.LifecycleActivated,
-	}))
+	}
+	require.NoError(t, storage.SaveUserProfile(ctx, tenant.ID, partition.ID, profile))
 
-	w := &userinfoWorld{tenant: tenant, subject: subject}
+	w := &userinfoWorld{tenant: tenant, subject: subject, storage: storage, profile: profile}
 	w.claimsOf = func(tenantID uuid.UUID) map[string]any {
 		return map[string]any{
 			"tid": tenantID.String(), "sub": subject.String(), "pid": model.AdminPartitionAliasName, "scope": "openid email",

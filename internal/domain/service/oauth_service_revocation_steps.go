@@ -29,7 +29,13 @@ func (s *OAuthService) revokeAccessToken(ctx context.Context, cmd port.RevokeTok
 	if jti == "" {
 		return revocation{reason: revokeNotKnown}
 	}
-	if revoked, err := s.storage.IsTokenRevoked(ctx, jti); err == nil && revoked {
+	// A failure to read the list is not "not revoked": the revocation goes on to write the token, which is idempotent, and a fault
+	// of the storage shows there. Here it is returned at once, so the client is told to retry and not that its token is ended.
+	revoked, err := s.storage.IsTokenRevoked(ctx, jti)
+	if err != nil {
+		return revocation{err: fmt.Errorf("oauth_service: could not read the revocation list: %w", err)}
+	}
+	if revoked {
 		return revocation{reason: revokeAlreadyDone, jti: jti}
 	}
 	if err := s.storage.RevokeToken(ctx, jti, s.clock.Now().Add(revokeAccessBlacklist)); err != nil {

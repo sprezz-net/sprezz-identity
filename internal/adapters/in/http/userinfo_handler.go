@@ -3,6 +3,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -40,6 +41,15 @@ func (h *UserInfoHandler) HandleUserInfoRequest(w http.ResponseWriter, r *http.R
 
 	// 2. Pure Delegation: Execute validations, token parsing, and claims filtering in the domain service
 	claims, err := h.authUseCase.ProcessUserInfoRequest(r.Context(), cmd)
+	if errors.Is(err, port.ErrTemporarilyUnavailable) {
+		// A fault of the server, not a token that is refused: no challenge, and nothing of the cause.
+		slog.Error("userinfo request failed", "err", err)
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(model.HeaderContentType, model.ContentTypeJSON)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": "the server could not answer, retry later"})
+		return
+	}
 	if err != nil {
 		h.writeSpecCompliantOIDCError(w, err)
 		return

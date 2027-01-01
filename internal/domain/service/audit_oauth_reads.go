@@ -21,6 +21,7 @@ const (
 	userInfoTokenInactive     = "token_inactive"
 	userInfoSubjectInvalid    = "subject_invalid"
 	userInfoUserNotFound      = "user_not_found"
+	userInfoUserNotAllowed    = "user_not_allowed"
 )
 
 // auditIntrospectionRefused publishes an introspection request that was refused, or that asked about a token of another tenant.

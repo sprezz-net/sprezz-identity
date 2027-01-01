@@ -350,6 +350,7 @@ func userInfoWorld(t *testing.T, key *clientKey) (*refreshWorld, *model.TokenSet
 	w := newRefreshWorld(t)
 	require.NoError(t, w.storage.SaveUserProfile(context.Background(), w.tenant.ID, w.partition.ID, model.UserProfile{
 		ID: w.userID, TenantID: w.tenant.ID, PartitionID: w.partition.ID, PreferredUsername: "alice", Email: "alice@example.com",
+		LifecycleState: model.LifecycleActivated,
 	}))
 	if key == nil {
 		return w, w.signIn("openid", "email")

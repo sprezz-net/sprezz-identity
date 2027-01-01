@@ -423,17 +423,14 @@ func (s *OAuthService) refuseUnusableUser(ctx context.Context, tenant *model.Ten
 	if err != nil {
 		return nil // a subject that is not a user profile (a client) has no account to gate
 	}
-	user, err := s.storage.GetUserProfileByIDAndPartitionAlias(ctx, tenant.ID, token.PartitionAlias, subject)
-	if errors.Is(err, port.ErrUserProfileNotFound) {
+	_, err = s.gatedUser(ctx, tenant.ID, token.PartitionAlias, subject)
+	switch {
+	case errors.Is(err, errUserGone):
 		return fmt.Errorf("%w: the user of this refresh token no longer exists", port.ErrInvalidGrant)
+	case errors.Is(err, errUserNotAllowed):
+		return fmt.Errorf("%w: %w", port.ErrInvalidGrant, err)
 	}
-	if err != nil {
-		return fmt.Errorf("oauth_service: could not read the user of the refresh token: %w", err)
-	}
-	if allowed, gateErr := user.IsLoginAllowed(); !allowed {
-		return fmt.Errorf("%w: the user is not allowed to sign in: %w", port.ErrInvalidGrant, gateErr)
-	}
-	return nil
+	return err
 }
 
 // revokeCompromisedFamily ends what a replayed refresh token belonged to: every token of its family, and the browser

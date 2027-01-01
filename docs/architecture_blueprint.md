@@ -598,6 +598,16 @@ Sprezz Identity exposes standard RFC 7662 Token Introspection at the POST endpoi
   1. Has a valid signature.
   2. Is not expired (`time.Now().Before(expires_at)`).
   3. Is not blacklisted inside the database `revoked_tokens` table.
+  4. Belongs to a tenant that is active and, for a token of a user, to a user who may still sign in (not blocked, deactivated, not
+     yet activated or deleted: the same gate, `IsLoginAllowed`, as every other way in). A block ends the access tokens of the user
+     at once for every resource server that introspects, and the tokens are the same ones again when the account is given back,
+     because nothing was revoked. A token that is not a user's (client credentials) has no account to gate.
+- **Fail closed.** What the server cannot read (the revocation list, the tenant, the user) is neither an answer of "active" nor of
+  "inactive": introspection answers `503 temporarily_unavailable` (no `active` member, `Cache-Control: no-store`, nothing of the
+  cause) and userinfo answers the same 503 without a challenge, since no token was refused. The revocation endpoint already answered
+  503 for a fault, and it no longer takes a failed read of the list for "not revoked". A resource server that treats any answer
+  that is not a 200 as "deny" is safe; one that caches active answers delays a block by the length of its cache. A resource server that
+  validates the JWT locally never asks, and honours the token until it expires: that is inherent to a stateless token.
 - **Metadata Response**: For active tokens, the endpoint returns a JSON payload containing:
 
   ```json
@@ -1452,8 +1462,9 @@ transaction; a failure to keep those is counted and reported (`AuditPublisherSta
 **Ending a user's access.** `Storage.RevokeUserAccess` ends everything a user holds that lets them act as themselves: every
 browser session, every refresh token (the whole family of each) and every authorization code that was not exchanged yet, whatever
 provider they came through. It is called in the transaction of the change when a user is **blocked, deactivated or made unable to
-sign in, deleted, or has a password reset**. Access tokens that were already issued stay valid until they expire, because they are
-not stored. The refresh grant also looks at the user (`refuseUnusableUser`): a blocked, deactivated, not yet activated or deleted
+sign in, deleted, or has a password reset**. Access tokens that were already issued are not stored and are not revoked, but introspection and userinfo look at the
+user too (see 6.2), so for a resource server that introspects they stop at once; one that validates the JWT itself honours them until
+they expire. The refresh grant also looks at the user (`gatedUser`, one rule for the three): a blocked, deactivated, not yet activated or deleted
 user gets no new tokens with a refresh token that is still there, and the refused request does not use the token, so it works again
 when the account is given back. A failure to read the user is a failure of the server and is not taken for a refusal.
 

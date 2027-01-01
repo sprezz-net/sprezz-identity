@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -158,7 +159,12 @@ func (s *OAuthService) ProcessTokenIntrospection(ctx context.Context, cmd port.I
 		return nil, fmt.Errorf("%w: missing mandatory token parameter", port.ErrInvalidRequest)
 	}
 
-	response, cause := s.introspect(ctx, cmd.TenantID, cmd.TargetTokenString)
+	response, cause, err := s.introspect(ctx, cmd.TenantID, cmd.TargetTokenString)
+	if err != nil {
+		// Not an answer and not a refusal: the server could not tell. Nothing is published as a refusal or counted as an answer.
+		slog.Error("introspection: could not tell whether the token is active", "err", err)
+		return nil, fmt.Errorf("%w: %w", port.ErrTemporarilyUnavailable, err)
+	}
 	if cause == causeCrossTenant {
 		// A token of another tenant is not an ordinary inactive token: somebody is asking this tenant about it.
 		s.auditIntrospectionRefused(ctx, cmd, string(causeCrossTenant))
@@ -184,21 +190,41 @@ const (
 	causeRevoked        inactiveCause = "revoked"
 )
 
-// executeTokenIntrospection centralizes token validation and formats spec-compliant responses.
+// executeTokenIntrospection centralizes token validation and formats spec-compliant responses. An error is a failure of the server:
+// the token is not said to be active or inactive.
 func (s *OAuthService) executeTokenIntrospection(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, error) {
-	response, _ := s.introspect(ctx, expectedTenantID, tokenStr)
-	return response, nil
+	response, _, err := s.introspect(ctx, expectedTenantID, tokenStr)
+	return response, err
 }
 
-// introspect is executeTokenIntrospection that also says why a token is inactive.
-func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, inactiveCause) {
+// introspect is executeTokenIntrospection that also says why a token is inactive. A token whose user may no longer sign in is
+// inactive: blocking, deactivating or deleting a user ends the access tokens now, and not when they expire. What the server could
+// not find out (the revocation list, the tenant or the user could not be read) is an error and never an answer, so a fault of the
+// storage does not make a token active or inactive.
+func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, inactiveCause, error) {
+	response, cause, err := s.introspectToken(ctx, expectedTenantID, tokenStr)
+	if err != nil || !response.Active {
+		return response, cause, err
+	}
+	cause, err = s.gateTokenUser(ctx, expectedTenantID, response)
+	if err != nil {
+		return nil, causeActive, err
+	}
+	if cause != causeActive {
+		return &model.IntrospectionResponse{Active: false}, cause, nil
+	}
+	return response, causeActive, nil
+}
+
+// introspectToken is introspect without the gate on the user: the signature and lifetime, the tenant, and the revocation list.
+func (s *OAuthService) introspectToken(ctx context.Context, expectedTenantID uuid.UUID, tokenStr string) (*model.IntrospectionResponse, inactiveCause, error) {
 	inactive := &model.IntrospectionResponse{Active: false}
 
 	// 1. Cryptographically verify signatures and temporal bounds via the crypto adapter port
 	claims, err := s.crypto.VerifyToken(tokenStr)
 	if err != nil {
 		// Signature is broken or token is expired -> cleanly return active: false per RFC 7662
-		return inactive, causeInvalid
+		return inactive, causeInvalid, nil
 	}
 
 	// 2. STRICT CROSS-TENANT ISOLATION CHECK (§8.1)
@@ -211,25 +237,42 @@ func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUI
 		slog.Error("Security Alert: Cross-tenant token introspection attempt blocked",
 			"expected_tenant", expectedTenantID,
 			"token_tenant", tidStr)
-		return inactive, causeCrossTenant
+		return inactive, causeCrossTenant, nil
 	}
 
+	if cause, err := s.checkTenantAndRevocation(ctx, expectedTenantID, claims); err != nil || cause != causeActive {
+		return inactive, cause, err
+	}
+
+	return introspectionOf(claims), causeActive, nil
+}
+
+// checkTenantAndRevocation says whether the tenant of a token is still active and the token is not on the revocation list. A failure
+// to read either is returned as an error: it is not a reason to call the token revoked, and even less a reason to call it good.
+func (s *OAuthService) checkTenantAndRevocation(ctx context.Context, tenantID uuid.UUID, claims map[string]any) (inactiveCause, error) {
 	// A token of a deactivated tenant is no longer active, even though its signature and lifetime are still valid.
-	if _, err := ensureTenantActive(ctx, s.storage, expectedTenantID); err != nil {
-		return inactive, causeTenantInactive
+	if _, err := ensureTenantActive(ctx, s.storage, tenantID); err != nil {
+		if errors.Is(err, port.ErrTenantInactive) || errors.Is(err, port.ErrTenantNotFound) {
+			return causeTenantInactive, nil
+		}
+		return causeActive, fmt.Errorf("oauth_service: could not read the tenant of the token: %w", err)
 	}
-
-	tokenID, _ := claims["jti"].(string)
 
 	// 3. FIXED-WINDOW BLACKLIST LOOKUP: Interrogate the repository to verify if the token was revoked
-	if tokenID != "" {
+	if tokenID, _ := claims["jti"].(string); tokenID != "" {
 		revoked, err := s.storage.IsTokenRevoked(ctx, tokenID)
-		if err == nil && revoked {
-			return inactive, causeRevoked
+		if err != nil {
+			return causeActive, fmt.Errorf("oauth_service: could not read the revocation list: %w", err)
+		}
+		if revoked {
+			return causeRevoked, nil
 		}
 	}
+	return causeActive, nil
+}
 
-	// 4. Extract and map parameters type-safely onto pure domain primitives
+// introspectionOf extracts and maps parameters type-safely from the verified claims onto pure domain primitives.
+func introspectionOf(claims map[string]any) *model.IntrospectionResponse {
 	scope, _ := claims["scope"].(string)
 	tokenClientID, _ := claims["client_id"].(string)
 	if tokenClientID == "" {
@@ -242,7 +285,7 @@ func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUI
 	expVal, _ := claims["exp"].(int64)
 	iatVal, _ := claims["iat"].(int64)
 
-	// 5. Handle standard RFC 8705 Proof-of-Possession thumbprint mappings
+	// Handle standard RFC 8705 Proof-of-Possession thumbprint mappings
 	var cnf *model.Confirmation
 	tokenType := model.TokenSchemeBearer
 	if cnfVal, ok := claims["cnf"].(map[string]any); ok {
@@ -264,7 +307,7 @@ func (s *OAuthService) introspect(ctx context.Context, expectedTenantID uuid.UUI
 		TenantID:       tid,
 		PartitionAlias: pid,
 		Confirmation:   cnf,
-	}, causeActive
+	}
 }
 
 // ProcessUserInfoRequest completely orchestrates specification-driven OIDC UserInfo evaluations,
@@ -292,7 +335,10 @@ func (s *OAuthService) processUserInfoRequest(ctx context.Context, cmd port.User
 	}
 
 	// 1. Evaluate token activity state and real-time blacklists
-	introspection, cause := s.introspect(ctx, cmd.TenantID, tokenStr)
+	introspection, cause, err := s.introspectToken(ctx, cmd.TenantID, tokenStr)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", port.ErrTemporarilyUnavailable, err)
+	}
 	if !introspection.Active {
 		return nil, refuseUserInfo(userInfoTokenInactive, string(cause), "", "", fmt.Errorf("%w: target authorization token is inactive or revoked", port.ErrInvalidGrant))
 	}
@@ -308,9 +354,15 @@ func (s *OAuthService) processUserInfoRequest(ctx context.Context, cmd port.User
 		return nil, refuseUserInfo(userInfoSubjectInvalid, "", introspection.ClientID, introspection.Subject, fmt.Errorf("%w: token subject field is malformed", port.ErrInvalidGrant))
 	}
 
-	userProfile, err := s.storage.GetUserProfileByIDAndPartitionAlias(ctx, cmd.TenantID, introspection.PartitionAlias, parsedSubjectUUID)
-	if err != nil {
+	// The user is read once: it is the gate (blocked, deactivated and deleted users get nothing) and the source of the claims.
+	userProfile, err := s.gatedUser(ctx, cmd.TenantID, introspection.PartitionAlias, parsedSubjectUUID)
+	switch {
+	case errors.Is(err, errUserGone):
 		return nil, refuseUserInfo(userInfoUserNotFound, "", introspection.ClientID, introspection.Subject, fmt.Errorf("%w: target user record missing from context partition", port.ErrInvalidGrant))
+	case errors.Is(err, errUserNotAllowed):
+		return nil, refuseUserInfo(userInfoUserNotAllowed, string(causeUserNotAllowed), introspection.ClientID, introspection.Subject, fmt.Errorf("%w: the user of the token may not sign in", port.ErrInvalidGrant))
+	case err != nil:
+		return nil, fmt.Errorf("%w: %w", port.ErrTemporarilyUnavailable, err)
 	}
 
 	// 4. Populate and filter claims dynamically using the model's pure Go logic

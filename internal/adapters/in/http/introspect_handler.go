@@ -2,6 +2,8 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -58,6 +60,14 @@ func (h *IntrospectionHandler) HandleIntrospectionRequest(w http.ResponseWriter,
 
 	// 4. Pure Delegation: Fire use case execution across the driving perimeter
 	response, err := h.authUseCase.ProcessTokenIntrospection(r.Context(), cmd)
+	if errors.Is(err, port.ErrTemporarilyUnavailable) {
+		// The server could not tell whether the token is active. That is not an answer: a resource server that was told
+		// "inactive" would end a good session, and one that was told "active" would let a revoked token through.
+		slog.Error("token introspection failed", "err", err)
+		w.Header().Set("Cache-Control", "no-store")
+		h.writeJSONError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "the server could not introspect the token, retry later")
+		return
+	}
 	if err != nil {
 		// RFC 7662: If the token is invalid, expired, or revoked, return active: false with a 200 OK
 		w.Header().Set(model.HeaderContentType, model.ContentTypeJSON)

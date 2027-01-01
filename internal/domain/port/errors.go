@@ -134,6 +134,11 @@ var (
 	ErrInputTooLong         = errors.New("registration input parameter exceeds maximum permitted length")
 	ErrInvalidCharacters    = errors.New("registration input contains unauthorized character profiles")
 
+	// ErrTemporarilyUnavailable marks a request the server could not answer because it could not find out what it needed to (the
+	// storage failed). It is neither a refusal nor an answer: the caller is told to retry, and is never told a token is active or
+	// inactive on the strength of it. The error it wraps is for the log and not for the client.
+	ErrTemporarilyUnavailable = errors.New("temporarily_unavailable")
+
 	// Errors of objects that do not exist, or that cannot be used as they are.
 	ErrTenantNotFound             = errors.New("tenant not found")
 	ErrApplicationNotFound        = errors.New("application not found")
