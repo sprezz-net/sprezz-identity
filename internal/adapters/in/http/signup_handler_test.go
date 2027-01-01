@@ -183,6 +183,7 @@ func TestSignUpSubmit_TheBrowserThatStartedTheSignInRegistersAndIsSignedIn(t *te
 	assert.Equal(t, f.pending.ID, f.promoted.SessionID, "the pending session of this flow is promoted")
 	assert.Equal(t, f.userID, f.promoted.UserProfileID)
 	assert.Equal(t, int64(5), f.promoted.PartitionID)
+	assert.Equal(t, model.SignOnSignUp, f.promoted.Method, "the sign-in says how the user proved who they are")
 	assert.NotEmpty(t, rec.Header().Get(model.HeaderHxRedirect))
 	var cookie *http.Cookie
 	for _, c := range rec.Result().Cookies() {

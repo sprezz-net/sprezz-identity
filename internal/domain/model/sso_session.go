@@ -35,3 +35,16 @@ type SSOSession struct {
 	ExpiresAt          time.Time // absolute deadline
 	IdleExpiresAt      time.Time // moves forward while the session is used
 }
+
+// SignOnMethod is how a user proved who they are when they signed in. It names the audit event of the sign-in and is
+// recorded with it.
+type SignOnMethod string
+
+const (
+	// SignOnPassword is a sign-in with a local username and password. It is also the meaning of an empty method.
+	SignOnPassword SignOnMethod = "password"
+	// SignOnFederated is a sign-in through an external identity provider.
+	SignOnFederated SignOnMethod = "federated"
+	// SignOnSignUp is the sign-in that follows the creation of an account: the user chose the password a moment ago.
+	SignOnSignUp SignOnMethod = "signup"
+)

@@ -94,6 +94,7 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	SignOnFailedEvent:                    {},
 	DPoPProofRejectedEvent:               {},
 	PublicClientWithoutPKCEEvent:         {},
+	PKCEValidationFailedEvent:            {},
 	UnknownHostRefusedEvent:              {},
 	CrossSiteRequestRefusedEvent:         {},
 	OversizedRequestRefusedEvent:         {},

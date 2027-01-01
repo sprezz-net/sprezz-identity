@@ -38,22 +38,20 @@ func TestAudit_ABusyNodeIsNotReportedAsAFailedSignOn(t *testing.T) {
 	assert.Empty(t, sink.types())
 }
 
-func TestAudit_ASuccessfulSignOnIsPublishedAndCarriesTheSourceOfTheRequest(t *testing.T) {
+// The credentials being right is not yet a sign-in: the session is. The success event is published with the session
+// (SSOSessionService.PromoteSession), so that it cannot exist for a sign-in that then failed to produce one.
+func TestAudit_RightCredentialsAloneAreNotYetASignOnEvent(t *testing.T) {
 	f, sink := newAuditedLocalAuth(t)
 	f.storage.GetIdentityProviderByUUIDMock.Return(&model.IdentityProvider{ID: f.provider, PartitionID: 1, Enabled: true}, nil)
 	f.storage.GetPasswordCredentialByProfileIDMock.Return(&model.PasswordCredential{UserProfileID: f.userID, Argon2Hash: "real-hash"}, nil)
 	f.crypto.CompareCredentialMock.Return(true, nil)
 	f.storage.GetUserProfileByIDMock.Return(&model.UserProfile{ID: f.userID, LifecycleState: model.LifecycleActivated}, nil)
 	f.storage.TrackUserLoginMock.Return(nil)
-	ctx := port.WithRequestSource(context.Background(), port.RequestSource{IP: "203.0.113.7", UserAgent: "ua"})
 
-	_, err := f.svc.AuthenticateLocalCredentials(ctx, f.cmd)
+	_, err := f.svc.AuthenticateLocalCredentials(context.Background(), f.cmd)
 
 	require.NoError(t, err)
-	e := sink.only(t, model.SignOnEvent)
-	assert.Equal(t, model.AuditOutcomeSuccess, e.Outcome)
-	assert.Equal(t, "203.0.113.7", e.Source.IP)
-	assert.NotEqual(t, uuid.Nil, e.EventID)
+	assert.Empty(t, sink.types())
 }
 
 func TestAudit_AServiceWithoutASinkStillWorks(t *testing.T) {

@@ -97,6 +97,7 @@ func TestFederationCallback_TheBrowserThatStartedTheSignInCompletesIt(t *testing
 	assert.Equal(t, f.flowID, f.promoted.SessionID, "the pending session is promoted, keeping its ID")
 	assert.Equal(t, f.userID, f.promoted.UserProfileID)
 	assert.Equal(t, int64(123), f.promoted.PartitionID)
+	assert.Equal(t, model.SignOnFederated, f.promoted.Method, "the sign-in says how the user proved who they are")
 
 	var session *http.Cookie
 	for _, c := range rec.Result().Cookies() {

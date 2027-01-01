@@ -178,6 +178,7 @@ func (h *SignupHandler) HandleSignUpSubmit(w http.ResponseWriter, r *http.Reques
 		UserProfileID:      newProfile.ID,
 		IdentityProviderID: provider.ID,
 		RequestHost:        r.Host,
+		Method:             model.SignOnSignUp,
 	})
 	if err != nil {
 		slog.Error("Self-service registration: failed to promote the session", "error", err, "tenant_id", tenant.ID)

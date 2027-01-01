@@ -169,7 +169,7 @@ func (s *LocalAuthService) AuthenticateLocalCredentials(ctx context.Context, cmd
 		slog.Error("LocalAuthService: failed to execute unified login metrics tracking", "err", err)
 	}
 
-	s.auditSignOn(ctx, cmd, model.SignOnEvent, model.AuditOutcomeSuccess, model.AuditSeverityInfo, profile.ID.String(), "")
+	// The SignOnEvent is not published here: it is published when the session exists (SSOSessionService.PromoteSession).
 
 	sessionID := uuid.New().String()
 

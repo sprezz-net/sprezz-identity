@@ -70,6 +70,9 @@ type PromoteSessionCommand struct {
 	ACR                string
 	AMR                []string
 	RequestHost        string
+	// Method is how the user proved who they are. It decides the audit event of the sign-in: the session is the moment a
+	// sign-in has happened, so the event is published with it. An empty Method is a password sign-in.
+	Method model.SignOnMethod
 }
 
 // SSOSessionUseCase owns the browser single-sign-on session: the cookie that carries it and the server-side record

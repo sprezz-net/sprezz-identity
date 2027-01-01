@@ -77,6 +77,7 @@ func (h *CallbackHandler) HandleFederationCallback(w http.ResponseWriter, r *htt
 		UserProfileID:      response.UserProfileID,
 		IdentityProviderID: response.IdentityProviderID,
 		RequestHost:        r.Host,
+		Method:             model.SignOnFederated,
 	})
 	if err != nil {
 		slog.Error("HandleFederationCallback: PromoteSession failed", "err", err)

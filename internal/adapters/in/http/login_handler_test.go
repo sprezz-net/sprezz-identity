@@ -164,6 +164,7 @@ func TestLoginSubmit_TheBrowserThatStartedTheSignInCompletesIt(t *testing.T) {
 	assert.Equal(t, f.pending.ID, f.promoted.SessionID, "the pending session of the flow is the one promoted")
 	assert.Equal(t, f.userID, f.promoted.UserProfileID)
 	assert.Equal(t, f.provider.ID, f.promoted.IdentityProviderID)
+	assert.Empty(t, f.promoted.Method, "a password sign-in leaves the method empty, which means password")
 
 	var session *http.Cookie
 	for _, c := range rec.Result().Cookies() {

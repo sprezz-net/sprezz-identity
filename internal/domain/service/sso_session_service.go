@@ -80,6 +80,7 @@ type SSOSessionService struct {
 	clock   port.Clock
 	appEnv  string
 	policy  SSOSessionPolicy
+	event   port.Event
 }
 
 func NewSSOSessionService(s port.Storage, c port.Crypto, clock port.Clock, appEnv string, policy SSOSessionPolicy) *SSOSessionService {
@@ -304,6 +305,16 @@ func (s *SSOSessionService) ResolvePartitionSession(ctx context.Context, tenantI
 // cookie the flow ran under is dead the moment the user is signed in (no session fixation), while the session ID
 // stays, so the other flows of this browser stay bound to it.
 func (s *SSOSessionService) PromoteSession(ctx context.Context, cmd port.PromoteSessionCommand) (*port.CreatedSession, error) {
+	created, err := s.promoteSession(ctx, cmd)
+	if err != nil {
+		s.auditSignOnNotCompleted(ctx, cmd)
+		return nil, err
+	}
+	s.auditSignedOn(ctx, cmd, created.Session)
+	return created, nil
+}
+
+func (s *SSOSessionService) promoteSession(ctx context.Context, cmd port.PromoteSessionCommand) (*port.CreatedSession, error) {
 	if _, err := ensureTenantActive(ctx, s.storage, cmd.TenantID); err != nil {
 		return nil, err
 	}

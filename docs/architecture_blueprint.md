@@ -1341,8 +1341,8 @@ What this does not protect against: the owner role (keep its connection string a
 
 Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is never renamed or reused.
 
-**Published now:** `SignOnEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`, `account_locked`,
-`account_blocked`, `account_not_activated`), `AccountLockedEvent`, `RateLimitExceededEvent`,
+**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
+`account_locked`, `account_blocked`, `account_not_activated`, `session_not_created`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
 `SigningKeyStagedEvent`, `SigningKeyActivatedEvent`, `SigningKeyRetiredEvent`, `AuditRetentionPurgedEvent`, `RefreshTokenReuseDetectedEvent` (critical; reasons `token_already_used` and `concurrent_use`), and `RekeyStartedEvent`, `RekeyCompletedEvent`, `RekeyFailedEvent` (reasons `dek_not_opened_by_any_master_key`, `dek_contended`, `stage_signing_keys_failed`, `retire_demoted_failed`), and the four refusals `RedirectURIRejectedEvent`, `UnknownHostRefusedEvent`, `CrossSiteRequestRefusedEvent` and `OversizedRequestRefusedEvent`, and `RequestAuthorizationCodeEvent`, `PushedAuthorizationRequestEvent`, `AuthorizationDeniedEvent`, `IssueTokenEvent`, `IssueTokenFailedEvent`, `RevokeTokenEvent`, `RevokeTokenFailedEvent`, `IntrospectTokenFailedEvent`, `UserInfoRequestFailedEvent` and `DynamicClientRegisteredEvent`.
@@ -1371,6 +1371,15 @@ are written to the trail of the **administrative tenant**: they are about the se
 attacking it. The HTTP adapter finds that tenant once and keeps it; when it cannot be found the lookup is not tried again
 for a minute, so that a refused request never becomes a database lookup, and the event goes to the log without a tenant
 (the table needs one).
+
+**A sign-in is published when its session exists.** The credentials being right is not a sign-in: the session is. So
+`SignOnEvent` is published by `SSOSessionService.PromoteSession`, after the session is stored, and not by the service that
+checks the password. Without this a success could be published for a sign-in that then failed to produce a session and was
+reported to the user as failed. `PromoteSessionCommand.Method` says how the user proved who they are (`password`,
+`signup` or `federated`; empty is `password`): a federated sign-in is a `FederatedSignOnEvent`, the other two a
+`SignOnEvent`, and the method is in the detail of both. A sign-in whose session could not be made is a `SignOnFailedEvent`
+with the reason `session_not_created`, naming the account, because the user was told it failed. The session ID is in the
+detail and ties the event to the tokens and the sign-off that follow; the secret of the cookie never is.
 
 **A success and its refusal are two names.** The retention class, the throttle and the background queue are decided by
 the name of an event, so a refusal that an attacker can repeat has a name of its own and lands in the noisy class (90
@@ -1451,7 +1460,7 @@ the action without its event, and the log line is then the only record.
 
 **Defined, to be published:**
 
-- Sessions and profile: `SignOffEvent`, `SessionExpiredEvent`, `SessionRevokedEvent`, `FederatedSignOnEvent`,
+- Sessions and profile: `SignOffEvent`, `SessionExpiredEvent`, `SessionRevokedEvent`,
   `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `StepUpAuthenticationEvent`,
   `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,

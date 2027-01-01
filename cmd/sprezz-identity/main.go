@@ -354,7 +354,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 		IdleTimeout:           cfg.IdentityServer.SessionIdleTimeout,
 		AdminAbsoluteLifetime: cfg.IdentityServer.AdminSessionAbsoluteLifetime,
 		AdminIdleTimeout:      cfg.IdentityServer.AdminSessionIdleTimeout,
-	})
+	}).WithEvent(audit)
 
 	federatedLoginUseCase := service.NewFederationService(
 		storage,
