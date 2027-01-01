@@ -1341,7 +1341,7 @@ What this does not protect against: the owner role (keep its connection string a
 
 Every name ends in `Event`, is registered in `model.AllAuditEventTypes()` and is never renamed or reused.
 
-**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
+**Published now:** `SignOnEvent`, `FederatedSignOnEvent`, `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `SignOnFailedEvent` (reasons `unknown_account`, `bad_password`,
 `account_locked`, `account_blocked`, `account_not_activated`, `session_not_created`), `AccountLockedEvent`, `RateLimitExceededEvent`,
 `ClientAuthenticationFailedEvent` (reasons `unknown_client`, `method_mismatch`, `missing_secret`, `bad_secret`; the
 client is told only one thing), `PublicClientWithoutPKCEEvent`, `PKCEValidationFailedEvent`, `DPoPProofRejectedEvent`,
@@ -1380,6 +1380,20 @@ reported to the user as failed. `PromoteSessionCommand.Method` says how the user
 `SignOnEvent`, and the method is in the detail of both. A sign-in whose session could not be made is a `SignOnFailedEvent`
 with the reason `session_not_created`, naming the account, because the user was told it failed. The session ID is in the
 detail and ties the event to the tokens and the sign-off that follow; the secret of the cookie never is.
+
+**Federated sign-in and sign-up.** `FederatedSignOnFailedEvent` is published by the callback
+(`FederationService.ExecuteFederatedCallback`) for a sign-in that ended before any session: the success is the
+`FederatedSignOnEvent` that `PromoteSession` publishes. The reason is the text of a sentinel in `port/errors.go`
+(`state_invalid`, `state_expired`, `provider_unavailable`, `token_exchange_failed`, `assertion_invalid`, `email_unverified`,
+`no_matching_account`) or the account's own: `account_blocked`, `account_not_activated`, `account_approval_pending`,
+`account_deactivated`, and `tenant_inactive`. It names the provider once one is known and the account once one is found. It is
+noisy, because a forged or replayed `state` is what an attacker repeats. **Never the state, the code, the tokens, or a claim
+of the provider** (the email and the subject are the provider's data about a person). A fault of the storage or the network is
+not a refusal and is not published. `SignUpEvent` is published when the account exists, named by its id (and the lifecycle
+state, activated or waiting for approval), and `SignUpFailedEvent` when the form is refused, with the reasons
+`validation_failed` (and the names of the fields, sorted, never their content: one is the password), `registration_disabled`,
+`provider_unavailable`, `username_taken`, `email_taken` and `tenant_inactive`. It is noisy too: `username_taken` is what somebody
+looking for accounts repeats. Nobody is named on a refusal, since nobody was created.
 
 **A success and its refusal are two names.** The retention class, the throttle and the background queue are decided by
 the name of an event, so a refusal that an attacker can repeat has a name of its own and lands in the noisy class (90
@@ -1460,8 +1474,7 @@ the action without its event, and the log line is then the only record.
 
 **Defined, to be published:**
 
-- Sessions and profile: `SignOffEvent`, `SessionExpiredEvent`, `SessionRevokedEvent`,
-  `FederatedSignOnFailedEvent`, `SignUpEvent`, `SignUpFailedEvent`, `StepUpAuthenticationEvent`,
+- Sessions and profile: `SignOffEvent`, `SessionExpiredEvent`, `SessionRevokedEvent`, `StepUpAuthenticationEvent`,
   `BackChannelLogoutSentEvent`, `FrontChannelLogoutEvent`, `PasswordResetRequestedEvent`, `ChangePasswordEvent`,
   `ChangeProfileAttributeEvent`, `ChangeEmailEvent`, `VerifyEmailEvent`, `LinkIdentityEvent`, `UnlinkIdentityEvent`,
   `UserBlockedEvent`, `UserUnblockedEvent`, `UserDeletedEvent`, `AccountUnlockedEvent`.

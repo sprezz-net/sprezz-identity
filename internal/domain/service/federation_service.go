@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -24,6 +23,7 @@ type FederationService struct {
 	clock            port.Clock            // Driven Port: Deterministic System Clock
 	idpService       *IdentityProviderService
 	validator        *OAuthValidatorService
+	event            port.Event
 }
 
 // NewFederationService instantiates a fully isolated federation engine domain loop
@@ -229,6 +229,22 @@ func (s *FederationService) ExecuteFederatedCallback(
 	ctx context.Context,
 	cmd port.FederatedCallbackCommand,
 ) (*port.FederatedCallbackResponse, error) {
+	trace := &federatedTrace{}
+	response, err := s.completeFederatedCallback(ctx, cmd, trace)
+	if err != nil {
+		s.auditFederatedFailure(ctx, cmd, trace, err)
+		return nil, err
+	}
+	return response, nil
+}
+
+// completeFederatedCallback is the callback itself. The trace is filled in as the provider and the account are found, so that
+// a failure later on can name them.
+func (s *FederationService) completeFederatedCallback(
+	ctx context.Context,
+	cmd port.FederatedCallbackCommand,
+	trace *federatedTrace,
+) (*port.FederatedCallbackResponse, error) {
 
 	// A deactivated tenant completes no federated sign-in. The check runs before the handshake state is consumed.
 	if _, err := ensureTenantActive(ctx, s.storage, cmd.TenantID); err != nil {
@@ -238,22 +254,23 @@ func (s *FederationService) ExecuteFederatedCallback(
 	// 1. STAGE 1: Evict and validate the tracking state parameter to block XSRF replays
 	handshake, err := s.storage.GetAndConsumeOutboundHandshake(ctx, cmd.TenantID, cmd.IncomingState, cmd.FlowSessionIDs)
 	if err != nil {
-		return nil, fmt.Errorf("federation_service: tracking state invalid or replayed: %w", port.ErrSessionNotFound)
+		return nil, fmt.Errorf("federation_service: tracking state invalid or replayed: %w: %w", port.ErrFederationStateInvalid, port.ErrSessionNotFound)
 	}
 
 	// Enforce strict time-window tracking boundaries
 	if s.clock.Now().After(handshake.ExpiresAt) {
-		return nil, errors.New("federation_service: outbound authentication tracking state expired")
+		return nil, fmt.Errorf("federation_service: outbound authentication tracking state expired: %w", port.ErrFederationStateExpired)
 	}
 
 	// 2. STAGE 2: Resolve the specific IdP profile parameters from persistent schema storage
 	idp, err := s.storage.GetIdentityProviderByUUID(ctx, cmd.TenantID, handshake.IdentityProviderID)
 	if err != nil {
-		return nil, fmt.Errorf("federation_service: target idp config unresolvable: %w", port.ErrIdentityProviderNotFound)
+		return nil, fmt.Errorf("federation_service: target idp config unresolvable: %w: %w", port.ErrFederationProviderUnavailable, port.ErrIdentityProviderNotFound)
 	}
+	trace.provider = idp
 
 	if !idp.Enabled {
-		return nil, errors.New("federation_service: target provider instance is currently deactivated")
+		return nil, fmt.Errorf("federation_service: target provider instance is currently deactivated: %w", port.ErrFederationProviderUnavailable)
 	}
 
 	// STAGE 3: Execute back-channel token trade over the abstract driven port
@@ -274,13 +291,13 @@ func (s *FederationService) ExecuteFederatedCallback(
 		handshake.CodeVerifier,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("federation_service: provider token swap failed: %w", err)
+		return nil, fmt.Errorf("federation_service: provider token swap failed: %w: %w", port.ErrFederationTokenExchangeFailed, err)
 	}
 
 	// Verify the external ID token integrity signatures against the provider's JWKS registry
 	externalClaims, err := s.crypto.VerifyExternalTokenWithProvider(ctx, providerTokenSet.IDToken, idp.Config.JwksURI, idp.Issuer)
 	if err != nil {
-		return nil, fmt.Errorf("federation_service: cryptographic id token signature invalid: %w", err)
+		return nil, fmt.Errorf("federation_service: cryptographic id token signature invalid: %w: %w", port.ErrFederationAssertionInvalid, err)
 	}
 
 	var upstreamACR string
@@ -319,7 +336,7 @@ func (s *FederationService) ExecuteFederatedCallback(
 	// Extract and assert the unique provider subject identifier (sub)
 	subject, ok := externalClaims["sub"].(string)
 	if !ok || subject == "" {
-		return nil, errors.New("federation_service: assertion token validation failed - missing or invalid 'sub' claim")
+		return nil, fmt.Errorf("federation_service: assertion token validation failed - missing or invalid 'sub' claim: %w", port.ErrFederationAssertionInvalid)
 	}
 	identity, err := s.storage.GetUserIdentityByProviderAndExternalID(ctx, cmd.TenantID, handshake.PartitionID, idp.ID, subject)
 	if err == nil {
@@ -332,12 +349,12 @@ func (s *FederationService) ExecuteFederatedCallback(
 		// Strategy B: Link missing. Assert strict security gates before checking email parity [5.7]
 		email, ok := externalClaims["email"].(string)
 		if !ok || email == "" {
-			return nil, errors.New("federation_service: assertion token validation failed - missing or invalid 'email' claim")
+			return nil, fmt.Errorf("federation_service: assertion token validation failed - missing or invalid 'email' claim: %w", port.ErrFederationAssertionInvalid)
 		}
 
 		emailVerified, _ := externalClaims["email_verified"].(bool)
 		if !emailVerified {
-			return nil, errors.New("federation_service: dynamic profile link blocked - external provider email is unverified")
+			return nil, fmt.Errorf("federation_service: dynamic profile link blocked - external provider email is unverified: %w", port.ErrFederationEmailUnverified)
 		}
 
 		// Look up account matching the verified email explicitly locked inside the handshake's target Partition [3.1]
@@ -374,10 +391,12 @@ func (s *FederationService) ExecuteFederatedCallback(
 					return nil, fmt.Errorf("federation_service: failed to JIT provision user profile: %w", errSave)
 				}
 			} else {
-				return nil, fmt.Errorf("federation_service: no matching system profile found to stitch account link against: %w", port.ErrUserProfileNotFound)
+				return nil, fmt.Errorf("federation_service: no matching system profile found to stitch account link against: %w: %w", port.ErrFederationNoMatchingAccount, port.ErrUserProfileNotFound)
 			}
 		}
 	}
+
+	trace.userID = targetUser.ID
 
 	// Delegate both first-time account stitching and all subsequent returning federated login
 	// tracker counters atomically down to our smart database port wrapper.

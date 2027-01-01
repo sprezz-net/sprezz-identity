@@ -105,6 +105,8 @@ var noisyAuditEvents = map[AuditEventType]struct{}{
 	IntrospectTokenFailedEvent:           {},
 	UserInfoRequestFailedEvent:           {},
 	DynamicClientRegistrationFailedEvent: {},
+	FederatedSignOnFailedEvent:           {},
+	SignUpFailedEvent:                    {},
 }
 
 // Noisy reports whether the event is one that an attacker can repeat at will.

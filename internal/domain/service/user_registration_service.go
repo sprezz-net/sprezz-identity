@@ -20,6 +20,7 @@ type UserRegistrationService struct {
 	adminStorage       port.AdminStorage
 	userProfileUseCase port.UserProfileUseCase
 	clock              port.Clock
+	event              port.Event
 }
 
 func NewUserRegistrationService(s port.Storage, as port.AdminStorage, upuc port.UserProfileUseCase, cl port.Clock) *UserRegistrationService {
@@ -45,6 +46,17 @@ func (s *UserRegistrationService) requireOpenSignup(ctx context.Context, tenantI
 }
 
 func (s *UserRegistrationService) RegisterUser(ctx context.Context, cmd port.RegisterUserCommand) (*model.UserProfile, error) {
+	profile, err := s.registerUser(ctx, cmd)
+	if err != nil {
+		s.auditSignUpFailed(ctx, cmd, err)
+		return nil, err
+	}
+	s.auditSignedUp(ctx, cmd, profile)
+	return profile, nil
+}
+
+// registerUser is the sign-up itself.
+func (s *UserRegistrationService) registerUser(ctx context.Context, cmd port.RegisterUserCommand) (*model.UserProfile, error) {
 	if err := s.requireOpenSignup(ctx, cmd.TenantID); err != nil {
 		return nil, err
 	}

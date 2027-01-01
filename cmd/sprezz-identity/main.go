@@ -347,7 +347,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 
 	// 8. Instantiate core domain use cases
 	userProfileUseCase := service.NewUserProfileService(storage, storage, cryptoSigner, sysClock)
-	userRegistrationUseCase := service.NewUserRegistrationService(storage, storage, userProfileUseCase, sysClock)
+	userRegistrationUseCase := service.NewUserRegistrationService(storage, storage, userProfileUseCase, sysClock).WithEvent(audit)
 
 	ssoSessionUseCase := service.NewSSOSessionService(storage, cryptoSigner, sysClock, cfg.AppEnv, service.SSOSessionPolicy{
 		AbsoluteLifetime:      cfg.IdentityServer.SessionAbsoluteLifetime,
@@ -363,7 +363,7 @@ func wireDependencies(ctx context.Context, cfg *config.Config, db, owner *pgxpoo
 		sysClock,
 		identityProviderUseCase,
 		validator,
-	)
+	).WithEvent(audit)
 
 	authUseCase := service.NewOAuthService(
 		storage,

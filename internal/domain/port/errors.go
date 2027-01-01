@@ -83,6 +83,27 @@ var (
 	// ErrClientNotAuthentic is returned when an endpoint that requires client authentication (PAR, introspection) gets none.
 	ErrClientNotAuthentic = errors.New("client_not_authenticated")
 
+	// Refusals of a federated sign-in, at the callback from the external identity provider. The same rules as above apply to
+	// the text: it is the reason that FederatedSignOnFailedEvent records, and it never holds a value from the request.
+
+	// ErrFederationStateInvalid is returned when the state of the callback is unknown, already used, or was not started by the
+	// browser that sent it. A forged or replayed callback ends here.
+	ErrFederationStateInvalid = errors.New("state_invalid")
+	// ErrFederationStateExpired is returned when the sign-in was started too long ago to be completed.
+	ErrFederationStateExpired = errors.New("state_expired")
+	// ErrFederationProviderUnavailable is returned when the identity provider of the sign-in cannot be found or is switched off.
+	ErrFederationProviderUnavailable = errors.New("provider_unavailable")
+	// ErrFederationTokenExchangeFailed is returned when the provider did not trade the authorization code for tokens.
+	ErrFederationTokenExchangeFailed = errors.New("token_exchange_failed")
+	// ErrFederationAssertionInvalid is returned when the ID token of the provider cannot be verified, or lacks a claim that is
+	// needed (the subject, or the email of an account that is not linked yet).
+	ErrFederationAssertionInvalid = errors.New("assertion_invalid")
+	// ErrFederationEmailUnverified is returned when an account would be linked or created from an email that the provider
+	// did not verify.
+	ErrFederationEmailUnverified = errors.New("email_unverified")
+	// ErrFederationNoMatchingAccount is returned when nobody has the email of the sign-in and the provider may not create accounts.
+	ErrFederationNoMatchingAccount = errors.New("no_matching_account")
+
 	// Refusals of a dynamic client registration (RFC 7591). The registration endpoint maps each to the error code of the RFC,
 	// and DynamicClientRegistrationFailedEvent records its text as the reason. The same rules as above apply to the text.
 

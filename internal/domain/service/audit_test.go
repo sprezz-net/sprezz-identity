@@ -26,6 +26,13 @@ func (r *recordingEvent) Publish(_ context.Context, e port.AuditEvent) error {
 	return nil
 }
 
+// reset forgets what was published, so that a test can set a scene up through the service and then look at one action.
+func (r *recordingEvent) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.events = nil
+}
+
 func (r *recordingEvent) types() []model.AuditEventType {
 	r.mu.Lock()
 	defer r.mu.Unlock()

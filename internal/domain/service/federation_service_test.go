@@ -287,10 +287,8 @@ func TestFederationService_ExecuteFederatedCallback_FailsIfEmailUnverified(t *te
 		t.Fatal("expected ExecuteFederatedCallback to return an error, got nil")
 	}
 
-	expectedErrorStr := "federation_service: dynamic profile link blocked - external provider email is unverified"
-	if err.Error() != expectedErrorStr {
-		t.Errorf("expected error '%s', got '%s'", expectedErrorStr, err.Error())
-	}
+	require.ErrorIs(t, err, port.ErrFederationEmailUnverified)
+	assert.Contains(t, err.Error(), "dynamic profile link blocked - external provider email is unverified")
 }
 
 // The state of an outbound handshake only redeems for the browser that started it: the storage is asked with the
